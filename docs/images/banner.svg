@@ -2,33 +2,41 @@
   <title id="title">MJReader — Пространство для чтения</title>
   <defs>
     <linearGradient id="bg" x2="100%" y2="100%"><stop stop-color="#222431"/><stop offset="1" stop-color="#10121B"/></linearGradient>
-    <radialGradient id="halo"><stop stop-color="#F25BD5" stop-opacity=".25"/><stop offset="1" stop-color="#F25BD5" stop-opacity="0"/></radialGradient>
-    <linearGradient id="front" x2="80%" y2="100%"><stop stop-color="#C699FF"/><stop offset="1" stop-color="#F25BD5"/></linearGradient>
-    <linearGradient id="warm" x2="85%" y2="95%"><stop stop-color="#F25BD5"/><stop offset="1" stop-color="#F25BD5" stop-opacity=".56"/></linearGradient>
-    <linearGradient id="page" x2="80%" y2="100%"><stop stop-color="#F25BD5"/><stop offset="1" stop-color="#9A45CA"/></linearGradient>
-    <clipPath id="frame"><rect width="1200" height="360" rx="26"/></clipPath>
+    <linearGradient id="accent" x2="100%" y2="0%"><stop stop-color="#C699FF"/><stop offset="1" stop-color="#F25BD5"/></linearGradient>
+    <radialGradient id="halo"><stop stop-color="#F25BD5" stop-opacity=".26"/><stop offset="1" stop-color="#F25BD5" stop-opacity="0"/></radialGradient>
+    <clipPath id="frame"><rect width="1200" height="360" rx="28"/></clipPath>
+    <linearGradient id="icon-0" gradientUnits="userSpaceOnUse" x1="31" y1="29" x2="56" y2="65"><stop stop-color="#DBADFF"/><stop offset="1" stop-color="#9B50F1"/></linearGradient>
+<linearGradient id="icon-1" gradientUnits="userSpaceOnUse" x1="55" y1="63" x2="80" y2="30"><stop stop-color="#A52BC8"/><stop offset="1" stop-color="#FF73DE"/></linearGradient>
   </defs>
   <style>
     @media (prefers-reduced-motion: no-preference) {
-      .light { animation: breathe 2.8s ease-out both; }
-      @keyframes breathe { 0% { opacity: .55; transform: translateX(-65px); } 65% { opacity: 1; } 100% { opacity: .9; transform: translateX(0); } }
+      .halo { animation: reveal 2.4s ease-out both; }
+      @keyframes reveal {
+        0% { opacity: .5; transform: translateX(-54px); }
+        70% { opacity: 1; }
+        100% { opacity: .92; transform: translateX(0); }
+      }
     }
   </style>
   <g clip-path="url(#frame)">
     <rect width="1200" height="360" fill="url(#bg)"/>
-    <ellipse class="light" cx="980" cy="173" rx="395" ry="220" fill="url(#halo)"/>
-    <g fill="none" stroke="#C699FF" opacity=".17" transform="rotate(-24 966 180)">
-      <ellipse cx="966" cy="180" rx="251" ry="100"/><ellipse cx="966" cy="180" rx="290" ry="128"/>
+    <ellipse class="halo" cx="987" cy="178" rx="380" ry="230" fill="url(#halo)"/>
+    <g fill="none" stroke="url(#accent)" opacity=".23" transform="rotate(-24 972 181)">
+      <ellipse cx="972" cy="181" rx="205" ry="81"/><ellipse cx="972" cy="181" rx="239" ry="108"/>
     </g>
-    <path d="M72 287H719" stroke="#fff" stroke-opacity=".14"/>
-    <path d="M72 287h82" stroke="url(#front)" stroke-width="3" stroke-linecap="round"/>
     <g font-family="system-ui, Arial, sans-serif">
-      <text x="72" y="86" fill="#C699FF" font-size="27" font-weight="700" letter-spacing="1">MJReader</text>
-      <text x="69" y="178" fill="#F5F2F6" font-size="53" font-weight="750">Пространство для чтения</text>
-      <text x="72" y="233" fill="#C7C4D0" font-size="25">EPUB · FB2 · TXT</text>
+      <text x="70" y="86" fill="#C699FF" font-size="26" font-weight="700" letter-spacing="1">MJReader</text>
+      <text x="68" y="177" fill="#F5F2F6" font-size="52" font-weight="750">Пространство для чтения</text>
+      <text x="71" y="231" fill="#C7C4D0" font-size="25">Телефон · Fold · Планшет</text>
     </g>
-    <g transform="translate(832 57)"><path fill="url(#warm)" d="M29 58q61-15 111 30 48-45 111-30v137q-67-16-111 29-52-45-111-29Z"/>
-    <path fill="url(#front)" d="M29 41q67-7 111 39v134q-54-38-111-26Z"/>
-    <path fill="url(#page)" d="M140 80q47-46 111-39v147q-58-12-111 26Z"/></g>
+    <path d="M72 284h76" stroke="url(#accent)" stroke-width="3" stroke-linecap="round"/>
+    <g transform="translate(867 75) scale(1.944444444)">
+      <rect width="108" height="108" rx="26" fill="#1B1924"/>
+<path d="M28,51 H54 V69 Q42,63 31,66 Q28,67 28,63 Z" fill="#8242CB"/>
+<path d="M80,51 H54 V69 Q66,63 77,66 Q80,67 80,63 Z" fill="#AB299F"/>
+<path d="M54,69 Q43,58 31,60 Q28,61 28,57 V35 Q28,32 34,32 Q47,32 54,39 Z" fill="url(#icon-0)"/>
+<path d="M54,69 Q65,58 77,60 Q80,61 80,57 V35 Q80,32 74,32 Q61,32 54,39 Z" fill="url(#icon-1)"/>
+<path d="M47,79 L48,73 L51,77 L55,73 L54,79 M62,73 L61,77 Q61,80 58,79" fill="none" stroke="#A9A5B8" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
   </g>
 </svg>
