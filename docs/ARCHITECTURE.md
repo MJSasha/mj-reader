@@ -69,7 +69,7 @@ The navigation dock and text reader footer use the larger of the system bottom i
 Columns depend on window width and font scale. Paged reading uses one page on phones
 and two pages from 640 dp of available reader width (more for large system fonts).
 Each page lays out at most 18k characters, and only visible illustrations decode pixels.
-Continuous scrolling is the default and keeps a 700 dp maximum measure. The reading-mode selector enables pages. Scroll has no footer arrows. In Pages, a horizontal swipe turns on release regardless of speed. Swiping left advances and swiping right goes back. Arrows and taps in the outer 25% on either side also turn pages. Center taps fade the header and footer over 200 ms. Both panels keep their layout space when hidden, so the reading viewport, page seams and scroll offset stay fixed. A single animator reverses from current opacity, and route rebuilds cancel it. Stable system-bar insets prevent immersive-mode relayout. Turns slide bounded layouts over 180 ms with a stationary spread divider and retain the latest input until the current turn completes. System reduced motion makes turns and control changes immediate. Catalog uses two columns from 720 dp unless large fonts require a list.
+Continuous scrolling is the default and keeps a 700 dp maximum measure. The reading-mode selector enables pages. Scroll has no footer arrows. In Pages, a horizontal swipe turns on release regardless of speed. Swiping left advances and swiping right goes back. Arrows and taps in the outer 25% on either side also turn pages. Center taps fade the header and footer over 200 ms. In Scroll, the panels also move toward the edges, gradually freeing vertical space while keeping the scroll offset within the viewport’s scroll range. Pages and RSVP keep their viewport geometry and page seams fixed. A single animator reverses from the current opacity and position, and route rebuilds cancel it. Stable system-bar insets prevent immersive-mode relayout. Turns slide bounded layouts over 180 ms with a stationary spread divider and retain the latest input until the current turn completes. System reduced motion makes turns and control changes immediate. Catalog uses two columns from 720 dp unless large fonts require a list.
 
 Large changes use saved instance state / Activity recreation. Catalog results and
 loaded-page identities also survive configuration changes through non-configuration state.
@@ -78,6 +78,11 @@ The bottom menu keeps one in-memory catalog session while switching among top-le
 Small size changes may not recreate the Activity. `ReaderOptions.observeWindow`
 rebuilds the relevant route from its retained state and ignores IME-only size changes.
 Do not derive adapter column counts dynamically while an existing ListView is measuring.
+
+The settings overview and individual sections retain their route and scroll position
+through resize and recreation. The overview opened from a book keeps that book active.
+The scope switch copies the current reader options to the book override or removes
+the override to restore shared values. Global settings provide the Updates entry.
 
 ## Network and cancellation
 

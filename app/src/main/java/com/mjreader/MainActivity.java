@@ -66,7 +66,9 @@ public class MainActivity extends Activity {
     private Button play, previousPageButton, nextPageButton;
     private SeekBar progress;
     private int renderVersion, textStart, textEnd;
-    private boolean settingsOpen, settingsRsvp, settingsLibrary, restoreSettings;
+    private enum SettingsSection { TEXT, LAYOUT, PAGING, DISPLAY, RSVP, LIBRARY }
+    private SettingsSection settingsSection = SettingsSection.TEXT;
+    private boolean settingsOpen, restoreSettings;
     private boolean settingsOverview, settingsFromOverview;
     private ScrollView settingsScroll;
     private int settingsY, settingsOverviewY;
@@ -120,8 +122,7 @@ public class MainActivity extends Activity {
             libraryOffset = state.getInt("libraryOffset");
             fullscreen = state.getBoolean("fullscreen");
             restoreSettings = state.getBoolean("settingsOpen");
-            settingsRsvp = state.getBoolean("settingsRsvp");
-            settingsLibrary = state.getBoolean("settingsLibrary");
+            settingsSection = SettingsSection.valueOf(state.getString("settingsSection", SettingsSection.TEXT.name()));
             settingsOverview = state.getBoolean("settingsOverview");
             settingsFromOverview = state.getBoolean("settingsFromOverview");
             settingsY = state.getInt("settingsY");
@@ -274,8 +275,7 @@ public class MainActivity extends Activity {
         state.putInt("libraryOffset", libraryOffset);
         state.putBoolean("fullscreen", fullscreen);
         state.putBoolean("settingsOpen", settingsOpen);
-        state.putBoolean("settingsRsvp", settingsRsvp);
-        state.putBoolean("settingsLibrary", settingsLibrary);
+        state.putString("settingsSection", settingsSection.name());
         state.putBoolean("settingsOverview", settingsOverview);
         state.putBoolean("settingsFromOverview", settingsFromOverview);
         state.putInt("settingsY", settingsScroll == null ? 0 : settingsScroll.getScrollY());
@@ -745,15 +745,9 @@ public class MainActivity extends Activity {
         libraryOffset = 0;
         library();
     }
-    private void sortDialog() {
-        settingsOpen = true;
-        settingsOverview = false;
-        settingsLibrary = true;
-        restoreSettings = false;
-        shell();
-        settingsHeader(tr("Вид библиотеки", "Library layout"));
-        LinearLayout page = settingsPage();
-        LinearLayout content = settingsGroup(page, "sort", tr("Отображение", "Display"));
+    private void sortDialog() { settings(SettingsSection.LIBRARY); }
+    private void librarySettings(LinearLayout page) {
+        LinearLayout content = settingsCard(page);
         toggle(content, tr("Сетка обложек", "Cover grid"), grid, checked -> {
             grid = checked; prefs.edit().putBoolean("grid", grid).apply();
         });
@@ -761,7 +755,6 @@ public class MainActivity extends Activity {
                 tr("Название", "Title"), tr("Дата добавления", "Date added")}, sort, value -> {
             sort = value; prefs.edit().putInt("sort", sort).apply();
         });
-        restoreSettingsScroll();
     }
     private class BookAdapter extends BaseAdapter {
         final List<Books.Book> visible = new ArrayList<>();
@@ -1162,7 +1155,6 @@ public class MainActivity extends Activity {
         if (!compact) gap(header, 8);
         updateChapterLabel();
         root.addView(header);
-        // INVISIBLE panels keep their space in the column during fullscreen.
         if (focus) focusScreen(); else textScreen();
         setFullscreen(fullscreen);
     }
@@ -1203,6 +1195,9 @@ public class MainActivity extends Activity {
         applyReadingText();
         textScroll.addView(body);
         root.addView(textScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        textScroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (fullscreen && controlsAnimation == null && !restoring) loadVisiblePictures();
+        });
         body.setOnClickListener(v -> setFullscreen(!fullscreen));
         body.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
@@ -1461,7 +1456,7 @@ public class MainActivity extends Activity {
         ReaderDialogs sheet = dialogs().setTitle(tr("Быстрое оформление", "Quick appearance"))
                 .setView(content).setNegativeButton(tr("Готово", "Done"), null);
         if (getResources().getConfiguration().screenHeightDp >= 500)
-            sheet.setPositiveButton(tr("Все настройки", "All settings"), (d, which) -> settings(false));
+            sheet.setPositiveButton(tr("Настройки текста", "Text settings"), (d, which) -> settings(false));
         AlertDialog panel = sheet.show();
         if (panel.getWindow() != null) {
             panel.getWindow().setGravity(Gravity.BOTTOM);
@@ -1597,6 +1592,16 @@ public class MainActivity extends Activity {
         header.setAlpha(alpha);
         if (footer != null) footer.setAlpha(alpha);
     }
+    private void animateScrollViewport(float alpha) {
+        LinearLayout.LayoutParams top = (LinearLayout.LayoutParams) header.getLayoutParams();
+        LinearLayout.LayoutParams bottom = (LinearLayout.LayoutParams) footer.getLayoutParams();
+        int topMargin = -Math.round((1f - alpha) * header.getMeasuredHeight());
+        int bottomMargin = -Math.round((1f - alpha) * (footer.getMeasuredHeight() + bottom.topMargin));
+        if (top.topMargin == topMargin && bottom.bottomMargin == bottomMargin) return;
+        top.topMargin = topMargin;
+        bottom.bottomMargin = bottomMargin;
+        root.requestLayout();
+    }
     private void setFullscreen(boolean enabled) {
         boolean changed = fullscreen != enabled;
         fullscreen = enabled;
@@ -1606,27 +1611,44 @@ public class MainActivity extends Activity {
         int accessibility = enabled ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_NO;
         header.setImportantForAccessibility(accessibility);
         if (footer != null) footer.setImportantForAccessibility(accessibility);
+        // Scroll can use the space freed by the panels without repaginating text.
+        int hidden = textScroll == null ? View.INVISIBLE : View.GONE;
         if (changed && root.isLaidOut() && from != to && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            if (textScroll != null) {
+                // After a rebuild in fullscreen, the hidden panels have never been measured.
+                if (header.getMeasuredHeight() == 0) {
+                    int width = View.MeasureSpec.makeMeasureSpec(root.getWidth() - root.getPaddingLeft() - root.getPaddingRight(), View.MeasureSpec.EXACTLY);
+                    int height = View.MeasureSpec.makeMeasureSpec(root.getHeight() - root.getPaddingTop() - root.getPaddingBottom(), View.MeasureSpec.AT_MOST);
+                    header.measure(width, height);
+                    footer.measure(width, height);
+                }
+                animateScrollViewport(from);
+            }
             header.setVisibility(View.VISIBLE);
             if (footer != null) footer.setVisibility(View.VISIBLE);
             android.animation.ValueAnimator animation = android.animation.ValueAnimator.ofFloat(from, to);
             controlsAnimation = animation;
             animation.setDuration(Math.max(1, Math.round(200 * Math.abs(to - from))));
             animation.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
-            animation.addUpdateListener(frame -> setControlsAlpha((float) frame.getAnimatedValue()));
+            animation.addUpdateListener(frame -> {
+                float alpha = (float) frame.getAnimatedValue();
+                setControlsAlpha(alpha);
+                if (textScroll != null) animateScrollViewport(alpha);
+            });
             animation.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator animator) {
                     if (controlsAnimation != animation) return;
                     controlsAnimation = null;
-                    header.setVisibility(fullscreen ? View.INVISIBLE : View.VISIBLE);
-                    if (footer != null) footer.setVisibility(fullscreen ? View.INVISIBLE : View.VISIBLE);
+                    header.setVisibility(enabled ? hidden : View.VISIBLE);
+                    if (footer != null) footer.setVisibility(enabled ? hidden : View.VISIBLE);
                 }
             });
             animation.start();
         } else {
             setControlsAlpha(to);
-            header.setVisibility(enabled ? View.INVISIBLE : View.VISIBLE);
-            if (footer != null) footer.setVisibility(enabled ? View.INVISIBLE : View.VISIBLE);
+            if (textScroll != null) animateScrollViewport(1f);
+            header.setVisibility(enabled ? hidden : View.VISIBLE);
+            if (footer != null) footer.setVisibility(enabled ? hidden : View.VISIBLE);
         }
         int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
         if (options.light()) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
@@ -1643,7 +1665,10 @@ public class MainActivity extends Activity {
                 case 0 -> searchBook();
                 case 1 -> bookmarks();
                 case 2 -> readingNavigation();
-                case 3 -> settings(focus);
+                case 3 -> {
+                    settingsY = 0;
+                    settingsOverview();
+                }
                 case 4 -> { focus = !focus; reader(); }
             }
         }).show();
@@ -1903,7 +1928,7 @@ public class MainActivity extends Activity {
     private void settingsHeader(String title) {
         LinearLayout top = row();
         top.setMinimumHeight(dp(48));
-        if (!settingsOverview) {
+        if (!settingsOverview || current != null) {
             top.addView(readerAction("back", tr("Назад", "Back"), this::back), new LinearLayout.LayoutParams(dp(48), dp(48)));
             space(top);
         }
@@ -1915,41 +1940,62 @@ public class MainActivity extends Activity {
     }
     private void restoreSettingsPage() {
         if (settingsOverview) settingsOverview();
-        else if (settingsLibrary) sortDialog();
-        else settings(settingsRsvp);
+        else settings(settingsSection);
+    }
+    private String settingsTitle(SettingsSection section) {
+        return switch (section) {
+            case TEXT -> tr("Шрифт и размер", "Font & size");
+            case LAYOUT -> tr("Поля и абзацы", "Margins & paragraphs");
+            case PAGING -> tr("Режим и управление", "Reading controls");
+            case DISPLAY -> tr("Тема и экран", "Theme & screen");
+            case RSVP -> getString(R.string.rsvp_action);
+            case LIBRARY -> getString(R.string.library);
+        };
     }
     private void settingsOverview() {
+        if (current != null) pause();
+        else options = ReaderOptions.load(prefs, null);
         settingsOpen = settingsOverview = true;
-        settingsLibrary = settingsFromOverview = restoreSettings = false;
-        options = ReaderOptions.load(prefs, null);
+        settingsFromOverview = restoreSettings = fullscreen = false;
         shell();
-        settingsHeader(getString(R.string.settings));
+        settingsHeader(current == null ? getString(R.string.settings) : tr("Настройки чтения", "Reading settings"));
         LinearLayout page = settingsPage();
-        LinearLayout reading = settingsGroup(page, "book", tr("Чтение", "Reading"));
-        reading.addView(settingsAction("type", tr("Оформление", "Appearance"),
-                tr("Шрифт, размер текста и поля", "Typeface, text size and margins"), () -> openSettingsSection(() -> settings(false))));
-        settingsDivider(reading);
-        reading.addView(settingsAction("speed", "RSVP",
-                tr("Скорость, паузы и профили", "Speed, pauses and profiles"), () -> openSettingsSection(() -> settings(true))));
-        LinearLayout library = settingsGroup(page, "library", getString(R.string.library));
-        library.addView(settingsAction("sort", tr("Вид и порядок", "View & sort"),
-                grid ? tr("Сетка обложек", "Cover grid") : tr("Список", "List"), () -> openSettingsSection(this::sortDialog)));
-        LinearLayout application = settingsGroup(page, "info", tr("Приложение", "Application"));
-        String[] themes = themeNames();
-        int themeIndex = Math.max(0, Math.min(themes.length - 1, options.number("theme", 0)));
-        application.addView(choiceSetting("palette", tr("Тема", "Theme"), themes, themeIndex, value -> {
-            options.put("theme", value); changedOptions();
-        }));
-        settingsDivider(application);
-        application.addView(updateSettingsAction());
-        ReaderNavigation.add(root, settingsScroll, settingsScroll, options, ReaderNavigation.Tab.SETTINGS, this::navigate);
+        if (current != null) {
+            bookSettingsScope(page);
+            gap(page, 16);
+        }
+        LinearLayout reading = current == null ? settingsGroup(page, tr("Чтение", "Reading")) : settingsCard(page);
+        settingsLink(reading, SettingsSection.TEXT, "type",
+                tr("Межстрочный интервал и переносы", "Line spacing and hyphenation"));
+        settingsLink(reading, SettingsSection.LAYOUT, "page",
+                tr("Отступы и выравнивание", "Indentation and alignment"));
+        boolean pages = options.flag("pages", false);
+        settingsLink(reading, SettingsSection.PAGING, "book", pagingModes()[pages ? 1 : 0]
+                + (pages ? tr(" · Кнопки и касания", " · Keys and taps") : tr(" · Кнопки громкости", " · Volume keys")));
+        settingsLink(reading, SettingsSection.DISPLAY, "palette",
+                tr("Цвета и яркость", "Colors and brightness"));
+        settingsLink(reading, SettingsSection.RSVP, "speed",
+                tr("Скорость, паузы и вид слова", "Speed, pauses and word display"));
+        if (current == null) {
+            LinearLayout application = settingsGroup(page, tr("Приложение", "App"));
+            settingsLink(application, SettingsSection.LIBRARY, "library",
+                    tr("Сетка обложек и сортировка", "Cover grid and sorting"));
+            settingsDivider(application);
+            application.addView(updateSettingsAction());
+            ReaderNavigation.add(root, settingsScroll, settingsScroll, options, ReaderNavigation.Tab.SETTINGS, this::navigate);
+        }
         restoreSettingsScroll();
     }
-    private void openSettingsSection(Runnable open) {
+    private void settingsLink(LinearLayout group, SettingsSection section, String icon, String detail) {
+        if (group.getChildCount() > 0) settingsDivider(group);
+        group.addView(settingsAction(icon, settingsTitle(section), detail,
+                () -> openSettingsSection(section)));
+    }
+    private void openSettingsSection(SettingsSection section) {
         settingsFromOverview = true;
         settingsOverviewY = settingsScroll.getScrollY();
         settingsY = 0;
-        open.run();
+        settings(section);
         ReaderNavigation.enter(settingsScroll);
     }
     private LinearLayout settingsPage() {
@@ -2009,185 +2055,169 @@ public class MainActivity extends Activity {
         row.setTag("updates-entry");
         return row;
     }
-    private LinearLayout settingsGroup(LinearLayout parent, String icon, String title) {
+    private LinearLayout settingsGroup(LinearLayout parent, String title) {
         if (parent.getChildCount() > 0) gap(parent, 20);
         TextView heading = label(title, 14, options.muted());
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         heading.setGravity(Gravity.CENTER_VERTICAL);
         heading.setPaddingRelative(dp(4), 0, 0, 0);
-        ReaderIcon marker = new ReaderIcon(this, icon, options.accent());
-        marker.setBounds(0, 0, dp(18), dp(18));
-        heading.setCompoundDrawablesRelative(marker, null, null, null);
-        heading.setCompoundDrawablePadding(dp(12));
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         parent.addView(heading, matchWrap());
         gap(parent, 8);
+        return settingsCard(parent);
+    }
+    private LinearLayout settingsCard(LinearLayout parent) {
         LinearLayout group = column();
         group.setPadding(dp(12), dp(8), dp(12), dp(8));
         group.setBackground(shape(options.surface(), 20));
         parent.addView(group, matchWrap());
         return group;
     }
-    private TextView settingsHint(String text) {
-        TextView hint = label(text, 14, options.muted());
-        hint.setPadding(dp(12), dp(8), dp(12), dp(8));
-        hint.setBackground(shape(options.surfaceHigh(), 12));
-        hint.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "info", options.muted()), null, null, null);
-        hint.setCompoundDrawablePadding(dp(8));
-        return hint;
+    private String bookSettingsStatus(boolean local) {
+        return local ? tr("Свои настройки для этой книги", "Custom settings for this book")
+                : tr("Общие настройки для всех книг", "Shared settings for all books");
     }
-    private void themeChoices(LinearLayout parent) {
-        String[] names = themeNames();
-        for (int line = 0; line < 2; line++) {
-            LinearLayout row = row();
-            for (int col = 0; col < 2; col++) {
-                int theme = line * 2 + col;
-                if (col > 0) space(row);
-                boolean selected = options.number("theme", 0) == theme;
-                Button button = button(names[theme], selected, () -> {
-                    options.put("theme", theme); changedOptions();
-                });
-                button.setSelected(selected);
-                button.setContentDescription(names[theme]);
-                ReaderOptions swatch = new ReaderOptions("{}");
-                swatch.put("theme", theme);
-                GradientDrawable background = shape(swatch.background(), 16);
-                background.setStroke(dp(selected ? 2 : 1), selected ? swatch.accent() : swatch.outline());
-                button.setTextColor(swatch.ink());
-                button.setBackground(swatch.feedback(background, getResources().getDisplayMetrics().density));
-                button.setMinHeight(dp(60));
-                row.addView(button, weight());
+    private void bookSettingsScope(LinearLayout page) {
+        boolean local = prefs.contains(key(current, "options"));
+        LinearLayout card = settingsCard(page);
+        TextView book = label(title(current), 14, options.muted());
+        book.setMaxLines(2);
+        book.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(book, matchWrap());
+        toggle(card, tr("Только для этой книги", "Only for this book"), local, enabled -> {
+            if (enabled) {
+                prefs.edit().putString(key(current, "options"), options.values.toString()).apply();
+            } else {
+                prefs.edit().remove(key(current, "options")).apply();
+                options = ReaderOptions.load(prefs, null);
+                speed = options.number("speed", prefs.getInt("speed", 300));
             }
-            parent.addView(row);
-            gap(parent, 8);
-        }
+            settingsY = settingsScroll.getScrollY();
+            restoreSettingsPage();
+        });
+        card.addView(label(bookSettingsStatus(local), 13, options.muted()), matchWrap());
     }
     private String[] themeNames() { return new String[]{tr("Тёмная", "Dark"), tr("Сумерки", "Dusk"), tr("Светлая", "Light"), tr("Сепия", "Sepia")}; }
-    private void settings(boolean rsvp) {
+    private String[] pagingModes() { return new String[]{tr("Прокрутка", "Scroll"), tr("Листание", "Pages")}; }
+    private void settings(boolean rsvp) { settings(rsvp ? SettingsSection.RSVP : SettingsSection.TEXT); }
+    private void settings(SettingsSection section) {
         pause();
         if (!settingsOpen && !restoreSettings) settingsY = 0;
         settingsOpen = true;
-        settingsOverview = false;
-        settingsLibrary = false;
-        settingsRsvp = rsvp;
-        restoreSettings = false;
-        fullscreen = false;
+        settingsOverview = restoreSettings = fullscreen = false;
+        settingsSection = section;
         if (current == null) speed = options.number("speed", prefs.getInt("speed", 300));
         shell();
-        settingsHeader(rsvp ? "RSVP" : tr("Оформление", "Appearance"));
+        settingsHeader(settingsTitle(section));
         LinearLayout page = settingsPage();
-        LinearLayout content;
         if (current != null) {
-            content = settingsGroup(page, "book", tr("Настройки книги", "Book settings"));
-            TextView description = label(title(current), 14, options.muted());
-            description.setMaxLines(2); description.setEllipsize(TextUtils.TruncateAt.END);
-            content.addView(description, matchWrap());
-            gap(content, 8);
-            boolean local = prefs.contains("options." + current.id());
-            String sharedHint = tr("Общие настройки для всех книг", "Shared settings for all books");
-            String localHint = tr("Выключение вернёт общие настройки", "Turn off to restore shared settings");
-            TextView scopeHint = settingsHint(local ? localHint : sharedHint);
-            toggle(content, tr("Только для этой книги", "Only for this book"), local, enabled -> {
-                if (enabled) {
-                    prefs.edit().putString("options." + current.id(), options.values.toString()).apply();
-                    scopeHint.setText(localHint);
-                } else {
-                    prefs.edit().remove("options." + current.id()).apply();
-                    options = ReaderOptions.load(prefs, null);
-                    speed = options.number("speed", 300);
-                    settingsY = settingsScroll.getScrollY();
-                    settings(rsvp);
-                }
-            });
-            content.addView(scopeHint, matchWrap());
+            if (settingsFromOverview) {
+                page.addView(label(bookSettingsStatus(prefs.contains(key(current, "options"))), 13, options.muted()), matchWrap());
+            } else bookSettingsScope(page);
+            gap(page, 12);
         }
-        if (!rsvp) {
-            content = settingsGroup(page, "book", tr("Чтение", "Reading"));
-            choose(content, "page", tr("Режим чтения", "Reading mode"), new String[]{tr("Прокрутка", "Scroll"), tr("Листание", "Pages")},
-                    options.flag("pages", false) ? 1 : 0,
-                    value -> { options.put("pages", value == 1); changedOptions(); });
-            choose(content, "type", tr("Шрифт", "Typeface"), new String[]{tr("С засечками", "Serif"), tr("Без засечек", "Sans serif"), tr("Моноширинный", "Monospace"), "Roboto"},
-                    options.fontIndex(), value -> { options.put("font", value); changedOptions(); });
-            textSizeControl(content, false);
-            range(content, tr("Межстрочный интервал, %", "Line height, %"), 110, 200, options.number("line", 150),
-                    value -> { options.put("line", value); changedOptions(); });
-            toggle(content, tr("Переносы слов", "Word hyphenation"), options.flag("hyphenation", true),
-                    value -> { options.put("hyphenation", value); changedOptions(); });
-            content = settingsGroup(page, "palette", tr("Цвет и атмосфера", "Color & atmosphere"));
-            themeChoices(content);
-            choose(content, "palette", tr("Акцент", "Accent"), new String[]{tr("Розовый", "Pink"), tr("Лёд", "Ice"), tr("Лаванда", "Lavender"), tr("Янтарь", "Amber")},
-                    options.number("accent", ReaderOptions.DEFAULT_ACCENT), value -> { options.put("accent", value); changedOptions(); });
-            content = settingsGroup(page, "page", tr("Страница", "Page layout"));
-            range(content, tr("Поля", "Margins"), 0, 40, options.number("margin", 8),
-                    value -> { options.put("margin", value); changedOptions(); });
-            range(content, tr("Красная строка", "Paragraph indent"), 0, 48, options.number("indent", 20),
-                    value -> { options.put("indent", value); changedOptions(); });
-            range(content, tr("Интервал между абзацами", "Paragraph spacing"), 0, 32, options.number("paragraphGap", 8),
-                    value -> { options.put("paragraphGap", value); changedOptions(); });
-            choose(content, "sort", tr("Выравнивание", "Alignment"), new String[]{tr("По левому краю", "Start"), tr("По ширине", "Justified"), tr("По центру", "Centered")},
-                    options.number("alignment", 0), value -> { options.put("alignment", value); changedOptions(); });
-            toggle(content, tr("Листать кнопками громкости", "Turn pages with volume keys"), options.flag("volumePages", false),
-                    value -> { options.put("volumePages", value); persistOptions(); });
-            toggle(content, tr("Листать касанием края", "Tap page edges to turn"), options.flag("edgeTurns", true),
-                    value -> { options.put("edgeTurns", value); persistOptions(); });
-            content.addView(settingsHint(tr("В режиме листания смахните влево или вправо либо нажмите на край страницы. Нажмите по центру, чтобы показать панели. Удерживайте текст, чтобы сохранить цитату.",
-                    "In Pages mode, swipe left or right or tap a page edge. Tap the center to show controls. Hold text to save a quote.")), matchWrap());
-            content = settingsGroup(page, "sun", tr("Экран", "Display"));
-            range(content, tr("Яркость, 0 = системная", "Brightness, 0 = system"), 0, 100, options.number("brightness", 0),
-                    value -> { options.put("brightness", value); persistOptions(); applyWindow(); });
-            toggle(content, tr("Не выключать экран", "Keep screen awake"), options.flag("awake", false),
-                    value -> { options.put("awake", value); persistOptions(); applyWindow(); });
-        } else {
-            content = settingsGroup(page, "type", tr("Отображение слова", "Word display"));
-            if (reading != null && getResources().getConfiguration().screenHeightDp >= 500) {
-                FocusView preview = new FocusView();
-                preview.setContentDescription(tr("Предпросмотр: ", "Preview: ") + reading.words.get(position));
-                content.addView(preview, new LinearLayout.LayoutParams(-1, dp(110)));
+        switch (section) {
+            case TEXT -> {
+                LinearLayout content = settingsCard(page);
+                choose(content, "type", tr("Шрифт", "Typeface"), new String[]{tr("С засечками", "Serif"), tr("Без засечек", "Sans serif"), tr("Моноширинный", "Monospace"), "Roboto"},
+                        options.fontIndex(), value -> { options.put("font", value); changedOptions(); });
+                textSizeControl(content, false);
+                range(content, tr("Межстрочный интервал, %", "Line height, %"), 110, 200, options.number("line", 150),
+                        value -> { options.put("line", value); changedOptions(); });
+                toggle(content, tr("Переносы слов", "Word hyphenation"), options.flag("hyphenation", true),
+                        value -> { options.put("hyphenation", value); changedOptions(); });
+            }
+            case LAYOUT -> {
+                LinearLayout content = settingsCard(page);
+                range(content, tr("Поля", "Margins"), 0, 40, options.number("margin", 8),
+                        value -> { options.put("margin", value); changedOptions(); });
+                range(content, tr("Красная строка", "Paragraph indent"), 0, 48, options.number("indent", 20),
+                        value -> { options.put("indent", value); changedOptions(); });
+                range(content, tr("Интервал между абзацами", "Paragraph spacing"), 0, 32, options.number("paragraphGap", 8),
+                        value -> { options.put("paragraphGap", value); changedOptions(); });
+                choose(content, "sort", tr("Выравнивание", "Alignment"), new String[]{tr("По левому краю", "Start"), tr("По ширине", "Justified"), tr("По центру", "Centered")},
+                        options.number("alignment", 0), value -> { options.put("alignment", value); changedOptions(); });
+            }
+            case PAGING -> {
+                LinearLayout content = settingsCard(page);
+                boolean pages = options.flag("pages", false);
+                choose(content, "page", tr("Режим чтения", "Reading mode"), pagingModes(),
+                        pages ? 1 : 0,
+                        value -> { options.put("pages", value == 1); changedOptions(); });
+                toggle(content, tr("Листать кнопками громкости", "Turn pages with volume keys"), options.flag("volumePages", false),
+                        value -> { options.put("volumePages", value); persistOptions(); });
+                if (pages) {
+                    toggle(content, tr("Листать касанием края", "Tap page edges to turn"), options.flag("edgeTurns", true),
+                            value -> { options.put("edgeTurns", value); persistOptions(); });
+                }
+            }
+            case DISPLAY -> {
+                LinearLayout content = settingsCard(page);
+                String[] themes = themeNames();
+                int theme = Math.max(0, Math.min(themes.length - 1, options.number("theme", 0)));
+                choose(content, "palette", tr("Тема", "Theme"), themes, theme,
+                        value -> { options.put("theme", value); changedOptions(); });
+                choose(content, "palette", tr("Акцент", "Accent"), new String[]{tr("Розовый", "Pink"), tr("Лёд", "Ice"), tr("Лаванда", "Lavender"), tr("Янтарь", "Amber")},
+                        options.number("accent", ReaderOptions.DEFAULT_ACCENT), value -> { options.put("accent", value); changedOptions(); });
+                range(content, tr("Яркость, 0 = системная", "Brightness, 0 = system"), 0, 100, options.number("brightness", 0),
+                        value -> { options.put("brightness", value); persistOptions(); applyWindow(); });
+                toggle(content, tr("Не выключать экран", "Keep screen awake"), options.flag("awake", false),
+                        value -> { options.put("awake", value); persistOptions(); applyWindow(); });
+            }
+            case RSVP -> rsvpSettings(page);
+            case LIBRARY -> librarySettings(page);
+        }
+        restoreSettingsScroll();
+    }
+    private void rsvpSettings(LinearLayout page) {
+        LinearLayout content = settingsCard(page);
+        range(content, getString(R.string.speed), 100, 900, speed,
+                value -> { speed = value; options.put("speed", value); changedOptions(); });
+        content = settingsGroup(page, tr("Паузы и запуск", "Pauses & startup"));
+        toggle(content, tr("Обратный отсчёт", "Start countdown"), options.flag("countdown", true),
+                value -> { options.put("countdown", value); persistOptions(); });
+        toggle(content, tr("Паузы на пунктуации", "Punctuation pauses"), options.flag("punctuation", true),
+                value -> { options.put("punctuation", value); persistOptions(); });
+        range(content, tr("Сила пауз на пунктуации, %", "Punctuation pause strength, %"), 0, 200, options.number("pauseStrength", 100),
+                value -> { options.put("pauseStrength", value); persistOptions(); });
+        toggle(content, tr("Паузы на длинных словах", "Long-word pauses"), options.flag("longWords", true),
+                value -> { options.put("longWords", value); persistOptions(); });
+        range(content, tr("Длительность длинных слов, %", "Long-word duration, %"), 100, 250, options.number("longPause", 135),
+                value -> { options.put("longPause", value); persistOptions(); });
+        content = settingsGroup(page, tr("Отображение слова", "Word display"));
+        if (reading != null && getResources().getConfiguration().screenHeightDp >= 500) {
+            FocusView preview = new FocusView();
+            preview.setContentDescription(tr("Предпросмотр: ", "Preview: ") + reading.words.get(position));
+            content.addView(preview, new LinearLayout.LayoutParams(-1, dp(110)));
+            gap(content, 8);
+        }
+        range(content, tr("Размер слова", "Word size"), 24, 64, options.number("rsvpSize", 40),
+                value -> { options.put("rsvpSize", value); changedOptions(); });
+        choose(content, "palette", tr("Цвет опорной буквы", "Anchor letter color"), new String[]{tr("Акцент темы", "Theme accent"), tr("Коралловый", "Coral"), tr("Голубой", "Blue")},
+                options.number("pivotColor", 0), value -> { options.put("pivotColor", value); changedOptions(); });
+        toggle(content, tr("Направляющие", "Guides"), options.flag("guides", true),
+                value -> { options.put("guides", value); changedOptions(); });
+        content = settingsGroup(page, tr("Профили скорости", "Speed profiles"));
+        for (String language : new String[]{"RU", "EN"}) {
+            for (int slot = 1; slot <= 2; slot++) {
+                String profile = language + " " + slot;
+                LinearLayout actions = row();
+                Button load = button(profile + " · " + prefs.getInt("profile." + profile, language.equals("RU") ? 250 : 300),
+                        false, () -> {
+                            speed = prefs.getInt("profile." + profile, language.equals("RU") ? 250 : 300);
+                            options.put("speed", speed); changedOptions();
+                        });
+                actions.addView(load, weight());
+                space(actions);
+                actions.addView(button(tr("Записать", "Save"), false, () -> {
+                    prefs.edit().putInt("profile." + profile, speed).apply();
+                    load.setText(String.format(Locale.getDefault(), "%s · %d", profile, speed));
+                    Toast.makeText(this, tr("Профиль сохранён", "Profile saved"), Toast.LENGTH_SHORT).show();
+                }), weight());
+                content.addView(actions);
                 gap(content, 8);
             }
-            range(content, tr("Размер слова", "Word size"), 24, 64, options.number("rsvpSize", 40),
-                    value -> { options.put("rsvpSize", value); changedOptions(); });
-            choose(content, "palette", tr("Цвет опорной буквы", "Anchor letter color"), new String[]{tr("Акцент темы", "Theme accent"), tr("Коралловый", "Coral"), tr("Голубой", "Blue")},
-                    options.number("pivotColor", 0), value -> { options.put("pivotColor", value); changedOptions(); });
-            toggle(content, tr("Направляющие", "Guides"), options.flag("guides", true),
-                    value -> { options.put("guides", value); changedOptions(); });
-            content = settingsGroup(page, "speed", tr("Темп и паузы", "Pace & pauses"));
-            toggle(content, tr("Обратный отсчёт", "Start countdown"), options.flag("countdown", true),
-                    value -> { options.put("countdown", value); persistOptions(); });
-            toggle(content, tr("Паузы на пунктуации", "Punctuation pauses"), options.flag("punctuation", true),
-                    value -> { options.put("punctuation", value); persistOptions(); });
-            toggle(content, tr("Паузы на длинных словах", "Long-word pauses"), options.flag("longWords", true),
-                    value -> { options.put("longWords", value); persistOptions(); });
-            range(content, tr("Сила пауз на пунктуации, %", "Punctuation pause strength, %"), 0, 200, options.number("pauseStrength", 100),
-                    value -> { options.put("pauseStrength", value); persistOptions(); });
-            range(content, tr("Длительность длинных слов, %", "Long-word duration, %"), 100, 250, options.number("longPause", 135),
-                    value -> { options.put("longPause", value); persistOptions(); });
-            range(content, getString(R.string.speed), 100, 900, speed,
-                    value -> { speed = value; options.put("speed", value); changedOptions(); });
-            content = settingsGroup(page, "history", tr("Профили скорости", "Speed profiles"));
-            for (String language : new String[]{"RU", "EN"}) {
-                for (int slot = 1; slot <= 2; slot++) {
-                    String profile = language + " " + slot;
-                    LinearLayout actions = row();
-                    Button load = button(profile + " · " + prefs.getInt("profile." + profile, language.equals("RU") ? 250 : 300),
-                            false, () -> {
-                                speed = prefs.getInt("profile." + profile, language.equals("RU") ? 250 : 300);
-                                options.put("speed", speed); changedOptions();
-                            });
-                    actions.addView(load, weight());
-                    space(actions);
-                    actions.addView(button(tr("Записать", "Save"), false, () -> {
-                        prefs.edit().putInt("profile." + profile, speed).apply();
-                        load.setText(String.format(Locale.getDefault(), "%s · %d", profile, speed));
-                        Toast.makeText(this, tr("Профиль сохранён", "Profile saved"), Toast.LENGTH_SHORT).show();
-                    }), weight());
-                    content.addView(actions);
-                    gap(content, 8);
-                }
-            }
         }
-        settingsGroup(page, "info", tr("Приложение", "Application")).addView(updateSettingsAction());
-        restoreSettingsScroll();
     }
     private class FocusView extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

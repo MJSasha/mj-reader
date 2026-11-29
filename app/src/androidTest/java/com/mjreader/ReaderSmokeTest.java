@@ -225,15 +225,18 @@ public class ReaderSmokeTest extends Instrumentation {
             typeSystem(0, "Emulator note");
             clickSystem("Save");
             if (new JSONArray(prefs.getString("bookmarks.demo-en", "[]")).length() == 0) throw new AssertionError("Bookmark not saved");
-            runOnMainSync(() -> invoke(activity, "settings", new Class[]{boolean.class}, false));
-            waitForIdleSync();
+            runOnMainSync(() -> invoke(activity, "readerMenu"));
+            clickSystem("Settings");
             click(activity, "Only for this book");
+            click(activity, "Font & size");
+            awaitText(activity, "Custom settings for this book");
             runOnMainSync(() -> {
                 ReaderOptions options = (ReaderOptions) field(activity, "options");
                 options.put("size", 32); invoke(activity, "changedOptions");
             });
             if (!prefs.contains("options.demo-en")) throw new AssertionError("Book settings absent");
             if (new JSONObject(prefs.getString("options", "{}")).optInt("size") == 32) throw new AssertionError("Book settings leaked globally");
+            runOnMainSync(activity::onBackPressed);
             runOnMainSync(activity::onBackPressed);
             runOnMainSync(activity::onBackPressed);
             waitForIdleSync();
@@ -288,7 +291,7 @@ public class ReaderSmokeTest extends Instrumentation {
             try (FileOutputStream screenshot = new FileOutputStream(new File(context.getFilesDir(), "qa-reader.png"))) {
                 getUiAutomation().takeScreenshot().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, screenshot);
             }
-            runOnMainSync(() -> invoke(reopened, "settings", new Class[]{boolean.class}, false));
+            runOnMainSync(() -> invoke(reopened, "settingsOverview"));
             waitForIdleSync();
             Thread.sleep(400);
             try (FileOutputStream screenshot = new FileOutputStream(new File(context.getFilesDir(), "qa-settings.png"))) {
@@ -306,15 +309,16 @@ public class ReaderSmokeTest extends Instrumentation {
                     ReaderOptions options = (ReaderOptions) field(reopened, "options");
                     options.put("theme", theme); options.put("size", 21);
                     invoke(reopened, "changedOptions");
-                    invoke(reopened, "settings", new Class[]{boolean.class}, false);
+                    invoke(reopened, "settingsOverview");
                 });
                 waitForIdleSync();
                 Thread.sleep(350);
                 assertNoSpinner(reopened.getWindow().getDecorView());
                 capture("settings-" + theme);
-                runOnMainSync(() -> ((ScrollView) field(reopened, "settingsScroll")).scrollTo(0, 320));
+                click(reopened, "Theme & screen");
                 Thread.sleep(200);
                 capture("settings-colors-" + theme);
+                runOnMainSync(reopened::onBackPressed);
                 runOnMainSync(() -> ((ScrollView) field(reopened, "settingsScroll")).fullScroll(View.FOCUS_DOWN));
                 waitForIdleSync(); Thread.sleep(200); capture("settings-updates-" + theme);
                 runOnMainSync(reopened::onBackPressed);
@@ -348,15 +352,26 @@ public class ReaderSmokeTest extends Instrumentation {
             });
             clickTab(search, ReaderNavigation.Tab.DOWNLOADS);
             clickTab(search, ReaderNavigation.Tab.SETTINGS);
-            awaitText(home, "Appearance");
+            awaitText(home, "Font & size");
             if (!((View) home.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.SETTINGS)).isSelected())
                 throw new AssertionError("Settings destination not selected");
-            click(home, "Appearance");
+            if (home.getWindow().getDecorView().findViewWithTag("updates-entry") == null)
+                throw new AssertionError("Updates missing from the settings overview");
+            click(home, "Font & size");
+            View textSettings = home.getWindow().getDecorView();
+            if (find(textSettings, "Reading mode") != null || find(textSettings, "Theme") != null
+                    || textSettings.findViewWithTag("updates-entry") != null)
+                throw new AssertionError("Text settings contain unrelated controls");
             click(home, "Typeface");
             clickSystem("Roboto");
             if (((ReaderOptions) field(home, "options")).fontIndex() != 3
                     || !((ReaderOptions) field(home, "options")).typeface(home).equals(home.getResources().getFont(R.font.roboto)))
                 throw new AssertionError("Roboto choice did not load the bundled font");
+            runOnMainSync(home::onBackPressed);
+            click(home, "One word at a time (RSVP)");
+            awaitText(home, "Speed, words/min");
+            if (home.getWindow().getDecorView().findViewWithTag("updates-entry") != null)
+                throw new AssertionError("Updates duplicated in RSVP");
             runOnMainSync(home::onBackPressed);
             search = openSearchTab(home);
             if (!((EditText) field(search, "input")).getText().toString().equals("  Saved draft ")
@@ -724,7 +739,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     runOnMainSync(() -> invoke(screen, "settings", new Class[]{boolean.class}, false)); waitForIdleSync();
                     TextView[] preview = {null};
                     runOnMainSync(() -> {
-                        if (find(screen.getWindow().getDecorView(), "Appearance").getLineCount() > 1) throw new AssertionError("Settings tab label wraps mid-word");
+                        if (find(screen.getWindow().getDecorView(), "Font & size") == null) throw new AssertionError("Text settings heading missing");
                         preview[0] = screen.getWindow().getDecorView().findViewWithTag("text-size-preview");
                         View panel = (View) preview[0].getParent();
                         panel.requestRectangleOnScreen(new android.graphics.Rect(0, 0, panel.getWidth(), panel.getHeight()), true);
@@ -882,7 +897,7 @@ public class ReaderSmokeTest extends Instrumentation {
         if (restored == null) throw new AssertionError("Activity not recreated");
         awaitField(restored, "settingsScroll");
         waitForIdleSync();
-        if (!(boolean) field(restored, "settingsOpen") || !(boolean) field(restored, "settingsRsvp"))
+        if (!(boolean) field(restored, "settingsOpen") || !field(restored, "settingsSection").toString().equals("RSVP"))
             throw new AssertionError("Settings route lost on recreation");
         if (((ScrollView) field(restored, "settingsScroll")).getScrollY() < 150) throw new AssertionError("Settings scroll lost");
         runOnMainSync(restored::onBackPressed);
@@ -995,7 +1010,7 @@ public class ReaderSmokeTest extends Instrumentation {
             waitForIdleSync(); capture("showcase-reading");
             runOnMainSync(() -> { ((ReaderOptions) field(screen, "options")).put("theme", 0); invoke(screen, "changedOptions"); setField(screen, "focus", true); invoke(screen, "reader"); });
             waitForIdleSync(); capture("showcase-rsvp");
-            runOnMainSync(() -> invoke(screen, "settings", new Class[]{boolean.class}, false));
+            runOnMainSync(() -> invoke(screen, "settingsOverview"));
             waitForIdleSync(); capture("showcase-settings");
         } finally {
             if (activity != null) { MainActivity end = activity; runOnMainSync(end::finish); }
@@ -1084,18 +1099,31 @@ public class ReaderSmokeTest extends Instrumentation {
                     awaitField(screen, "body"); waitForIdleSync();
                     if ((int) field(screen, "anchor") != anchor) throw new AssertionError("Narrow reading mode switch moved anchor");
                     capture("narrow-scroll-" + scenario);
-                    runOnMainSync(() -> invoke(screen, "settings", new Class[]{boolean.class}, false)); waitForIdleSync();
+                    runOnMainSync(() -> invoke(screen, "settingsOverview")); waitForIdleSync();
                     assertTouchTargets(screen.getWindow().getDecorView());
-                    TextView tab = find(screen.getWindow().getDecorView(), scenario == 1 ? "Appearance" : "Оформление");
-                    if (tab == null || tab.getLineCount() != 1) throw new AssertionError("Narrow settings tab wraps");
+                    String textSection = scenario == 1 ? "Font & size" : "Шрифт и размер";
+                    click(screen, textSection);
+                    View settings = screen.getWindow().getDecorView();
+                    assertTouchTargets(settings);
+                    if (settings.findViewWithTag("text-size-preview") == null || settings.findViewWithTag("updates-entry") != null)
+                        throw new AssertionError("Narrow reader settings have the wrong controls");
                     capture("narrow-settings-" + scenario);
-                    runOnMainSync(() -> ((ScrollView) field(screen, "settingsScroll")).fullScroll(View.FOCUS_DOWN));
-                    waitForIdleSync(); Thread.sleep(200);
+                    runOnMainSync(screen::onBackPressed);
+                    runOnMainSync(screen::onBackPressed);
+                    runOnMainSync(screen::onBackPressed);
+                    clickTab(screen, ReaderNavigation.Tab.SETTINGS);
+                    Thread.sleep(300); waitForIdleSync();
+                    runOnMainSync(() -> {
+                        ScrollView scroll = (ScrollView) field(screen, "settingsScroll");
+                        scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
+                    });
+                    waitForIdleSync(); capture("narrow-updates-" + scenario);
                     View updates = screen.getWindow().getDecorView().findViewWithTag("updates-entry");
                     android.graphics.Rect visible = new android.graphics.Rect();
-                    if (updates == null || !updates.isClickable() || !updates.getGlobalVisibleRect(visible) || visible.height() != updates.getHeight())
-                        throw new AssertionError("Updates entry clipped on narrow screen");
-                    assertTouchTargets(updates); capture("narrow-updates-" + scenario);
+                    if (updates == null || !updates.isClickable()) throw new AssertionError("Updates entry missing on scenario " + scenario);
+                    if (!updates.getGlobalVisibleRect(visible) || visible.height() < updates.getHeight())
+                        throw new AssertionError("Updates entry clipped on scenario " + scenario + ": " + visible + ", height=" + updates.getHeight());
+                    assertTouchTargets(updates);
                 } finally { runOnMainSync(screen::finish); }
                 CatalogActivity catalog = (CatalogActivity) startActivitySync(new Intent(context, CatalogActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 try {
@@ -1501,8 +1529,12 @@ public class ReaderSmokeTest extends Instrumentation {
             runOnMainSync(() -> { invoke(normal, "setFullscreen", new Class[]{boolean.class}, true); }); awaitPages(screen);
             runOnMainSync(() -> { invoke(normal, "setFullscreen", new Class[]{boolean.class}, false); }); awaitPages(screen);
             if ((int) field(screen, "anchor") != saved) throw new AssertionError("Fullscreen lost page position");
-            runOnMainSync(() -> invoke(normal, "settings", new Class[]{boolean.class}, false));
+            runOnMainSync(() -> invoke(normal, "settingsOverview"));
+            click(normal, "Reading controls");
             click(normal, "Pages"); clickSystem("Scroll");
+            if (find(normal.getWindow().getDecorView(), "Tap page edges to turn") != null)
+                throw new AssertionError("Scroll settings show the Pages-only edge-tap control");
+            runOnMainSync(normal::onBackPressed);
             runOnMainSync(normal::onBackPressed); waitForIdleSync();
             awaitField(normal, "body"); Thread.sleep(200); waitForIdleSync();
             if (field(normal, "pageReader") != null || (int) field(normal, "anchor") != saved)
@@ -1518,12 +1550,16 @@ public class ReaderSmokeTest extends Instrumentation {
             capture("scroll-no-arrows-dark");
             int scrolled = (int) field(normal, "anchor");
             if (scrolled <= saved) throw new AssertionError("Continuous scrolling no longer works");
-            runOnMainSync(() -> invoke(normal, "settings", new Class[]{boolean.class}, false));
+            runOnMainSync(() -> invoke(normal, "settingsOverview"));
+            click(normal, "Reading controls");
             click(normal, "Scroll"); clickSystem("Pages");
+            runOnMainSync(normal::onBackPressed);
             runOnMainSync(normal::onBackPressed); pages = awaitPages(normal);
             if (pages.start() != scrolled) throw new AssertionError("Switch to pages lost position");
-            runOnMainSync(() -> invoke(normal, "settings", new Class[]{boolean.class}, false));
+            runOnMainSync(() -> invoke(normal, "settingsOverview"));
+            click(normal, "Reading controls");
             click(normal, "Tap page edges to turn");
+            runOnMainSync(normal::onBackPressed);
             runOnMainSync(normal::onBackPressed);
             awaitPages(normal);
             tapReading(normal, .9f);
@@ -1658,6 +1694,7 @@ public class ReaderSmokeTest extends Instrumentation {
     }
     private void checkControlsMotion(MainActivity activity) throws Exception {
         int anchor = (int) field(activity, "anchor");
+        boolean scrolling = field(activity, "textScroll") != null;
         int[] viewport = readingViewport(activity);
         runOnMainSync(() -> {
             View header = (View) field(activity, "header"), footer = (View) field(activity, "footer");
@@ -1675,16 +1712,31 @@ public class ReaderSmokeTest extends Instrumentation {
             if (alpha <= 0f || alpha >= 1f) throw new AssertionError("Controls have no intermediate fade frame");
         });
         waitForIdleSync();
-        if (!java.util.Arrays.equals(viewport, readingViewport(activity)))
-            throw new AssertionError("Reader viewport moved during the control fade");
+        if (scrolling) {
+            int[] intermediate = readingViewport(activity);
+            if (intermediate[1] >= viewport[1] || intermediate[3] <= viewport[3] || intermediate[4] != viewport[4])
+                throw new AssertionError("Scroll viewport must expand during the fade without shifting the scroll offset");
+        } else if (!java.util.Arrays.equals(viewport, readingViewport(activity)))
+            throw new AssertionError("Page viewport moved during the control fade");
         runOnMainSync(() -> ((android.animation.ValueAnimator) field(activity, "controlsAnimation")).resume());
         awaitControlsMotion(activity);
-        if (!java.util.Arrays.equals(viewport, readingViewport(activity)))
-            throw new AssertionError("Reader viewport changed after hiding controls");
+        int[] hiddenViewport = readingViewport(activity);
+        if (!scrolling && !java.util.Arrays.equals(viewport, hiddenViewport))
+            throw new AssertionError("Page viewport changed after hiding controls");
         runOnMainSync(() -> {
-            if (((View) field(activity, "header")).getVisibility() != View.INVISIBLE
-                    || ((View) field(activity, "footer")).getVisibility() != View.INVISIBLE)
-                throw new AssertionError("Hidden overlay controls are still visible");
+            int hidden = scrolling ? View.GONE : View.INVISIBLE;
+            if (((View) field(activity, "header")).getVisibility() != hidden
+                    || ((View) field(activity, "footer")).getVisibility() != hidden)
+                throw new AssertionError("Reader panels have the wrong hidden visibility");
+            if (scrolling) {
+                View root = (View) field(activity, "root");
+                int[] location = new int[2];
+                root.getLocationOnScreen(location);
+                if (hiddenViewport[1] != location[1] + root.getPaddingTop()
+                        || hiddenViewport[3] != root.getHeight() - root.getPaddingTop() - root.getPaddingBottom()
+                        || hiddenViewport[4] != viewport[4])
+                    throw new AssertionError("Fullscreen scroll must use the available height and preserve the scroll offset");
+            }
             // Reverse from an actual intermediate alpha, without snapping to either endpoint.
             invoke(activity, "setFullscreen", new Class[]{boolean.class}, false);
             android.animation.ValueAnimator entering = (android.animation.ValueAnimator) field(activity, "controlsAnimation");
@@ -2198,7 +2250,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 boolean paged = variant % 2 == 0; int theme = variant / 2 * 2;
                 runOnMainSync(() -> { ((ReaderOptions) field(active, "options")).put("theme", theme); ((ReaderOptions) field(active, "options")).put("pages", paged); invoke(active, "changedOptions"); });
                 if (paged) awaitPages(screen); else { awaitField(screen, "body"); Thread.sleep(250); waitForIdleSync(); }
-                // Overlay controls can cover the first line; hide them as a reader would.
+                // Exercise footnote taps with the controls hidden.
                 if (!(boolean) field(screen, "fullscreen")) tapReading(screen, .5f);
                 awaitControlsMotion(screen);
                 int anchor = (int) field(screen, "anchor");

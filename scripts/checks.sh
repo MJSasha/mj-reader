@@ -7,4 +7,4 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac -d "$work" app/src/main/java/com/mjreader/ReadingText.java checks/ReadingTextCheck.java
 java -cp "$work" ReadingTextCheck
-./gradlew --no-daemon assembleDebug assembleDebugAndroidTest lintDebug
+./gradlew --no-daemon assembleDebug assembleDebugAndroidTest lintDebug "$@"

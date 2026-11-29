@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import contextlib
 import io
+import sys
 
 path = pathlib.Path(__file__).resolve().parents[1] / 'scripts/android-checks.py'
 spec = importlib.util.spec_from_file_location('android_checks', path)
@@ -45,20 +46,18 @@ class InstrumentationResultCheck(unittest.TestCase):
             self.assertIn('failures="1"', (reports / 'junit.xml').read_text())
 
 
-release_spec = importlib.util.spec_from_file_location('release_checks', path.parent / 'release-checks.py')
-release_checks = importlib.util.module_from_spec(release_spec)
-release_spec.loader.exec_module(release_checks)
+with patch.object(sys, 'path', [str(path.parent), *sys.path]):
+    release_spec = importlib.util.spec_from_file_location('release_checks', path.parent / 'release-checks.py')
+    release_checks = importlib.util.module_from_spec(release_spec)
+    release_spec.loader.exec_module(release_checks)
 
 
 class ReleaseChecks(unittest.TestCase):
-    def test_only_exact_successful_main_ci_is_accepted(self):
-        good = dict(head_sha='abc', head_branch='main', event='push', status='completed',
-                    conclusion='success', repository={'full_name': 'MJSasha/mj-reader'},
-                    path='.github/workflows/ci.yml', html_url='https://github.com/run/1')
-        self.assertEqual(release_checks.checked_run([good], 'abc', 'MJSasha/mj-reader'), good)
-        self.assertIsNone(release_checks.checked_run([], 'abc', 'MJSasha/mj-reader'))
-        for key, value in [('head_sha', 'old'), ('head_branch', 'feature'), ('event', 'pull_request'),
-                           ('status', 'in_progress'), ('conclusion', 'failure'),
-                           ('conclusion', 'cancelled'), ('path', '.github/workflows/release.yml'),
-                           ('repository', {'full_name': 'some/fork'})]:
-            self.assertIsNone(release_checks.checked_run([dict(good, **{key: value})], 'abc', 'MJSasha/mj-reader'))
+    def test_only_a_new_name_and_code_select_a_release(self):
+        latest = ('0.9.9', 39)
+        self.assertTrue(release_checks.is_new_release(('0.9.10', 40), latest))
+        self.assertFalse(release_checks.is_new_release(latest, latest))
+        self.assertFalse(release_checks.is_new_release(('0.9.8', 38), latest))
+        for candidate in [('0.9.10', 39), ('0.9.9', 40), ('0.9.10', 38), ('0.9.8', 40)]:
+            with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                release_checks.is_new_release(candidate, latest)

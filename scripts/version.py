@@ -8,7 +8,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def version():
-    values = dict(line.split('=', 1) for line in (ROOT / 'version.properties').read_text().splitlines()
+    return parse_version((ROOT / 'version.properties').read_text())
+
+
+def parse_version(text):
+    values = dict(line.split('=', 1) for line in text.splitlines()
                   if line.strip() and not line.startswith('#'))
     name, code = values['VERSION_NAME'], values['VERSION_CODE']
     if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', name):

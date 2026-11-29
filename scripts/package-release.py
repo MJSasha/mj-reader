@@ -18,8 +18,9 @@ expected = (ROOT / 'docs/release-certificate.sha256').read_text().strip()
 if f'certificate SHA-256 digest: {expected}' not in signature:
     raise SystemExit('Unexpected signing certificate: refusing to publish an incompatible APK')
 badging = subprocess.check_output([str(sdk / 'aapt'), 'dump', 'badging', str(apk)], text=True)
-if f"versionName='{name}'" not in badging or f"versionCode='{code}'" not in badging or 'application-debuggable' in badging:
-    raise SystemExit('APK version/debuggable flag does not match the release')
+if ("package: name='com.mjreader'" not in badging or f"versionName='{name}'" not in badging
+        or f"versionCode='{code}'" not in badging or 'application-debuggable' in badging):
+    raise SystemExit('APK application ID, version or debuggable flag does not match the release')
 with zipfile.ZipFile(apk) as archive:
     if any(p.endswith(('.p12', '.keystore', '.jks', '.epub')) for p in archive.namelist()):
         raise SystemExit('Private/test material found in release APK')

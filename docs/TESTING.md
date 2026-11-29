@@ -14,11 +14,11 @@ compiles app/test APKs and runs Android lint. Lint errors fail the build. The cu
 baseline has warnings (localization formatting, tool versions and storage APIs);
 they are not represented as a clean zero-warning result.
 
-Default CI and the runner use four focused suites across two independent hosted
-emulators: `smoke,catalog` and `motion,updates`. Neither group is optional.
-Artifacts are `android-reports-reading-catalog` and
-`android-reports-reader-motion-updates`. Release reuses successful main CI for
-its exact commit instead of running those suites again.
+Default CI runs four required suites across three independent hosted emulators:
+`smoke`, `catalog` and `motion,updates`. They boot alongside the build and download
+the same app and test APKs from the current CI run when ready. Artifacts are
+`android-reports-reading`, `android-reports-catalog` and `android-reports-reader-motion-updates`.
+Publishing requires all of those jobs and the verified release APK from the same run.
 
 The exhaustive `visual` and `adaptive` suites remain available explicitly through
 `--suites visual,adaptive` or Checks → Run workflow → `full_ui=true`. They are no
@@ -48,9 +48,9 @@ you want to keep. There is no implicit device selection.
 
 | Suite | Coverage | External requirements |
 | --- | --- | --- |
-| `motion` | One-pass cold startup orbit, emblem approach and reveal over the ready, stationary library, warm startup skip, slow loading feedback, legacy accent indices, overlay removal and restored accessibility. Focused generated-EPUB reader regression: bounded illustrations, phone/spread reflow, overlay control opacity, unchanged viewport/page seams/scroll offset at intermediate and final frames, continuous reversals, scroll/page anchors, page slides, swipes, edge taps and their off setting, light/dark, large fonts, short windows and reduced motion | None |
+| `motion` | One-pass cold startup orbit, emblem approach and reveal over the ready, stationary library, warm startup skip, slow loading feedback, legacy accent indices, overlay removal and restored accessibility. Focused generated-EPUB reader regression: bounded illustrations, phone/spread reflow, control opacity, fixed page viewport and seams, smooth scroll viewport expansion with stable offset, continuous reversals, scroll/page anchors, page slides, swipes, edge taps and their off setting, light/dark, large fonts, short windows and reduced motion | None |
 | `updates` | Release/prerelease ordering, manifest validation and HTTPS redirect allowlist, invalid URL/hash/size/draft rejection, APK identity/signature/version guards, daily checks, light/dark update UI, persisted DownloadManager completion/cancellation | Local fixtures only |
-| `smoke` | External VIEW/SEND open/duplicate handling, 10 sp pages and off-marker note taps, nearest-note hit targets, EPUB/FB2 footnotes, standalone/nested/named/XML anchors, adjacent-note boundaries, paragraph preservation and repair, Batch/invalid imports, targeted reimport menu/cancel/wrong-file rejection, TXT/FB2 encodings, FB2.ZIP/embedded assets/chapter offsets/repair/invalid XML, EPUB cover/navigation, duplicates/repair, metadata, collections, reversible deletion, search, bookmarks, RU/EN RSVP, persistence, tab navigation with catalog draft/results retention and Roboto selection | None |
+| `smoke` | External VIEW/SEND open/duplicate handling, 10 sp pages and off-marker note taps, nearest-note hit targets, EPUB/FB2 footnotes, standalone/nested/named/XML anchors, adjacent-note boundaries, paragraph preservation and repair, Batch/invalid imports, targeted reimport menu/cancel/wrong-file rejection, TXT/FB2 encodings, FB2.ZIP/embedded assets/chapter offsets/repair/invalid XML, EPUB cover/navigation, duplicates/repair, metadata, collections, reversible deletion, search, bookmarks, RU/EN RSVP, persistence, tab navigation with catalog draft/results retention, scoped settings, Roboto selection and one Updates entry | None |
 | `catalog` | Local HTTPS OPDS, slow-mirror hedge/cancellation, redirected feed links, truncated download retry, ETag-validated resume, full restart or range rejection, interrupted job recovery, next-page Retry, native Android 16 progress notification, cover/chapter import, cancellation/retry, background download and reopening a downloaded book, invalid EPUB fallback to zipped FB2, keyboard, themes, retained pages | Local test server only |
 | `visual` | Footnote spotlight on narrow/spread/short windows and font scale 2, long-note scrolling, dismissal and anchor preservation; pinned dialog close at both scroll extremes, dismiss callbacks without save/delete, keyboard, narrow/short windows and large fonts; live text-size preview during dragging, reader anchor preservation, simultaneous preview/slider visibility in short windows, resume/search/quick-filter/deleted-book behavior, library/settings/dialogs, custom selectors, reachable actions, light/dark, font scale 2, short landscape, settings restoration | None |
 | `adaptive` | 320/360 dp narrow windows, 1080×2520 px at 420 dpi (Flip 7 inner-display proportions), RU/EN button labels, font scale 2, Browse surface, settings tabs, 360/540/740/800/900/1040 dp windows, minor and major resizes, reader position/fullscreen, exact page seams, arrow-driven forward/back slides in both themes, left/right edge taps and animated center controls on phones/spreads including fullscreen, rapid control reversals and scroll anchors, no scroll arrows, interrupted turns/reduced motion, one/two-page reflow, illustrated EPUB repair, large-text pages, catalog draft/pages/scroll, zero/gesture/button bottom insets, keyboard dock visibility, control states/targets | Emulator resize permission |
@@ -64,7 +64,7 @@ Android log lines as `<suite>-logcat.txt` for assertion/crash diagnostics on the
 
 - Light and dark independently; also Dusk and Sepia when changing color tokens.
 - Narrow phone portrait (320×747 and 360×840 dp), Flip 7 inner-display proportions (1080×2520 px at a test density of 420 dpi, about 411 dp wide), wide Fold/tablet, short landscape, font scale 2 and animations disabled. The test density is not a claim about Samsung’s default display scaling.
-- The `adaptive` suite captures library, catalog, downloads, settings, scrolling and paged reading at narrow widths; checks prevent split button words, wrapped settings tabs, missing button surfaces and targets smaller than 48 dp.
+- The `adaptive` suite captures library, catalog, downloads, settings, scrolling and paged reading at narrow widths; checks prevent split button words, clipped settings actions, missing button surfaces and targets smaller than 48 dp.
 - Actual tap/long press, menu actions, hover/focus, keyboard opening and dismissal.
 - Resize while reading, searching and downloading; preserve user context.
 - A physical Fold is still required to assess the actual hinge/Flex posture and device-specific behavior.
