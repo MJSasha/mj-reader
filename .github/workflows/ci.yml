@@ -65,10 +65,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - group: reading
-            suites: smoke
-          - group: catalog
-            suites: catalog
+          - group: reading-catalog
+            suites: smoke,catalog
           - group: reader-motion-updates
             suites: ${{ inputs.full_ui && 'motion,adaptive,visual,updates' || 'motion,updates' }}
     steps:

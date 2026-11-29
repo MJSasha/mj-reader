@@ -14,10 +14,10 @@ compiles app/test APKs and runs Android lint. Lint errors fail the build. The cu
 baseline has warnings (localization formatting, tool versions and storage APIs);
 they are not represented as a clean zero-warning result.
 
-Default CI runs four required suites across three independent hosted emulators:
-`smoke`, `catalog` and `motion,updates`. They boot alongside the build and download
+Default CI runs four required suites across two independent hosted emulators:
+`smoke,catalog` and `motion,updates`. They boot alongside the build and download
 the same app and test APKs from the current CI run when ready. Artifacts are
-`android-reports-reading`, `android-reports-catalog` and `android-reports-reader-motion-updates`.
+`android-reports-reading-catalog` and `android-reports-reader-motion-updates`.
 Publishing requires all of those jobs and the verified release APK from the same run.
 
 The exhaustive `visual` and `adaptive` suites remain available explicitly through
