@@ -11,6 +11,7 @@ import android.text.*;
 import android.view.*;
 import android.widget.*;
 import org.json.*;
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.IntConsumer;
@@ -18,6 +19,8 @@ import java.util.function.IntConsumer;
 public class MainActivity extends Activity {
     private static final int CATALOG_REQUEST = 8;
     private static boolean activityCreated;
+    // Accessed on the UI thread and shared across Activity recreation.
+    private static final Set<String> DELETING_BOOKS = new HashSet<>();
     private final ArrayList<Uri> pendingFiles = new ArrayList<>();
     private boolean libraryLoaded;
     private String pendingDownloadBook;
@@ -308,7 +311,9 @@ public class MainActivity extends Activity {
             return;
         }
         if (fullscreen) { setFullscreen(false); return; }
-        if (current != null) library(); else finish();
+        if (current != null) library();
+        else if (libraryLoaded && !filter.equals("all")) showShelf("all");
+        else finish();
     }
     private String tr(String ru, String en) { return getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru") ? ru : en; }
     private String key(Books.Book book, String field) { return field + "." + book.id(); }
@@ -473,6 +478,21 @@ public class MainActivity extends Activity {
         add.setEnabled(!importing);
         mast.addView(add, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(mast);
+        gap(root, 8);
+        LinearLayout shelves = row();
+        Button shelf = button(filterLabel(), false, this::filterDialog);
+        shelf.setTag("library-shelf");
+        shelf.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        shelf.setContentDescription(filterLabel() + ". " + tr("Выбрать полку", "Choose shelf"));
+        shelf.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new ReaderIcon(this, "down", options.muted()), null);
+        shelves.addView(shelf, weight());
+        space(shelves);
+        addShelfShortcut(shelves, "favorite", "star");
+        space(shelves);
+        addShelfShortcut(shelves, "trash", "trash");
+        root.addView(shelves, matchWrap());
+        gap(root, 8);
+        int fixedRows = root.getChildCount();
         boolean wide = getResources().getConfiguration().screenWidthDp >= 740
                 && getResources().getConfiguration().fontScale < 1.6f;
         librarySearch = field(query);
@@ -492,34 +512,9 @@ public class MainActivity extends Activity {
         gap(root, 12);
         LinearLayout searchRow = row();
         searchRow.addView(librarySearch, weight());
+        space(searchRow);
+        searchRow.addView(readerAction("sort", tr("Вид и порядок", "View & sort"), this::sortDialog), new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(searchRow, matchWrap());
-        gap(root, 8);
-        boolean narrow = getResources().getConfiguration().screenWidthDp < 400;
-        LinearLayout filters = row();
-        HorizontalScrollView filterScroll = new HorizontalScrollView(this);
-        filterScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout chips = row();
-        String[] values = {"all", "reading", "favorite"};
-        String[] names = {tr("Все", "All"), tr("Читаю", "Reading"), tr("Избранное", "Favorites")};
-        for (int i = 0; i < values.length; i++) {
-            String value = values[i];
-            if (i > 0) space(chips);
-            Button chip = selectionButton(names[i], filter.equals(value), () -> {
-                filter = value; libraryBookIndex = -1; libraryOffset = 0; library();
-            });
-            chip.setTextSize(14);
-            chip.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null);
-            chips.addView(chip);
-            if (chip.isSelected()) filterScroll.post(() -> filterScroll.scrollTo(chip.getLeft(), 0));
-        }
-        filterScroll.addView(chips);
-        filters.addView(filterScroll, new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout filterActions = narrow ? row() : filters;
-        if (!narrow) space(filters);
-        filterActions.addView(readerAction("filter", tr("Все фильтры", "All filters"), this::filterDialog), new LinearLayout.LayoutParams(dp(48), dp(48)));
-        space(filterActions);
-        filterActions.addView(readerAction("sort", tr("Вид и порядок", "View & sort"), this::sortDialog), new LinearLayout.LayoutParams(dp(48), dp(48)));
-        root.addView(filters);
         resumeSection = column();
         resumeSection.setTag("resume-section");
         if (wide) {
@@ -531,16 +526,6 @@ public class MainActivity extends Activity {
             root.addView(resumeSection, matchWrap());
         }
         refreshResume();
-        gap(root, 12);
-        TextView shelf = label(filterLabel(), 22, options.ink());
-        shelf.setTag("library-shelf");
-        shelf.setTypeface(Typeface.DEFAULT_BOLD);
-        if (Build.VERSION.SDK_INT >= 28) shelf.setAccessibilityHeading(true);
-        if (narrow) {
-            LinearLayout shelfRow = row();
-            shelfRow.addView(shelf, weight()); space(shelfRow);
-            shelfRow.addView(filterActions); root.addView(shelfRow);
-        } else root.addView(shelf);
         gap(root, 4);
         libraryList = new ListView(this);
         libraryList.setDivider(null);
@@ -549,9 +534,9 @@ public class MainActivity extends Activity {
         libraryList.setItemsCanFocus(true);
         libraryList.setClipToPadding(false);
         LinearLayout libraryHeader = column();
-        while (root.getChildCount() > 1) {
-            View child = root.getChildAt(1);
-            root.removeViewAt(1);
+        while (root.getChildCount() > fixedRows) {
+            View child = root.getChildAt(fixedRows);
+            root.removeViewAt(fixedRows);
             libraryHeader.addView(child);
         }
         libraryList.addHeaderView(libraryHeader, null, false);
@@ -597,7 +582,7 @@ public class MainActivity extends Activity {
                 if (settingsOpen) {
                     library();
                     ReaderNavigation.enter(libraryList);
-                }
+                } else if (!filter.equals("all")) showShelf("all");
             }
             case SETTINGS -> {
                 if (!settingsOverview) {
@@ -639,7 +624,7 @@ public class MainActivity extends Activity {
                     }
                     if (current == null && !settingsOpen) library();
                     message(tr("Книга недоступна", "Book unavailable"),
-                            tr("Если книга в удалённых, верните её из библиотеки.", "If the book is in Deleted, restore it from the library."));
+                            tr("Если книга в корзине, восстановите её в библиотеке.", "If the book is in Trash, restore it from the library."));
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> message(tr("Ошибка загрузки", "Loading failed"), error.getMessage()));
@@ -694,34 +679,47 @@ public class MainActivity extends Activity {
         return card;
     }
     private String filterLabel() {
-        return switch (filter) {
+        return filter.equals("collection") ? collectionFilter : filterLabel(filter);
+    }
+    private String filterLabel(String shelf) {
+        return switch (shelf) {
             case "reading" -> tr("Читаю", "Reading");
             case "want" -> tr("Хочу прочитать", "Want to read");
             case "done" -> tr("Прочитано", "Finished");
             case "favorite" -> tr("Избранное", "Favorites");
-            case "collection" -> collectionFilter;
-            case "trash" -> tr("Удалённые", "Deleted");
+            case "collection" -> tr("Коллекции", "Collections");
+            case "trash" -> tr("Корзина", "Trash");
             default -> tr("Все книги", "All books");
         };
     }
+    private void addShelfShortcut(LinearLayout row, String shelf, String icon) {
+        Button shortcut = ReaderNavigation.toolbarItem(this, options, filterLabel(shelf), icon, filter.equals(shelf),
+                () -> showShelf(filter.equals(shelf) ? "all" : shelf));
+        shortcut.setTag("shelf-" + shelf);
+        row.addView(shortcut, new LinearLayout.LayoutParams(dp(48), dp(48)));
+    }
     private void filterDialog() {
-        String[] names = {tr("Все книги", "All books"), tr("Читаю", "Reading"), tr("Хочу прочитать", "Want to read"),
-                tr("Прочитано", "Finished"), tr("Избранное", "Favorites"), tr("Коллекции", "Collections"), tr("Удалённые", "Deleted")};
-        String[] filters = {"all", "reading", "want", "done", "favorite", "collection", "trash"};
-        dialogs().setTitle(tr("Показать", "Show")).setItems(names, Arrays.asList(filters).indexOf(filter), (dialog, index) -> {
-            if (index == 5) { collectionsDialog(); return; }
-            filter = filters[index];
-            libraryRow = 0;
-            libraryBookIndex = -1; libraryOffset = 0;
-            library();
+        String[] filters = {"all", "favorite", "reading", "want", "done", "collection", "trash"};
+        String[] names = Arrays.stream(filters).map(this::filterLabel).toArray(String[]::new);
+        dialogs().setTitle(tr("Полки", "Shelves")).setItems(names, Arrays.asList(filters).indexOf(filter), (dialog, index) -> {
+            if (filters[index].equals("collection")) collectionsDialog();
+            else showShelf(filters[index]);
         }).show();
+    }
+    private void showShelf(String shelf) {
+        filter = shelf;
+        libraryRow = 0;
+        libraryBookIndex = -1;
+        libraryOffset = 0;
+        library();
     }
     private void collectionsDialog() {
         TreeSet<String> names = new TreeSet<>(prefs.getStringSet("collections", Collections.emptySet()));
         for (Books.Book book : books) names.addAll(prefs.getStringSet(key(book, "collections"), Collections.emptySet()));
         List<String> items = new ArrayList<>(names);
         items.add(tr("+ Новая коллекция", "+ New collection"));
-        dialogs().setTitle(tr("Коллекции", "Collections")).setItems(items.toArray(new String[0]), (d, index) -> {
+        dialogs().setTitle(tr("Коллекции", "Collections")).setItems(items.toArray(new String[0]),
+                filter.equals("collection") ? items.indexOf(collectionFilter) : -1, (d, index) -> {
             if (index < items.size() - 1) { showCollection(items.get(index)); return; }
             EditText input = field("");
             AlertDialog nameDialog = dialogs().setTitle(tr("Название коллекции", "Collection name"))
@@ -740,10 +738,7 @@ public class MainActivity extends Activity {
     }
     private void showCollection(String name) {
         collectionFilter = name;
-        filter = "collection";
-        libraryBookIndex = -1;
-        libraryOffset = 0;
-        library();
+        showShelf("collection");
     }
     private void sortDialog() { settings(SettingsSection.LIBRARY); }
     private void librarySettings(LinearLayout page) {
@@ -758,14 +753,14 @@ public class MainActivity extends Activity {
     }
     private class BookAdapter extends BaseAdapter {
         final List<Books.Book> visible = new ArrayList<>();
-        final int columnCount = grid ? Math.max(1, Math.min(6, (libraryWidth() + 8) /
+        final int columnCount = grid && !filter.equals("trash") ? Math.max(1, Math.min(6, (libraryWidth() + 8) /
                 (getResources().getConfiguration().fontScale >= 1.6f ? 320 : 166))) : 1;
         int columns() {
             return columnCount;
         }
         void refresh() {
             visible.clear();
-            String needle = query.toLowerCase(Locale.ROOT);
+            String needle = query.trim().toLowerCase(Locale.ROOT);
             for (Books.Book book : books) {
                 boolean deleted = prefs.getBoolean(key(book, "deleted"), false);
                 if (deleted != filter.equals("trash")) continue;
@@ -785,17 +780,25 @@ public class MainActivity extends Activity {
         @Override public View getView(int index, View recycled, android.view.ViewGroup parent) {
             if (visible.isEmpty()) {
                 LinearLayout empty = column(); empty.setPadding(dp(16), dp(28), dp(16), dp(28));
-                TextView heading = label(query.isBlank() ? tr("Полка пока пуста", "This shelf is empty") : tr("Ничего не найдено", "No matching books"), 22, options.ink());
+                String emptyTitle = switch (filter) {
+                    case "trash" -> tr("Корзина пуста", "Trash is empty");
+                    case "favorite" -> tr("В избранном пока пусто", "No favorites yet");
+                    default -> tr("Полка пока пуста", "This shelf is empty");
+                };
+                TextView heading = label(query.isBlank() ? emptyTitle : tr("Ничего не найдено", "No matching books"), 22, options.ink());
                 heading.setTypeface(Typeface.DEFAULT_BOLD); empty.addView(heading); gap(empty, 8);
-                empty.addView(label(query.isBlank() ? tr("Добавьте книгу или выберите другую полку.", "Add a book or choose another shelf.")
-                        : tr("Попробуйте другое название или имя автора.", "Try another title or author."), 15, options.muted()));
+                if (!query.isBlank())
+                    empty.addView(label(tr("Попробуйте другое название или имя автора.", "Try another title or author."), 15, options.muted()));
+                else if (filter.equals("favorite"))
+                    empty.addView(label(tr("Добавьте книгу в избранное через меню на её карточке.",
+                            "Add a book to Favorites from its card menu."), 15, options.muted()));
                 gap(empty, 20);
                 boolean emptyLibrary = query.isBlank() && filter.equals("all");
                 Button emptyAction = button(emptyLibrary ? getString(R.string.add_book)
                         : query.isBlank() ? tr("Все книги", "All books") : tr("Сбросить поиск", "Clear search"), false, () -> {
                     if (!query.isBlank()) librarySearch.setText("");
                     else if (emptyLibrary) pickBooks();
-                    else { filter = "all"; libraryBookIndex = -1; libraryOffset = 0; library(); }
+                    else showShelf("all");
                 });
                 emptyAction.setEnabled(!emptyLibrary || !importing);
                 empty.addView(emptyAction, matchWrap());
@@ -824,13 +827,14 @@ public class MainActivity extends Activity {
         GradientDrawable cardShape = shape(options.surface(), 16);
         cardShape.setStroke(dp(1), options.surfaceHigh());
         card.setBackground(feedback(cardShape));
-        card.setFocusable(true);
-        card.setOnLongClickListener(view -> { bookMenu(book); return true; });
-        card.setOnClickListener(v -> {
-            if (deleted) return;
-            libraryRow = libraryList.getFirstVisiblePosition();
-            open(book, false);
-        });
+        if (!deleted) {
+            card.setFocusable(true);
+            card.setOnLongClickListener(view -> { bookMenu(book); return true; });
+            card.setOnClickListener(v -> {
+                libraryRow = libraryList.getFirstVisiblePosition();
+                open(book, false);
+            });
+        }
         LinearLayout info = tile ? column() : row();
         ImageView cover = new ImageView(this);
         cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -853,6 +857,12 @@ public class MainActivity extends Activity {
         TextView authorView = label(author(book), 13, options.muted());
         if (tile) { authorView.setSingleLine(true); authorView.setEllipsize(TextUtils.TruncateAt.END); }
         detail.addView(authorView);
+        if (deleted) {
+            info.addView(detail, weight());
+            card.addView(info);
+            trashBookActions(card, book);
+            return card;
+        }
         gap(detail, 4);
         int percent = (int) (100L * prefs.getInt(key(book, "anchor"), 0) / Math.max(1, book.text().length() - 1));
         String state = prefs.getString(key(book, "status"), "want");
@@ -875,12 +885,67 @@ public class MainActivity extends Activity {
         if (state.equals("reading")) {
             card.addView(libraryProgress(percent), new LinearLayout.LayoutParams(-1, dp(4)));
         }
-        if (deleted) {
-            card.addView(button(tr("Вернуть", "Restore"), false, () -> {
-                prefs.edit().remove(key(book, "deleted")).apply(); adapter.refresh();
-            }), matchWrap());
-        }
         return card;
+    }
+    private void trashBookActions(LinearLayout card, Books.Book book) {
+        var config = getResources().getConfiguration();
+        boolean stack = config.screenWidthDp < 460 || config.fontScale >= 1.6f;
+        LinearLayout actions = stack ? column() : row();
+        Button restore = button(tr("Вернуть", "Restore"), false, () -> restoreBook(book));
+        restore.setContentDescription(tr("Вернуть: ", "Restore: ") + title(book));
+        restore.setTag("trash-restore:" + book.id());
+        Button delete = button(tr("Удалить навсегда", "Delete permanently"), options.error(), options.surfaceHigh(), 12, () -> confirmDeleteBook(book));
+        delete.setContentDescription(tr("Удалить навсегда: ", "Delete permanently: ") + title(book));
+        delete.setTag("trash-delete:" + book.id());
+        restore.setEnabled(!DELETING_BOOKS.contains(book.id()));
+        delete.setEnabled(restore.isEnabled());
+        actions.addView(restore, stack ? matchWrap() : weight());
+        if (stack) gap(actions, 8); else space(actions);
+        actions.addView(delete, stack ? matchWrap() : weight());
+        gap(card, 12);
+        card.addView(actions, matchWrap());
+    }
+    private void restoreBook(Books.Book book) {
+        if (DELETING_BOOKS.contains(book.id())) return;
+        prefs.edit().remove(key(book, "deleted")).apply();
+        refreshShelf();
+    }
+    private void confirmDeleteBook(Books.Book book) {
+        dialogs().setTitle(tr("Удалить книгу навсегда?", "Delete this book permanently?"))
+                .setMessage(title(book) + "\n\n" + tr("Копия книги в MJReader, её прогресс, закладки и цитаты будут удалены. Восстановить книгу из корзины больше не получится.",
+                        "The copy in MJReader, its progress, bookmarks and quotes will be removed. You won’t be able to restore it from Trash."))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(tr("Удалить навсегда", "Delete permanently"), (dialog, which) -> deleteBook(book)).show();
+    }
+    private void deleteBook(Books.Book book) {
+        String id = book.id();
+        if (!DELETING_BOOKS.add(id)) return;
+        adapter.refresh();
+        worker.execute(() -> {
+            try {
+                boolean deleted = store.deletePermanently(book);
+                runOnUiThread(() -> {
+                    DELETING_BOOKS.remove(id);
+                    MainActivity target = active.get();
+                    if (target == null || target.isDestroyed() || target.isFinishing()) return;
+                    if (deleted) {
+                        target.books.removeIf(item -> item.id().equals(id));
+                        target.covers.remove(id);
+                    }
+                    if (target.current == null && !target.settingsOpen && target.libraryList != null && target.libraryList.isAttachedToWindow())
+                        target.refreshShelf();
+                });
+            } catch (IOException error) {
+                android.util.Log.w("MJReader", "Delete book", error);
+                runOnUiThread(() -> {
+                    DELETING_BOOKS.remove(id);
+                    if (!isDestroyed() && !isFinishing()) {
+                        if (libraryList != null && libraryList.isAttachedToWindow()) refreshShelf();
+                        message(tr("Не удалось удалить книгу", "Could not delete book"), title(book));
+                    }
+                });
+            }
+        });
     }
     private Bitmap cover(Books.Book book) {
         if (book.cover() == null) return null;
@@ -897,35 +962,31 @@ public class MainActivity extends Activity {
     }
     private void bookMenu(Books.Book book) {
         boolean favorite = prefs.getBoolean(key(book, "favorite"), false);
-        boolean deleted = prefs.getBoolean(key(book, "deleted"), false);
-        List<String> actions = new ArrayList<>(Arrays.asList(tr("Название и автор", "Title & author"), tr("Статус чтения", "Reading status"),
+        List<String> actions = new ArrayList<>(Arrays.asList(
                 favorite ? tr("Убрать из избранного", "Remove from favorites") : tr("Добавить в избранное", "Add to favorites"),
+                tr("Статус чтения", "Reading status"), tr("Название и автор", "Title & author"),
                 tr("Коллекции", "Collections"), tr("Сбросить прогресс", "Reset progress"),
-                deleted ? tr("Вернуть", "Restore") : tr("Переместить в удалённые", "Move to Deleted")));
+                tr("В корзину", "Move to Trash")));
         if (!book.id().startsWith("demo-")) actions.add(tr("Повторный импорт", "Reimport"));
         dialogs().setTitle(title(book)).setItems(actions.toArray(new String[0]), (dialog, index) -> {
             switch (index) {
                 case 6 -> pickBooks(book.id());
-                case 0 -> editBook(book);
+                case 0 -> { prefs.edit().putBoolean(key(book, "favorite"), !favorite).apply(); refreshShelf(); }
                 case 1 -> dialogs().setTitle(actions.get(1)).setItems(
                         new String[]{tr("Хочу прочитать", "Want to read"), tr("Читаю", "Reading"), tr("Прочитано", "Finished")},
                         (d, value) -> { prefs.edit().putString(key(book, "status"), new String[]{"want", "reading", "done"}[value]).apply(); refreshShelf(); }).show();
-                case 2 -> { prefs.edit().putBoolean(key(book, "favorite"), !favorite).apply(); refreshShelf(); }
+                case 2 -> editBook(book);
                 case 3 -> assignCollections(book);
                 case 4 -> dialogs().setTitle(actions.get(4)).setMessage(title(book)).setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(android.R.string.ok, (d, value) -> {
                             prefs.edit().putInt(book.id(), 0).putInt(key(book, "anchor"), 0).putString(key(book, "status"), "want").apply(); refreshShelf();
                         }).show();
                 case 5 -> {
-                    if (deleted) { prefs.edit().remove(key(book, "deleted")).apply(); refreshShelf(); return; }
-                    dialogs().setTitle(tr("Переместить книгу в удалённые?", "Move book to Deleted?")).setMessage(title(book))
-                        .setNegativeButton(android.R.string.cancel, null).setPositiveButton(actions.get(5), (d, value) -> {
-                            prefs.edit().putBoolean(key(book, "deleted"), true).apply(); refreshShelf();
-                            dialogs().setMessage(tr("Книга удалена. Её можно вернуть из фильтра «Удалённые».", "Book deleted. You can restore it from the Deleted filter."))
-                                    .setNegativeButton(tr("Отменить удаление", "Undo delete"), (undo, which) -> {
-                                        prefs.edit().remove(key(book, "deleted")).apply(); refreshShelf();
-                                    }).setPositiveButton(android.R.string.ok, null).show();
-                        }).show();
+                    prefs.edit().putBoolean(key(book, "deleted"), true).apply();
+                    refreshShelf();
+                    dialogs().setMessage(tr("Книга перемещена в корзину.", "Book moved to Trash."))
+                            .setNegativeButton(tr("Отменить удаление", "Undo delete"), (undo, which) -> restoreBook(book))
+                            .setPositiveButton(android.R.string.ok, null).show();
                 }
             }
         }).show();
@@ -1047,7 +1108,7 @@ public class MainActivity extends Activity {
                             ? tr("это другой файл. Выберите исходный файл этой книги; библиотека не изменена.", "this is a different book. Choose its original file; the library was not changed.")
                             : e instanceof Books.DuplicateBook
                             ? (repairId != null ? tr("книга уже обновлена, изменений нет", "book is already up to date")
-                                    : tr("уже в библиотеке (проверьте также «Удалённые»)", "already in library (also check Deleted)"))
+                                    : tr("уже в библиотеке (проверьте также корзину)", "already in library (also check Trash)"))
                             : tr("не удалось прочитать. Выберите TXT, FB2 или EPUB без DRM. ", "could not read. Choose TXT, FB2 or DRM-free EPUB. ") + e.getMessage()).append("\n");
                 }
             }
@@ -1071,6 +1132,7 @@ public class MainActivity extends Activity {
         });
     }
     private void open(Books.Book book, boolean mode) {
+        if (prefs.getBoolean(key(book, "deleted"), false)) { showShelf("trash"); return; }
         pause();
         current = book;
         reading = null;
@@ -2371,16 +2433,6 @@ public class MainActivity extends Activity {
         button.setPadding(dp(12), dp(10), dp(12), dp(10));
         button.setBackground(feedback(shape(background, radius)));
         button.setOnClickListener(v -> action.run());
-        return button;
-    }
-    private Button selectionButton(String title, boolean selected, Runnable action) {
-        int foreground = selected ? options.onSelection() : options.muted();
-        Button button = button(title, foreground, selected ? options.selection() : options.surface(), 12, action);
-        if (selected && options.vividSelection()) {
-            button.setTextColor(options.ink());
-            button.setBackground(feedback(options.vividFilter(getResources().getDisplayMetrics().density, 12)));
-        }
-        button.setSelected(selected);
         return button;
     }
     private ProgressBar libraryProgress(int percent) {

@@ -49,7 +49,9 @@ flowchart LR
   book metadata/status, full-text anchors, bookmarks, collections, catalog configuration.
 - `files/downloads/<url-sha256>/job.json`: transfer state/progress, source URL, book ID.
   Temporary payloads stay inside that directory and are removed after successful import.
-- Deleting a book in the UI is reversible; it changes the library filter/state.
+- Moving a book to Trash keeps its stored content and reading state for restoration.
+  Permanent deletion removes its private book file, its per-book preferences and any completed
+  download record that points to it. Built-in examples are hidden persistently.
   Uninstalling the app removes its private data. There is no cloud sync or export backup yet.
 
 EPUB/FB2 cover/navigation/illustration/footnote repair may enrich an existing entry. Older imports

@@ -70,9 +70,6 @@ final class ReaderOptions {
     android.graphics.drawable.GradientDrawable vividSelection(float density, int radius) {
         return gradient(density, radius, 0xFF462855, 0xFF59264C);
     }
-    android.graphics.drawable.GradientDrawable vividFilter(float density, int radius) {
-        return gradient(density, radius, 0xFF6B34AD, 0xFF85267E);
-    }
     android.graphics.drawable.GradientDrawable feature(float density, int radius) {
         return gradient(density, radius, surfaceHigh(), surface());
     }

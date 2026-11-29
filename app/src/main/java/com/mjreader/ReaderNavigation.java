@@ -84,7 +84,10 @@ final class ReaderNavigation {
     }
 
     static Button readingItem(Context context, ReaderOptions theme, String title, String icon, Runnable click) {
-        return item(context, theme, title, icon, false, true, click);
+        return toolbarItem(context, theme, title, icon, false, click);
+    }
+    static Button toolbarItem(Context context, ReaderOptions theme, String title, String icon, boolean selected, Runnable click) {
+        return item(context, theme, title, icon, selected, true, click);
     }
 
     private static Button item(Context context, ReaderOptions theme, String title, String icon, boolean selected, boolean reading, Runnable click) {
@@ -102,7 +105,7 @@ final class ReaderNavigation {
         var fill = vivid ? theme.vividSelection(density, 16)
                 : shape(context, selected ? theme.selection() : Color.TRANSPARENT, 16);
         var indicator = new LayerDrawable(new Drawable[]{
-                localFeedback ? theme.tonalFeedback(fill, density) : theme.feedback(fill, density),
+                localFeedback && !vivid ? theme.tonalFeedback(fill, density) : theme.feedback(fill, density),
                 new ReaderIcon(context, icon, vivid ? 0xFFFFC2F7 : selected ? theme.onSelection() : theme.muted())});
         indicator.setLayerInset(0, dp(context, 2), dp(context, 3), dp(context, 2), dp(context, 3));
         indicator.setLayerSize(1, dp(context, 24), dp(context, 24));

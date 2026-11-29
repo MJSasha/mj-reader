@@ -128,7 +128,6 @@ public class BookDownloadService extends Service {
             if (directory.getUsableSpace() < 64_000_000) throw new IOException("Недостаточно места / Not enough space");
             getSystemService(NotificationManager.class).notify(26, notification(this, job.getString("title"), 0, -1, 0));
             importDownload(job, directory, transfer);
-            job.put("state", "complete"); BookDownloads.save(this, job);
             try {
                 sendBroadcast(new Intent(getPackageName() + ".BOOKS_IMPORTED").setPackage(getPackageName()));
             } catch (RuntimeException error) { android.util.Log.w("MJDownload", "Report completed import", error); }
@@ -185,14 +184,18 @@ public class BookDownloadService extends Service {
                 Files.move(temporary.toPath(), book.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 job.put("state", "importing").put("done", done).put("total", done).put("rate", 0);
                 BookDownloads.save(this, job);
-                transfer.check();
-                try {
-                    job.put("book", new Books(this).importBook(book).id());
+                synchronized (Books.IMPORT_LOCK) {
+                    transfer.check();
+                    try {
+                        job.put("book", new Books(this).importBook(book).id());
+                    } catch (Books.DuplicateBook duplicate) {
+                        job.put("book", duplicate.id).put("duplicate", true);
+                    } catch (Exception error) { failure = error; continue; }
+                    // Publish the library link together with the import relative to permanent deletion.
+                    job.put("state", "complete");
+                    BookDownloads.save(this, job);
                     return;
-                } catch (Books.DuplicateBook duplicate) {
-                    job.put("book", duplicate.id).put("duplicate", true);
-                    return;
-                } catch (Exception error) { failure = error; }
+                }
             } finally {
                 discard(temporary);
                 discard(book);

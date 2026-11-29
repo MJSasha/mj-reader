@@ -17,7 +17,7 @@ import java.util.*;
 import java.util.zip.*;
 
 final class Books {
-    private static final Object IMPORT_LOCK = new Object();
+    static final Object IMPORT_LOCK = new Object();
     record Chapter(String title, int offset) {}
     record Note(int start, int end, String text) {}
     record Illustration(int offset, String source, String alt, byte[] bytes) {}
@@ -64,6 +64,7 @@ final class Books {
             }
         }
         for (String language : new String[]{"ru", "en"}) {
+            if (context.getSharedPreferences("reader", 0).getBoolean("hiddenDemo.demo-" + language, false)) continue;
             try (InputStream input = context.getAssets().open("orbit-" + language + ".txt")) {
                 String text = new String(read(input, 100_000), StandardCharsets.UTF_8);
                 books.add(new Book("demo-" + language, text.substring(0, text.indexOf('\n')),
@@ -71,6 +72,24 @@ final class Books {
             }
         }
         return books;
+    }
+    boolean deletePermanently(Book book) throws IOException {
+        String id = book.id();
+        if (!id.matches("[a-zA-Z0-9_-]+")) throw new IOException("Invalid book ID");
+        synchronized (IMPORT_LOCK) {
+            SharedPreferences prefs = context.getSharedPreferences("reader", 0);
+            if (!prefs.getBoolean("deleted." + id, false)) return false;
+            BookDownloads.removeCompletedForBook(context, id);
+            for (String suffix : new String[]{".json.new", ".json.bak", ".json"})
+                Files.deleteIfExists(new File(directory, id + suffix).toPath());
+            SharedPreferences.Editor editor = prefs.edit();
+            for (String key : prefs.getAll().keySet())
+                if (key.equals(id) || key.endsWith("." + id)) editor.remove(key);
+            if (id.equals(prefs.getString("last", ""))) editor.remove("last");
+            if (id.equals("demo-ru") || id.equals("demo-en")) editor.putBoolean("hiddenDemo." + id, true);
+            editor.apply();
+            return true;
+        }
     }
     Book importBook(Uri uri) throws Exception { return importBook(uri, null); }
     Book importBook(Uri uri, String expectedId) throws Exception {

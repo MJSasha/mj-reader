@@ -261,7 +261,7 @@ public class ReaderSmokeTest extends Instrumentation {
             clickSystem("Reading status"); clickSystem("Finished");
             if (!prefs.getString("status.demo-en", "").equals("done")) throw new AssertionError("Reading status not saved");
             runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, english));
-            clickSystem("Move to Deleted"); clickSystem("Move to Deleted");
+            clickSystem("Move to Trash");
             if (!prefs.getBoolean("deleted.demo-en", false)) throw new AssertionError("Delete not saved");
             clickSystem("Undo delete");
             if (prefs.getBoolean("deleted.demo-en", false)) throw new AssertionError("Undo did not restore");
@@ -330,11 +330,75 @@ public class ReaderSmokeTest extends Instrumentation {
             }
             runOnMainSync(reopened::finish);
             mainNavigationCheck(context);
-            result.putString("stream", "PASS: batch/invalid-file imports, targeted reimport menu/cancel/wrong file, duplicates, FB2/FB2.ZIP encodings/images/chapters/repair/XML rejection, EPUB covers/navigation, rename/collections/favorite/status/delete/undo, in-book search, RU/EN RSVP, search library, bookmark, jump history, reflow anchor, per-book settings, relaunch position\n");
+            libraryShelvesCheck(context);
+            result.putString("stream", "PASS: batch/invalid-file imports, targeted reimport menu/cancel/wrong file, duplicates, FB2/FB2.ZIP encodings/images/chapters/repair/XML rejection, EPUB covers/navigation, rename/collections/favorite/status, Trash/restore/permanent deletion/reimport, in-book search, RU/EN RSVP, search library, bookmark, jump history, reflow anchor, per-book settings, relaunch position\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {
             result.putString("stream", android.util.Log.getStackTraceString(error));
             finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+    private void libraryShelvesCheck(Context context) throws Exception {
+        Books store = new Books(context);
+        var prefs = context.getSharedPreferences("reader", 0);
+        String previousLast = prefs.getString("last", null);
+        String previousOptions = prefs.getString("options", null);
+        byte[] text = ("A book for the Trash check " + System.nanoTime()).getBytes(StandardCharsets.UTF_8);
+        Books.Book book = checkImport(store, "Trash check.txt", text, "A book for the Trash check");
+        String id = book.id();
+        File stored = new File(context.getFilesDir(), "books/" + id + ".json");
+        File backup = new File(stored + ".bak"), pending = new File(stored + ".new");
+        var entry = new Flibusta.Entry(book.title(), "", "", "https://localhost/trash-check-" + id + ".txt", "txt", true);
+        String download = BookDownloads.create(context, entry);
+        BookDownloads.save(context, BookDownloads.get(context, download).put("book", id).put("state", "complete"));
+        prefs.edit().putString("options", "{}").putBoolean("favorite." + id, true)
+                .putStringSet("collections." + id, java.util.Set.of("Trash check collection"))
+                .putInt(id, 1).putInt("anchor." + id, 3).putString("last", id)
+                .putString("bookmarks." + id, "[{\"offset\":3,\"excerpt\":\"book\",\"note\":\"quote\"}]").commit();
+        MainActivity screen = startStableMain(context);
+        try {
+            runOnMainSync(() -> ((EditText) field(screen, "librarySearch")).setText(book.title()));
+            click(screen, "All books");
+            clickSystem("Collections");
+            clickSystem("Trash check collection");
+            if (!field(screen, "filter").equals("collection")) throw new AssertionError("Collection shelf did not open");
+            click(screen, "Favorites");
+            awaitText(screen, book.title());
+            if (!field(screen, "filter").equals("favorite") || !((View) screen.getWindow().getDecorView().findViewWithTag("shelf-favorite")).isSelected())
+                throw new AssertionError("Favorites shortcut did not select its shelf");
+            click(screen, "Book actions for " + book.title());
+            clickSystem("Move to Trash");
+            clickSystem("OK");
+            click(screen, "Trash");
+            click(screen, "Restore: " + book.title());
+            if (prefs.getBoolean("deleted." + id, false) || !stored.isFile() || prefs.getInt("anchor." + id, 0) != 3)
+                throw new AssertionError("Restoring from Trash lost the book or its progress");
+            click(screen, "Favorites");
+            click(screen, "Book actions for " + book.title());
+            clickSystem("Move to Trash");
+            clickSystem("OK");
+            click(screen, "Trash");
+            click(screen, "Delete permanently: " + book.title());
+            getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+            waitForIdleSync();
+            if (!stored.isFile()) throw new AssertionError("Cancelling confirmation deleted the book");
+            click(screen, "Delete permanently: " + book.title());
+            java.nio.file.Files.copy(stored.toPath(), backup.toPath());
+            java.nio.file.Files.copy(stored.toPath(), pending.toPath());
+            clickSystem("Delete permanently");
+            awaitText(screen, "No matching books");
+            if (stored.exists() || backup.exists() || pending.exists() || BookDownloads.dir(context, download).exists()
+                    || prefs.getAll().keySet().stream().anyMatch(key -> key.equals(id) || key.endsWith("." + id))
+                    || id.equals(prefs.getString("last", null)) || store.list().stream().anyMatch(item -> item.id().equals(id)))
+                throw new AssertionError("Permanent deletion left a book, download link or reading data");
+            Books.Book importedAgain = checkImport(store, "Trash check.txt", text, "A book for the Trash check");
+            if (id.equals(importedAgain.id())) throw new AssertionError("Reimport after permanent deletion reused the old identity");
+            new File(context.getFilesDir(), "books/" + importedAgain.id() + ".json").delete();
+        } finally {
+            runOnMainSync(screen::finish);
+            prefs.edit().putBoolean("deleted." + id, true).commit();
+            store.deletePermanently(book);
+            prefs.edit().putString("last", previousLast).putString("options", previousOptions).apply();
         }
     }
     private void mainNavigationCheck(Context context) throws Exception {
@@ -664,13 +728,13 @@ public class ReaderSmokeTest extends Instrumentation {
             if (!((Books.Book) field(screen, "current")).id().equals("demo-en") || Math.abs((int) field(screen, "anchor") - savedAnchor) > 100)
                 throw new AssertionError("Resume did not restore the saved book/position");
             runOnMainSync(() -> invoke(screen, "library")); waitForIdleSync();
-            click(screen, "Reading"); waitForIdleSync();
-            if (!field(screen, "filter").equals("reading")) throw new AssertionError("Quick reading filter failed");
+            click(screen, "All books"); clickSystem("Reading"); waitForIdleSync();
+            if (!field(screen, "filter").equals("reading")) throw new AssertionError("Reading shelf failed");
             runOnMainSync(() -> {
                 setField(screen, "filter", "all"); invoke(screen, "library");
                 invoke(screen, "bookMenu", new Class[]{Books.Book.class}, recent);
             });
-            clickSystem("Move to Deleted"); clickSystem("Move to Deleted");
+            clickSystem("Move to Trash");
             runOnMainSync(() -> {
                 if (!prefs.getBoolean("deleted.demo-en", false)) throw new AssertionError("Delete preference not updated");
                 View resume = screen.getWindow().getDecorView().findViewWithTag("continue-reading");

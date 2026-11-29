@@ -63,6 +63,13 @@ final class BookDownloads {
     static boolean pending(String state) {
         return state.equals("queued") || state.equals("downloading") || state.equals("importing");
     }
+    static void removeCompletedForBook(Context context, String bookId) throws IOException {
+        synchronized (LOCK) {
+            for (JSONObject job : list(context))
+                if (job.optString("state").equals("complete") && bookId.equals(job.optString("book")))
+                    delete(dir(context, job.optString("id")));
+        }
+    }
     static String size(long bytes) {
         if (bytes < 0) return "—";
         if (bytes < 1024) return bytes + " B";

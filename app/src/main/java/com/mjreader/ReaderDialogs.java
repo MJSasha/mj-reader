@@ -267,7 +267,7 @@ final class ReaderDialogs {
         Button button = new Button(context);
         button.setText(label); button.setTextSize(16); button.setAllCaps(false);
         boolean destructive = switch (label) {
-            case "Delete", "Удалить", "Move to Deleted", "Переместить в удалённые", "Remove download", "Убрать загрузку" -> true;
+            case "Delete", "Удалить", "Delete permanently", "Удалить навсегда", "Remove download", "Убрать загрузку" -> true;
             default -> false;
         };
         int foreground = destructive ? theme.error() : primary ? theme.onAccent() : theme.ink();

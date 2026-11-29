@@ -21,7 +21,7 @@ Use Android Views with branded control drawing and dialogs, preserving native ac
 - Press feedback uses immediate tonal states with a visible focus outline. Do not fade entire screens. Loading uses a lightweight animated ring, static when system animations are disabled.
 - Reading text supports 10–36 sp; controls retain their 48 dp targets. Local footnote links use accent color and underline, open a themed dialog, and take precedence over page-edge taps. Center and edge navigation do not fire when a footnote is opened.
 - Native file selection supports multiple files, visible import feedback and per-file results.
-- Deletion is reversible through Deleted. Invalid form fields retain input and show an inline error.
+- Moving a book to Trash offers Undo. Trash uses a single-column list with Restore and Delete permanently on each card. Confirm permanent deletion before removing the book and its reading data. Invalid form fields retain input and show an inline error.
 - Verify light and dark independently, portrait and landscape, large font scale, reduced motion, book position preservation, and live Android behavior before delivery.
 
 ## Research for 0.4.1
@@ -46,7 +46,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Quick type preview uses one line in 64 dp at normal phone sizes, 96 dp for large fonts/short windows; full settings use a 96 dp excerpt. Preview uses one line at large text sizes to avoid a clipped second line.
 - Matching book/chapter titles appear once in the reader; distinct chapters retain book context. Footnote spotlight uses a light 4 dp blur and 22% tint while keeping the source sentence sharp. Reading panel/page animations retain their existing timing and reduced-motion behavior.
 
-- Below 400 dp, library shelf filters get a full row, with filter and sort beside the shelf heading. Preserve 48 dp targets and 8 dp gaps.
+- The fixed library shelf picker shows the current shelf and keeps Favorites and Trash within reach. Reading statuses and collections are in the picker. The sort action sits with search. Preserve 48 dp targets and 8 dp gaps.
 
 ## MJWatch alignment, 0.8.20
 
@@ -72,7 +72,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 
 - The library masthead uses **MJReader** with a lavender MJ and keeps the add action at the trailing edge.
 - The default dark theme uses graphite with violet surfaces. Lavender is the initial accent when the user has no saved accent. Preserve the four explicit accents and all reading theme and layout settings. Paper, Dusk and Sepia retain their own reading palettes.
-- Lavender-to-pink gradients mark the add button, selected library chip, selected destination and library progress when the graphite lavender palette is active. The reading canvas uses a solid background. Reading and navigation toolbars use centered outline icons, accessible names, tooltips and 48 dp targets.
+- Lavender-to-pink gradients mark the add button, selected library shortcut, selected destination and library progress when the graphite lavender palette is active. The reading canvas uses a solid background. Reading and navigation toolbars use centered outline icons, accessible names, tooltips and 48 dp targets.
 - Launch starts with graphite, gradient corner shapes, a small MJ mark and the **MJ Reader** wordmark. The gradient book assembles above the static mark. Readiness interrupts the entrance and starts the 160 ms reveal. Reduced motion skips both animations.
 
 ## Accent and launch corrections, 0.9.2

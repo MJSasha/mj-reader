@@ -31,7 +31,8 @@ final class ReaderIcon extends Drawable {
             case "Прочитано", "Finished", "Сохранить", "Save", "Сохранить заметку", "Save note" -> "check";
             case "Избранное", "Favorites", "Favorite", "Добавить в избранное", "Убрать из избранного", "Add to favorites", "Remove from favorites" -> "star";
             case "Коллекции", "Collections", "Новая коллекция", "+ Новая коллекция", "+ New collection", "Новая", "New" -> "folder";
-            case "Удалённые", "Deleted", "Удалить", "Delete", "Переместить в удалённые", "Move to Deleted", "Remove download", "Убрать загрузку" -> "trash";
+            case "Корзина", "Trash", "Удалить", "Delete", "В корзину", "Move to Trash",
+                    "Удалить навсегда", "Delete permanently", "Remove download", "Убрать загрузку" -> "trash";
             case "Название и автор", "Title & author" -> "edit";
             case "Повторный импорт", "Reimport" -> "history";
             case "Сбросить прогресс", "Reset progress", "С начала", "Read again", "Вернуть", "Restore", "Отменить удаление", "Undo delete", "Вернуться к месту", "Return to previous place" -> "history";
