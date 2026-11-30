@@ -11,7 +11,7 @@
     <string name="importing">Opening book…</string>
     <string name="back">Back to library</string>
     <string name="reader">Text</string>
-    <string name="focus_label">ONE WORD AT A TIME · RSVP</string>
+    <string name="rsvp_mode">One word at a time</string>
     <string name="rsvp_action">One word at a time (RSVP)</string>
     <string name="previous_page">Previous page</string>
     <string name="next_page">Next page</string>

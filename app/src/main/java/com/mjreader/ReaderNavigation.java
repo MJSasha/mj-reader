@@ -62,7 +62,7 @@ final class ReaderNavigation {
     }
 
     static GradientDrawable panel(Context context, ReaderOptions theme) {
-        var shape = theme.feature(context.getResources().getDisplayMetrics().density, 20);
+        var shape = shape(context, theme.surface(), 20);
         shape.setStroke(dp(context, 1), theme.surfaceHigh());
         return shape;
     }
@@ -101,12 +101,10 @@ final class ReaderNavigation {
         if (localFeedback) button.setDefaultFocusHighlightEnabled(false);
         button.setSelected(selected);
         float density = context.getResources().getDisplayMetrics().density;
-        boolean vivid = selected && theme.vividSelection();
-        var fill = vivid ? theme.vividSelection(density, 16)
-                : shape(context, selected ? theme.selection() : Color.TRANSPARENT, 16);
+        var fill = shape(context, selected ? theme.selection() : Color.TRANSPARENT, 16);
         var indicator = new LayerDrawable(new Drawable[]{
-                localFeedback && !vivid ? theme.tonalFeedback(fill, density) : theme.feedback(fill, density),
-                new ReaderIcon(context, icon, vivid ? 0xFFFFC2F7 : selected ? theme.onSelection() : theme.muted())});
+                localFeedback ? theme.tonalFeedback(fill, density) : theme.feedback(fill, density),
+                new ReaderIcon(context, icon, selected ? theme.onSelection() : theme.muted())});
         indicator.setLayerInset(0, dp(context, 2), dp(context, 3), dp(context, 2), dp(context, 3));
         indicator.setLayerSize(1, dp(context, 24), dp(context, 24));
         indicator.setLayerGravity(1, Gravity.CENTER);

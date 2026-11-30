@@ -55,7 +55,7 @@ final class ReaderIcon extends Drawable {
             case "Автор", "Author" -> "edit";
             case "Автоматически", "Automatic", "flibusta.site", "flibusta.is" -> "globe";
             case "Свой HTTPS-адрес", "Custom HTTPS address" -> "edit";
-            case "Старт", "Start" -> "play";
+            case "Начать", "Start" -> "play";
             case "Пауза", "Pause" -> "pause";
             case "Отмена", "Cancel", "Закрыть", "Close" -> "close";
             default -> null;

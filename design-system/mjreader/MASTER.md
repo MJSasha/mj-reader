@@ -47,6 +47,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Matching book/chapter titles appear once in the reader; distinct chapters retain book context. Footnote spotlight uses a light 4 dp blur and 22% tint while keeping the source sentence sharp. Reading panel/page animations retain their existing timing and reduced-motion behavior.
 
 - The fixed library shelf picker shows the current shelf and keeps Favorites and Trash within reach. Reading statuses and collections are in the picker. The sort action sits with search. Preserve 48 dp targets and 8 dp gaps.
+- On phones, Continue reading precedes the shelf search when it is available. At 740 dp and wider with standard text scaling, they share a row.
 
 ## MJWatch alignment, 0.8.20
 
@@ -109,3 +110,10 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Choice dialogs use one rounded list with dividers and trailing marks for selected rows. Keep labels intact and expose selection to accessibility services. Open the table of contents with the current chapter in view. The close action stays above the scrolling list.
 - Put settings section headings above their surfaces. A down chevron opens a choice dialog, and a right chevron opens a settings page.
 - Keep the installed version, update status and actions together. Release notes start collapsed. Keep automatic checks and the link to GitHub Releases accessible below.
+
+## Library, catalog and reading refinements
+
+- The dock and reading footer use a solid surface. The selected destination uses a tonal fill. The reading progress action has a trailing chevron and retains its full accessible description in short windows.
+- Catalog results lead with the title, with the author and any supplied genre underneath. A tonal Download button remains directly available. The search scopes sit immediately below the search field and Browse catalog is spaced separately.
+- The one-word mode uses its plain-language name and a tonal selection. The playback control carries the stronger accent.
+- Book settings show the active scope and offer a named action to customize the book or restore shared settings. Discarding individual settings requires confirmation.

@@ -222,7 +222,7 @@ public class CatalogActivity extends Activity {
     }
     private void searchField() {
         LinearLayout searchBox = row();
-        GradientDrawable outline = shape(theme.surfaceHigh(), 28); outline.setStroke(dp(1), theme.outline());
+        GradientDrawable outline = shape(theme.surfaceHigh(), 20); outline.setStroke(dp(1), theme.outline());
         searchBox.setBackground(outline); searchBox.setPadding(dp(4), 0, dp(6), 0);
         input = field(query, authors ? tr("Фамилия автора", "Author's name") : tr("Найти книгу", "Find a book"));
         input.setMinHeight(dp(getResources().getConfiguration().screenHeightDp < 400 ? 52 : 62));
@@ -243,11 +243,11 @@ public class CatalogActivity extends Activity {
         clear.setBackground(theme.feedback(shape(theme.surfaceHigh(), 24), getResources().getDisplayMetrics().density));
         searchBox.addView(clear);
         Button submit = iconButton(tr("Найти", "Find"), "forward", this::search);
-        submit.setBackground(theme.feedback(shape(theme.accent(), 24), getResources().getDisplayMetrics().density));
+        submit.setBackground(theme.feedback(shape(theme.accent(), 16), getResources().getDisplayMetrics().density));
         submit.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "forward", theme.onAccent()), null, null, null);
         LinearLayout.LayoutParams submitParams = (LinearLayout.LayoutParams) submit.getLayoutParams();
         submitParams.setMarginStart(dp(8));
-        searchBox.addView(submit, submitParams); root.addView(searchBox); gap(root, 12);
+        searchBox.addView(submit, submitParams); root.addView(searchBox); gap(root, 8);
     }
     private void searchPage() {
         LinearLayout scopes = row();
@@ -257,10 +257,13 @@ public class CatalogActivity extends Activity {
         title.setOnClickListener(v -> selectScope(false, title, author));
         author.setOnClickListener(v -> selectScope(true, title, author));
         selectScope(authors, title, author);
-        scopes.addView(title, weight()); space(scopes); scopes.addView(author, weight());
-        content.addView(scopes); gap(content, 8);
-        content.addView(textAction(tr("Разделы", "Browse"), "library", () -> { rememberQuery(); history.clear(); load(base(), false); }), match());
-        gap(content, 14);
+        scopes.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout.LayoutParams authorParams = new LinearLayout.LayoutParams(0, -1, 1);
+        authorParams.setMarginStart(dp(8));
+        scopes.addView(author, authorParams);
+        content.addView(scopes); gap(content, 16);
+        content.addView(textAction(tr("Разделы каталога", "Browse catalog"), "folder", () -> { rememberQuery(); history.clear(); load(base(), false); }), match());
+        gap(content, 16);
         if (!failedUrl.isEmpty()) {
             content.addView(textAction(tr("Повторить запрос", "Retry search"), "refresh", () -> load(failedUrl, false)), match());
             gap(content, 8);
@@ -291,18 +294,21 @@ public class CatalogActivity extends Activity {
     private View resultCard(Flibusta.Entry entry) {
         LinearLayout card = card();
         LinearLayout heading = row(); heading.setGravity(Gravity.TOP);
-        TextView emblem = text(entry.book() && !entry.title().isEmpty() ? entry.title().substring(0, entry.title().offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT) : "", 28, theme.accent());
+        TextView emblem = text(entry.book() && !entry.title().isEmpty() ? entry.title().substring(0, entry.title().offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT) : "", 28, theme.muted());
         emblem.setGravity(Gravity.CENTER); emblem.setTypeface(Typeface.create("serif", Typeface.BOLD));
-        GradientDrawable tile = shape(theme.background(), 10); tile.setStroke(dp(1), theme.accent()); emblem.setBackground(tile);
-        if (!entry.book()) emblem.setCompoundDrawablesRelativeWithIntrinsicBounds(null, new ReaderIcon(this, "folder", theme.accent()), null, null);
+        GradientDrawable tile = shape(theme.background(), 12); tile.setStroke(dp(1), theme.outline()); emblem.setBackground(tile);
+        if (!entry.book()) emblem.setCompoundDrawablesRelativeWithIntrinsicBounds(null, new ReaderIcon(this, "folder", theme.muted()), null, null);
         emblem.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         heading.addView(emblem, new LinearLayout.LayoutParams(dp(52), dp(entry.book() ? 72 : 52))); space(heading);
         LinearLayout identity = column();
-        String category = entry.details().genres().isEmpty() ? tr(entry.book() ? "КНИГА" : "РАЗДЕЛ", entry.book() ? "BOOK" : "SECTION") : entry.details().genres().get(0);
-        TextView genre = text(category, 11, theme.accent()); genre.setMaxLines(1); genre.setEllipsize(android.text.TextUtils.TruncateAt.END); identity.addView(genre); gap(identity, 4);
         TextView title = text(entry.title(), 19, theme.ink()); title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setMaxLines(3); title.setEllipsize(android.text.TextUtils.TruncateAt.END); identity.addView(title);
-        if (!entry.author().isEmpty()) { gap(identity, 6); TextView author = text(entry.author(), 14, theme.muted()); author.setMaxLines(2); author.setEllipsize(android.text.TextUtils.TruncateAt.END); identity.addView(author); }
+        if (!entry.author().isEmpty()) { gap(identity, 4); TextView author = text(entry.author(), 14, theme.muted()); author.setMaxLines(2); author.setEllipsize(android.text.TextUtils.TruncateAt.END); identity.addView(author); }
+        if (!entry.details().genres().isEmpty()) {
+            gap(identity, 4);
+            TextView genre = text(entry.details().genres().get(0), 12, theme.muted());
+            genre.setMaxLines(1); genre.setEllipsize(android.text.TextUtils.TruncateAt.END); identity.addView(genre);
+        }
         heading.addView(identity, weight()); card.addView(heading);
         if (!entry.description().isEmpty()) { gap(card, 14); TextView summary = text(entry.description(), 14, theme.muted()); summary.setMaxLines(2); summary.setEllipsize(android.text.TextUtils.TruncateAt.END); card.addView(summary); }
         if (entry.book()) {
@@ -322,7 +328,10 @@ public class CatalogActivity extends Activity {
             actions.addView(details, stacked ? match() : weight());
             if (!entry.format().isEmpty()) {
                 if (stacked) gap(actions, 8); else space(actions);
-                Button download = control(tr("Скачать", "Download"), "download", true, () -> download(entry));
+                Button download = control(tr("Скачать", "Download"), "download", false, () -> download(entry));
+                download.setTextColor(theme.onSelection());
+                download.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "download", theme.onSelection()), null, null, null);
+                download.setBackground(theme.feedback(shape(theme.selection(), 16), getResources().getDisplayMetrics().density));
                 download.setContentDescription(tr("Скачать: ", "Download: ") + entry.title());
                 actions.addView(download, stacked ? match() : weight());
             }

@@ -9,11 +9,11 @@
     <string name="importing">Открываем книгу…</string>
     <string name="back">Назад в библиотеку</string>
     <string name="reader">Текст</string>
-    <string name="focus_label">ПО ОДНОМУ СЛОВУ · RSVP</string>
+    <string name="rsvp_mode">По одному слову</string>
     <string name="rsvp_action">По одному слову (RSVP)</string>
     <string name="previous_page">Предыдущая страница</string>
     <string name="next_page">Следующая страница</string>
-    <string name="start">Старт</string>
+    <string name="start">Начать</string>
     <string name="pause">Пауза</string>
     <string name="restart">С начала</string>
     <string name="speed">Скорость, слов/мин</string>

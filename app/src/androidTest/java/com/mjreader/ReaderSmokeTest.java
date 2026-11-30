@@ -227,7 +227,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (new JSONArray(prefs.getString("bookmarks.demo-en", "[]")).length() == 0) throw new AssertionError("Bookmark not saved");
             runOnMainSync(() -> invoke(activity, "readerMenu"));
             clickSystem("Settings");
-            click(activity, "Only for this book");
+            click(activity, "Customize for this book");
             click(activity, "Font & size");
             awaitText(activity, "Custom settings for this book");
             runOnMainSync(() -> {
@@ -237,6 +237,15 @@ public class ReaderSmokeTest extends Instrumentation {
             if (!prefs.contains("options.demo-en")) throw new AssertionError("Book settings absent");
             if (new JSONObject(prefs.getString("options", "{}")).optInt("size") == 32) throw new AssertionError("Book settings leaked globally");
             runOnMainSync(activity::onBackPressed);
+            click(activity, "Restore shared settings");
+            clickSystem(activity.getString(android.R.string.cancel));
+            if (new JSONObject(prefs.getString("options.demo-en", "{}")).optInt("size") != 32)
+                throw new AssertionError("Cancelled reset discarded custom book settings");
+            click(activity, "Restore shared settings");
+            clickSystem("Restore");
+            awaitText(activity, "Shared settings for all books");
+            if (prefs.contains("options.demo-en") || ((ReaderOptions) field(activity, "options")).number("size", 0) != 30)
+                throw new AssertionError("Confirmed reset did not restore shared settings");
             runOnMainSync(activity::onBackPressed);
             runOnMainSync(activity::onBackPressed);
             waitForIdleSync();
@@ -711,7 +720,12 @@ public class ReaderSmokeTest extends Instrumentation {
                 int[] position = new int[2]; shelf.getLocationOnScreen(position);
                 if (position[1] >= 360 * screen.getResources().getDisplayMetrics().density)
                     throw new AssertionError("Library header leaves too little space for the shelf");
-                ((EditText) field(screen, "librarySearch")).setText("no-matching-book-qa");
+                EditText search = (EditText) field(screen, "librarySearch");
+                search.getLocationOnScreen(position);
+                int searchTop = position[1];
+                resume.getLocationOnScreen(position);
+                if (position[1] >= searchTop) throw new AssertionError("Resume should precede search on phones");
+                search.setText("no-matching-book-qa");
                 if (resume.isShown()) throw new AssertionError("Resume card obscures search results");
                 invoke(screen, "library"); // The same rebuild also runs when a Fold window changes size.
                 View rebuilt = screen.getWindow().getDecorView().findViewWithTag("continue-reading");
@@ -1202,10 +1216,14 @@ public class ReaderSmokeTest extends Instrumentation {
                     assertReadableActions(catalog.getWindow().getDecorView());
                     runOnMainSync(() -> {
                         ViewGroup root = (ViewGroup) field(catalog, "root");
-                        Button browse = (Button) find(root, catalog.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru") ? "Разделы" : "Browse");
+                        boolean russian = catalog.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
+                        Button browse = (Button) find(root, russian ? "Разделы каталога" : "Browse catalog");
                         ReaderOptions theme = (ReaderOptions) field(catalog, "theme");
                         var normal = (android.graphics.drawable.GradientDrawable) browse.getBackground().getCurrent();
                         if (normal.getColor().getDefaultColor() != theme.surface()) throw new AssertionError("Browse lacks button surface");
+                        View byTitle = find(root, russian ? "По названию" : "By title");
+                        View byAuthor = find(root, russian ? "По автору" : "By author");
+                        if (byTitle.getHeight() != byAuthor.getHeight()) throw new AssertionError("Search scopes use different heights");
                     });
                     capture("narrow-catalog-" + scenario);
                     runOnMainSync(() -> invoke(catalog, "switchTab", new Class[]{boolean.class}, true)); waitForIdleSync();
