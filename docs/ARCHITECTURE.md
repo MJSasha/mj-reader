@@ -72,7 +72,7 @@ approach fade the banner, with the central mark clearing before the library's ma
 If the library still needs time after the orbit, the existing loading indicator takes over. Warm launches, Activity restoration, external opens and reduced motion
 skip the custom banner.
 The navigation dock and text reader footer use the larger of the system bottom inset and 8 dp.
-At 600 dp width and 480 dp height, the top-level shell places a rail beside the masthead
+At 600 dp width and 320 dp height, the top-level shell places a rail beside the masthead
 and content. Library and OPDS column counts use the space available beside the rail.
 The keyboard hides either navigation variant. Returning from the OPDS screen keeps the
 library shelf and scroll state. On short, wide windows, RSVP places the word and playback controls side by side.

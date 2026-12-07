@@ -8,10 +8,13 @@ import android.graphics.drawable.Drawable;
 final class ReaderIcon extends Drawable {
     private final String kind;
     private final int size;
+    private final Drawable vector;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     ReaderIcon(Context context, String kind, int color) {
         this.kind = kind;
+        vector = kind.equals("settings") ? context.getDrawable(R.drawable.ic_settings).mutate() : null;
+        if (vector != null) vector.setTint(color);
         size = Math.round(24 * context.getResources().getDisplayMetrics().density);
         paint.setColor(color);
         paint.setStyle(Paint.Style.STROKE);
@@ -40,7 +43,8 @@ final class ReaderIcon extends Drawable {
             case "Оформление", "Appearance", "Цвет и атмосфера", "Color & atmosphere" -> "palette";
             case "Типографика", "Typography", "Отображение слова", "Word display" -> "type";
             case "Страница", "Page layout" -> "page";
-            case "Экран" -> "sun";
+            case "Экран", "Включить тёмную тему", "Switch to dark theme",
+                    "Включить светлую тему", "Switch to light theme" -> "sun";
             case "Темп и паузы", "Pace & pauses", "RSVP", "Профили скорости", "Speed profiles" -> "speed";
             case "Оглавление", "Contents" -> "list";
             case "Поиск в книге", "Search book" -> "search";
@@ -66,6 +70,11 @@ final class ReaderIcon extends Drawable {
 
     @Override public void draw(Canvas canvas) {
         Rect bounds = getBounds();
+        if (vector != null) {
+            vector.setBounds(bounds);
+            vector.draw(canvas);
+            return;
+        }
         canvas.save();
         canvas.translate(bounds.left, bounds.top);
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f);
@@ -75,24 +84,6 @@ final class ReaderIcon extends Drawable {
             case "download-filled" -> {
                 filled(canvas, 10, 3, 14, 3, 14, 10, 18, 10, 12, 16, 6, 10, 10, 10);
                 filled(canvas, 4, 16, 6, 16, 6, 19, 18, 19, 18, 16, 20, 16, 20, 21, 4, 21);
-            }
-            case "settings-filled" -> {
-                Path gear = new Path();
-                for (int tooth = 0; tooth < 6; tooth++) {
-                    for (int corner = 0; corner < 4; corner++) {
-                        double angle = Math.toRadians(tooth * 60 + corner * 15 - 90);
-                        float radius = corner == 0 || corner == 3 ? 7.6f : 10f;
-                        float x = 12 + radius * (float) Math.cos(angle);
-                        float y = 12 + radius * (float) Math.sin(angle);
-                        if (tooth == 0 && corner == 0) gear.moveTo(x, y); else gear.lineTo(x, y);
-                    }
-                }
-                gear.close();
-                gear.addCircle(12, 12, 3.3f, Path.Direction.CCW);
-                gear.setFillType(Path.FillType.EVEN_ODD);
-                paint.setStyle(Paint.Style.FILL);
-                canvas.drawPath(gear, paint);
-                paint.setStyle(Paint.Style.STROKE);
             }
             case "download" -> { path(canvas, 12, 3, 12, 16, 7, 11); line(canvas, 12, 16, 17, 11); path(canvas, 3, 16, 3, 21, 21, 21, 21, 16); }
             case "update" -> { box(canvas, 6, 2, 18, 22); path(canvas, 12, 6, 12, 15, 9, 12); line(canvas, 12, 15, 15, 12); }
@@ -106,10 +97,6 @@ final class ReaderIcon extends Drawable {
             case "more" -> { for (int y : new int[]{5, 12, 19}) canvas.drawCircle(12, y, 1, paint); }
             case "info" -> { canvas.drawCircle(12, 12, 9, paint); line(canvas, 12, 11, 12, 17); canvas.drawCircle(12, 7.5f, .5f, paint); }
             case "globe" -> { canvas.drawCircle(12, 12, 9, paint); canvas.drawOval(8, 3, 16, 21, paint); line(canvas, 3, 12, 21, 12); }
-            case "settings" -> {
-                canvas.drawCircle(12, 12, 7, paint); canvas.drawCircle(12, 12, 2.5f, paint);
-                for (int i = 0; i < 8; i++) { canvas.save(); canvas.rotate(i * 45, 12, 12); line(canvas, 12, 2, 12, 5); canvas.restore(); }
-            }
             case "library" -> { box(canvas, 3, 4, 7, 20); box(canvas, 9, 4, 13, 20); path(canvas, 16, 5, 19, 4, 22, 19, 19, 20, 16, 5); }
             case "filter" -> { path(canvas, 3, 5, 21, 5, 14, 13, 14, 20, 10, 18, 10, 13, 3, 5); }
             case "sort" -> { line(canvas, 4, 6, 20, 6); line(canvas, 4, 12, 15, 12); line(canvas, 4, 18, 10, 18); }
@@ -152,7 +139,11 @@ final class ReaderIcon extends Drawable {
     }
     @Override public int getIntrinsicWidth() { return size; }
     @Override public int getIntrinsicHeight() { return size; }
-    @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
-    @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
+    @Override public void setAlpha(int alpha) {
+        if (vector == null) paint.setAlpha(alpha); else vector.setAlpha(alpha);
+    }
+    @Override public void setColorFilter(ColorFilter filter) {
+        if (vector == null) paint.setColorFilter(filter); else vector.setColorFilter(filter);
+    }
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
 }

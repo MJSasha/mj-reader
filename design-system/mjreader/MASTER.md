@@ -37,7 +37,9 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - App updates follow the MJWatch mobile layout with the MJReader palette. Place the installed version, check settings, releases link and offered version in that order. Give user-started downloads a progress dialog and verified APKs a ready prompt. Android owns permission and installation confirmation.
 - List named collections directly inside Shelves. The book menu opens a checkbox list with immediate saves. Keep infrequent book maintenance under Manage book.
 
-- Catalog cards limit previews to two lines, combine supplied file facts, and put Details / Download in one row; windows narrower than 400 dp or font scale 1.6 and above stack those actions. Completed downloads hide transfer meters. Empty catalog/download screens provide a direct browse action. The reader chapter header opens contents; header actions have explicit 8 dp gaps.
+- Catalog cards limit previews to two lines and combine supplied file facts. The title row opens details and the separate Download button starts the transfer. The details dialog keeps Download visible beneath the scrolling metadata. Completed downloads hide transfer meters. Empty catalog/download screens provide a direct browse action.
+- Short landscape windows use the side rail when the width is at least 600 dp and the height is at least 320 dp. Below 480 dp the rail uses compact spacing and omits the wordmark.
+- The chapter header opens contents and shows a chevron. The scroll reader fits progress, bookmark and RSVP in one row at regular font sizes. Quick day/night switching lives in the reading menu. The Settings destination and every gear use the same Material Settings vector as MJWatch.
 
 - Masthead settings icons have no contrasting resting frame: use the screen background, retaining tonal press feedback, keyboard focus and a 48 dp target.
 
@@ -122,7 +124,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 ## MJWatch component alignment
 
 - The Android MJWatch app defines the shared component proportions. MJReader uses its own existing semantic colors in every theme.
-- Use a 52 dp dock with 22 dp corners and an 8 dp horizontal inset. The active icon sits in a 60 × 32 dp tonal capsule. At 600 dp width and 480 dp height, use a leading rail with the MJ mark, 48 dp actions, a faint divider and Settings near the bottom. Hide destination navigation while the keyboard is visible.
+- Use a 52 dp dock with 22 dp corners and an 8 dp horizontal inset. The active icon sits in a 60 × 32 dp tonal capsule. At 600 dp width and 320 dp height, use a leading rail with 48 dp actions, a faint divider and Settings near the bottom. Show the MJ mark from 480 dp high. Hide destination navigation while the keyboard is visible.
 - Use 20 dp shell gutters for content, 28 dp outlined search fields, 12 dp filter corners and 16 dp book and result cards. Library covers keep their 2:3 frame as the cell width changes. Give the current book its own section with title, author, saved percentage and progress.
 - Settings use titled surface groups with supporting values and dividers. Single-choice dialogs show leading radio marks. Keep the close action visible in a long list and return keyboard focus to the section row on Back.
 - Keep reading controls visually quiet with the shared icon treatment. The RSVP word sits on its own surface and the primary playback action uses the accent. Short, wide windows put word and controls side by side.

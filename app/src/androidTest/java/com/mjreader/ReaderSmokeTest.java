@@ -389,7 +389,8 @@ public class ReaderSmokeTest extends Instrumentation {
             click(screen, "Book actions for " + book.title());
             clickSystem("Move to Trash");
             clickSystem("OK");
-            click(screen, "Trash");
+            runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag("library-shelf").performClick());
+            clickSystem("Trash");
             click(screen, "Restore: " + book.title());
             if (prefs.getBoolean("deleted." + id, false) || !stored.isFile() || prefs.getInt("anchor." + id, 0) != 3)
                 throw new AssertionError("Restoring from Trash lost the book or its progress");
@@ -397,7 +398,8 @@ public class ReaderSmokeTest extends Instrumentation {
             click(screen, "Book actions for " + book.title());
             clickSystem("Move to Trash");
             clickSystem("OK");
-            click(screen, "Trash");
+            runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag("library-shelf").performClick());
+            clickSystem("Trash");
             click(screen, "Delete permanently: " + book.title());
             getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
             waitForIdleSync();
@@ -1035,7 +1037,13 @@ public class ReaderSmokeTest extends Instrumentation {
                     ViewGroup before = (ViewGroup) field(catalog, "root");
                     View tab = before.findViewWithTag(ReaderNavigation.Tab.SEARCH);
                     if (tab == null || !tab.isSelected()) throw new AssertionError("Search tab not selected");
-                    runOnMainSync(() -> invoke(catalog, "bookDetails", new Class[]{Flibusta.Entry.class}, book));
+                    click(catalog, book.title());
+                    waitForIdleSync();
+                    android.view.accessibility.AccessibilityNodeInfo dialogWindow = getUiAutomation().getRootInActiveWindow();
+                    String download = russian ? "Скачать" : "Download";
+                    if (dialogWindow == null || dialogWindow.findAccessibilityNodeInfosByText(download).stream()
+                            .noneMatch(node -> node.isClickable() && node.isVisibleToUser()))
+                        throw new AssertionError("Catalog details must keep Download visible without scrolling");
                     waitForIdleSync(); capture("chrome-book-details-" + scenario);
                     clickSystem(russian ? "Закрыть" : "Close");
                     clickTab(catalog, ReaderNavigation.Tab.DOWNLOADS);
@@ -1117,8 +1125,9 @@ public class ReaderSmokeTest extends Instrumentation {
     }
     private void readerPanelStates(MainActivity screen, String theme) throws Exception {
         LinearLayout footer = (LinearLayout) field(screen, "footer");
-        panelStates((LinearLayout) footer.getChildAt(1), 0, 2, "reader-panel-" + theme,
-                "contents", "bookmark", "theme", "rsvp");
+        boolean separate = footer.getChildCount() > 1;
+        panelStates((LinearLayout) footer.getChildAt(separate ? 1 : 0), separate ? 0 : 2, 2, "reader-panel-" + theme,
+                "bookmark", "rsvp");
         panelStates((LinearLayout) footer.getChildAt(0), 0, 1, "reader-progress-" + theme, "counter");
     }
     private void panelStates(LinearLayout tools, int first, int stride, String prefix, String... actions) throws Exception {
@@ -1180,7 +1189,8 @@ public class ReaderSmokeTest extends Instrumentation {
                         checkHiddenSystemNavigation(screen);
                     }
                     assertTouchTargets(screen.getWindow().getDecorView());
-                    runOnMainSync(() -> assertIconActions(screen.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG)));
+                    runOnMainSync(() -> assertIconActions(screen.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG),
+                            ReaderNavigation.Tab.values().length));
                     capture("narrow-library-" + scenario);
                     Books.Book book = new Books(context).list().stream().filter(b -> b.id().equals("demo-en")).findFirst().orElseThrow();
                     runOnMainSync(() -> invoke(screen, "open", new Class[]{Books.Book.class, boolean.class}, book, false));
@@ -1741,7 +1751,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 runOnMainSync(() -> {
                     ViewGroup dock = (ViewGroup) field(opened, "footer");
                     ViewGroup actions = (ViewGroup) dock.getChildAt(dock.getChildCount() - 1);
-                    assertIconActions(actions);
+                    assertIconActions(actions, 2);
                     for (int i = 0; i < actions.getChildCount(); i++) actions.getChildAt(i).setHovered(true);
                 });
                 capture("pages-hover-" + theme);
@@ -1875,7 +1885,7 @@ public class ReaderSmokeTest extends Instrumentation {
         }
     }
 
-    private void assertIconActions(ViewGroup actions) {
+    private void assertIconActions(ViewGroup actions, int expected) {
         int target = Math.round(48 * actions.getResources().getDisplayMetrics().density);
         int buttons = 0;
         for (int i = 0; i < actions.getChildCount(); i++) if (actions.getChildAt(i) instanceof Button button) {
@@ -1888,7 +1898,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (Math.abs(icon.centerX() - bounds.centerX()) > 1 || Math.abs(icon.centerY() - bounds.centerY()) > 1)
                 throw new AssertionError("Action icon is outside the center of its target");
         }
-        if (buttons != 4) throw new AssertionError("Expected four icon actions");
+        if (buttons != expected) throw new AssertionError("Expected " + expected + " icon actions, found " + buttons);
     }
     private void awaitSpreadOnDisplay(MainActivity activity) {
         int background = ((ReaderOptions) field(activity, "options")).background();
@@ -2175,8 +2185,7 @@ public class ReaderSmokeTest extends Instrumentation {
             title.getLocationOnScreen(top); list.getLocationOnScreen(body);
             ViewGroup root = (ViewGroup) field(activity, "root");
             View dock = root.findViewWithTag(ReaderNavigation.TAG); dock.getLocationOnScreen(bottom);
-            var config = activity.getResources().getConfiguration();
-            if (config.screenWidthDp >= 600 && config.screenHeightDp >= 480) {
+            if (ReaderNavigation.railWidth(activity) > 0) {
                 if (body[1] < top[1] + title.getHeight() || body[0] < bottom[0] + dock.getWidth()
                         || dock.getVisibility() != View.VISIBLE || dock.getHeight() <= dock.getWidth()) {
                     throw new AssertionError("Wide navigation must reserve a rail beside both heading and list. Title bottom="

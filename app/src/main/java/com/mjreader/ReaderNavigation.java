@@ -45,7 +45,7 @@ final class ReaderNavigation {
 
     enum Tab {
         LIBRARY(R.string.library, "home-filled"), SEARCH(R.string.search, "search"),
-        DOWNLOADS(R.string.downloads, "download-filled"), SETTINGS(R.string.settings, "settings-filled");
+        DOWNLOADS(R.string.downloads, "download-filled"), SETTINGS(R.string.settings, "settings");
 
         final int title;
         final String icon;
@@ -117,7 +117,7 @@ final class ReaderNavigation {
 
     static int railWidth(Context context) {
         var config = context.getResources().getConfiguration();
-        return config.screenWidthDp >= 600 && config.screenHeightDp >= 480 ? 88 : 0;
+        return config.screenWidthDp >= 600 && config.screenHeightDp >= 320 ? 88 : 0;
     }
 
     static int shellGutter(Context context) {
@@ -146,20 +146,23 @@ final class ReaderNavigation {
         border.setLayerInsetRelative(0, 0, 0, dp(context, 8), 0);
         border.setLayerGravity(0, Gravity.END | Gravity.FILL_VERTICAL);
         rail.setBackground(border);
-        TextView mark = new TextView(context);
-        mark.setText("MJ");
-        mark.setTextSize(26);
-        mark.setTypeface(Typeface.DEFAULT_BOLD);
-        mark.setTextColor(theme.brand());
-        mark.setGravity(Gravity.CENTER);
-        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        var markParams = new LinearLayout.LayoutParams(-1, -2);
-        markParams.bottomMargin = dp(context, 26);
-        rail.addView(mark, markParams);
+        boolean compact = context.getResources().getConfiguration().screenHeightDp < 480;
+        if (!compact) {
+            TextView mark = new TextView(context);
+            mark.setText("MJ");
+            mark.setTextSize(26);
+            mark.setTypeface(Typeface.DEFAULT_BOLD);
+            mark.setTextColor(theme.brand());
+            mark.setGravity(Gravity.CENTER);
+            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            var markParams = new LinearLayout.LayoutParams(-1, -2);
+            markParams.bottomMargin = dp(context, 26);
+            rail.addView(mark, markParams);
+        }
         for (Tab tab : Tab.values()) {
             if (tab == Tab.SETTINGS) rail.addView(new View(context), new LinearLayout.LayoutParams(1, 0, 1));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(context, ITEM_HEIGHT), dp(context, ITEM_HEIGHT));
-            params.bottomMargin = dp(context, 12);
+            params.bottomMargin = dp(context, compact ? 8 : 12);
             rail.addView(destination(context, theme, tab, selected, navigate, true), params);
         }
         horizontal.addView(rail, new LinearLayout.LayoutParams(dp(context, railWidth), -1));

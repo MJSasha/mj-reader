@@ -270,13 +270,23 @@ public class CatalogActivity extends Activity {
         LinearLayout.LayoutParams authorParams = new LinearLayout.LayoutParams(0, -1, 1);
         authorParams.setMarginStart(dp(8));
         scopes.addView(author, authorParams);
-        content.addView(scopes); gap(content, 12);
-        Button browse = textAction(tr("Разделы каталога", "Browse catalog"), "folder", () -> {
+        String browseLabel = tr("Разделы каталога", "Browse catalog");
+        boolean shortLandscape = ReaderNavigation.railWidth(this) > 0 && getResources().getConfiguration().screenHeightDp < 480;
+        Button browse = textAction(shortLandscape ? tr("Разделы", "Browse") : browseLabel, "folder", () -> {
             history.clear(); load(base(), false);
         });
-        browse.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "folder", theme.ink()), null,
-                new ReaderIcon(this, "next", theme.muted()), null);
-        content.addView(browse, match());
+        browse.setContentDescription(browseLabel);
+        if (shortLandscape) {
+            LinearLayout.LayoutParams browseParams = new LinearLayout.LayoutParams(0, -1, 1);
+            browseParams.setMarginStart(dp(8));
+            scopes.addView(browse, browseParams);
+            content.addView(scopes);
+        } else {
+            browse.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "folder", theme.ink()), null,
+                    new ReaderIcon(this, "next", theme.muted()), null);
+            content.addView(scopes); gap(content, 12);
+            content.addView(browse, match());
+        }
         gap(content, 16);
         if (!failedUrl.isEmpty()) {
             LinearLayout parent = !entries.isEmpty() && getResources().getConfiguration().screenHeightDp >= 480 ? root : content;
@@ -319,10 +329,10 @@ public class CatalogActivity extends Activity {
     }
     private View resultCard(Flibusta.Entry entry) {
         LinearLayout card = card();
-        card.setBackground(theme.feedback(shape(theme.surface(), 16), getResources().getDisplayMetrics().density));
         TextView title = preview(entry.title(), 18, theme.ink(), 2);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         if (!entry.book()) {
+            card.setBackground(theme.feedback(shape(theme.surface(), 16), getResources().getDisplayMetrics().density));
             LinearLayout section = row();
             section.addView(iconTile("folder"), new LinearLayout.LayoutParams(dp(44), dp(44))); space(section);
             section.addView(title, weight()); space(section);
@@ -336,7 +346,25 @@ public class CatalogActivity extends Activity {
             card.setFocusable(true);
             return card;
         }
-        card.addView(title);
+        LinearLayout heading = row();
+        heading.setMinimumHeight(dp(48));
+        heading.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
+        heading.setFocusable(true);
+        heading.setContentDescription(tr("Подробнее: ", "Details: ") + entry.title());
+        heading.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(view, info);
+                info.setClassName(Button.class.getName());
+            }
+        });
+        heading.setOnClickListener(v -> bookDetails(entry));
+        title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        heading.addView(title, weight());
+        ImageView arrow = new ImageView(this);
+        arrow.setImageDrawable(new ReaderIcon(this, "next", theme.muted()));
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        heading.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        card.addView(heading);
         StringJoiner subtitle = new StringJoiner(" · ");
         if (!entry.author().isEmpty()) subtitle.add(entry.author());
         if (!entry.details().genres().isEmpty()) subtitle.add(entry.details().genres().get(0));
@@ -356,26 +384,15 @@ public class CatalogActivity extends Activity {
         if (entry.details().downloads() >= 0) { gap(card, 4); card.addView(text(downloadCount(entry), 12, theme.muted())); }
         if (!entry.description().isEmpty()) { gap(card, 8); card.addView(preview(entry.description(), 14, theme.muted(), 2)); }
 
-        gap(card, 12);
-        boolean stacked = stackActions();
-        LinearLayout actions = stacked ? column() : row();
-        Button details = control(tr("Подробнее", "Details"), "info", false, () -> bookDetails(entry));
-        details.setContentDescription(tr("Подробнее: ", "Details: ") + entry.title());
-        actions.addView(details, stacked || entry.format().isEmpty() ? match() : weight());
         if (!entry.format().isEmpty()) {
-            if (stacked) gap(actions, 8); else space(actions);
+            gap(card, 12);
             Button download = control(tr("Скачать", "Download"), "download", false, () -> download(entry));
             download.setTextColor(theme.onSelection());
             download.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "download", theme.onSelection()), null, null, null);
             download.setBackground(theme.feedback(shape(theme.selection(), 12), getResources().getDisplayMetrics().density));
             download.setContentDescription(tr("Скачать: ", "Download: ") + entry.title());
-            actions.addView(download, stacked ? match() : weight());
+            card.addView(download, new LinearLayout.LayoutParams(-2, -2));
         }
-        card.addView(actions, match());
-        card.setOnClickListener(v -> bookDetails(entry));
-        // Keyboard and accessibility users can open the same action through Details.
-        card.setFocusable(false);
-        card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return card;
     }
     private void rememberQuery() { if (input != null && !downloads) query = input.getText().toString(); }
@@ -526,7 +543,8 @@ public class CatalogActivity extends Activity {
         if (entry.format().isEmpty()) page.addView(text(tr("У этой записи нет прямой ссылки на EPUB, FB2 или TXT.", "This entry has no direct EPUB, FB2 or TXT link."), 14, theme.muted()));
         ReaderDialogs dialog = new ReaderDialogs(this, theme).setTitle(entry.title()).setView(page)
                 .setNegativeButton(tr("Закрыть", "Close"), null);
-        if (!entry.format().isEmpty()) dialog.setPositiveButton(tr("Скачать", "Download"), (d, w) -> download(entry));
+        if (!entry.format().isEmpty()) dialog.pinActions().setProminentAction()
+                .setPositiveButton(tr("Скачать", "Download"), (d, w) -> download(entry));
         dialog.show();
     }
     private void detail(LinearLayout page, String label, String value) {
@@ -754,7 +772,6 @@ public class CatalogActivity extends Activity {
     }
     private void empty(String title, String detail) {
         ScrollView scroll = new ScrollView(this); LinearLayout page = takeHeader(); LinearLayout panel = card();
-        panel.addView(iconTile(downloads ? "download" : "search"), new LinearLayout.LayoutParams(dp(48), dp(48))); gap(panel, 12);
         TextView heading = text(title, 22, theme.ink()); heading.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         panel.addView(heading); gap(panel, 4); panel.addView(text(detail, 14, theme.muted()));
