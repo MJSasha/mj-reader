@@ -2,21 +2,34 @@ package com.mjreader;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.Intent;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** Shared destination dock and tablet rail. */
@@ -26,6 +39,8 @@ final class ReaderNavigation {
     private static final int DOCK_HEIGHT = 52;
     private static final int GAP = 8;
     private static final int CONTENT_INSET = 12;
+    private static final PathInterpolator ARRIVAL = new PathInterpolator(0f, 0f, .2f, 1f);
+    private static final PathInterpolator DEPARTURE = new PathInterpolator(.4f, 0f, 1f, 1f);
     static final int MAX_WIDTH = 1040;
 
     enum Tab {
@@ -37,11 +52,34 @@ final class ReaderNavigation {
         Tab(int title, String icon) { this.title = title; this.icon = icon; }
     }
 
-    static void add(LinearLayout parent, View body, View scrolling, ReaderOptions theme, Tab selected, Consumer<Tab> navigate) {
+    record Motion(Tab from, boolean swipe, long started) {
+        void put(Intent intent) {
+            intent.putExtra("tabMotionFrom", from.ordinal()).putExtra("tabMotionSwipe", swipe).putExtra("tabMotionStart", started);
+        }
+
+        static Motion take(Intent intent) {
+            int ordinal = intent.getIntExtra("tabMotionFrom", -1);
+            if (ordinal < 0 || ordinal >= Tab.values().length) return null;
+            Motion motion = new Motion(Tab.values()[ordinal], intent.getBooleanExtra("tabMotionSwipe", false),
+                    intent.getLongExtra("tabMotionStart", 0));
+            intent.removeExtra("tabMotionFrom");
+            intent.removeExtra("tabMotionSwipe");
+            intent.removeExtra("tabMotionStart");
+            long age = SystemClock.uptimeMillis() - motion.started();
+            return age >= 0 && age <= 1_000 ? motion : null;
+        }
+
+        int elapsed() {
+            float scale = Build.VERSION.SDK_INT >= 33 ? ValueAnimator.getDurationScale() : 1f;
+            return Math.max(0, Math.round((SystemClock.uptimeMillis() - started) / Math.max(.1f, scale)));
+        }
+    }
+
+    static void add(LinearLayout parent, View body, View scrolling, ReaderOptions theme, Tab selected, BiConsumer<Tab, Motion> navigate) {
         Context context = parent.getContext();
         int railWidth = railWidth(context);
         if (railWidth > 0) {
-            addRail(parent, theme, selected, navigate, railWidth);
+            addRail(parent, theme, selected, tab -> navigate.accept(tab, null), railWidth);
             return;
         }
         int index = parent.indexOfChild(body);
@@ -55,13 +93,13 @@ final class ReaderNavigation {
             child.setLayoutParams(params);
         }
         parent.removeViewAt(index);
-        FrameLayout stage = new FrameLayout(context);
+        Dock dock = new Dock(context, scrolling, theme, selected);
+        Stage stage = new Stage(context, body, dock, selected, navigate);
         var contentParams = new FrameLayout.LayoutParams(-1, -1);
         contentParams.setMarginStart(dp(context, CONTENT_INSET));
         contentParams.setMarginEnd(dp(context, CONTENT_INSET));
         stage.addView(body, contentParams);
         parent.addView(stage, index, bodyParams);
-        Dock dock = new Dock(context, scrolling);
         dock.setTag(TAG);
         dock.setOrientation(LinearLayout.HORIZONTAL);
         dock.setGravity(Gravity.CENTER_VERTICAL);
@@ -70,7 +108,7 @@ final class ReaderNavigation {
         for (Tab tab : Tab.values()) {
             var params = new LinearLayout.LayoutParams(0, dp(context, DOCK_HEIGHT), 1);
             if (tab != Tab.LIBRARY) params.setMarginStart(dp(context, GAP));
-            dock.addView(destination(context, theme, tab, selected, navigate, false), params);
+            dock.addView(destination(context, theme, tab, selected, stage::select, false), params);
         }
         stage.addView(dock, new FrameLayout.LayoutParams(-1, dp(context, DOCK_HEIGHT), Gravity.BOTTOM));
         dock.applyInsets(parent.getRootWindowInsets());
@@ -146,7 +184,7 @@ final class ReaderNavigation {
                 dp(context, rail ? ITEM_HEIGHT : 32));
         indicator.setLayerGravity(0, Gravity.CENTER);
         indicator.setDrawable(0, theme.tonalFeedback(shape(context,
-                tab == selected ? theme.selection() : Color.TRANSPARENT, rail ? 12 : 16),
+                rail && tab == selected ? theme.selection() : Color.TRANSPARENT, rail ? 12 : 16),
                 context.getResources().getDisplayMetrics().density));
         return button;
     }
@@ -166,9 +204,16 @@ final class ReaderNavigation {
         if (content == null || !ValueAnimator.areAnimatorsEnabled()) return;
         content.animate().cancel();
         content.setTranslationY(dp(content.getContext(), 8));
-        content.setAlpha(.7f);
-        content.animate().translationY(0).alpha(1).setDuration(240)
-                .setInterpolator(new DecelerateInterpolator()).start();
+        content.setAlpha(.82f);
+        content.animate().translationY(0).alpha(1).setDuration(220).setInterpolator(ARRIVAL).start();
+    }
+
+    static void arrive(View root, View content, Motion motion) {
+        if (root == null || !ValueAnimator.areAnimatorsEnabled()) return;
+        View navigation = root.findViewWithTag(TAG);
+        if (motion != null && navigation instanceof Dock dock && dock.getParent() instanceof Stage stage) {
+            stage.arrive(motion, content);
+        } else enter(content);
     }
 
     static int imeBottom(WindowInsets insets) {
@@ -225,15 +270,269 @@ final class ReaderNavigation {
                 : insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom());
     }
 
+    private static final class Stage extends FrameLayout {
+        private final View body;
+        private final Dock dock;
+        private final Tab selected;
+        private final BiConsumer<Tab, Motion> navigate;
+        private final int slop;
+        private float downX, downY;
+        private boolean tracking;
+        private Tab target;
+        private ValueAnimator transition;
+        private boolean departing;
+
+        Stage(Context context, View body, Dock dock, Tab selected, BiConsumer<Tab, Motion> navigate) {
+            super(context);
+            this.body = body;
+            this.dock = dock;
+            this.selected = selected;
+            this.navigate = navigate;
+            slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        void select(Tab destination) {
+            if (transition != null) return;
+            Motion motion = destination == selected || !ValueAnimator.areAnimatorsEnabled()
+                    ? null : new Motion(selected, false, SystemClock.uptimeMillis());
+            if (motion != null) {
+                departing = true;
+                dock.travel(selected, destination, motion.elapsed());
+            }
+            navigate.accept(destination, motion);
+        }
+
+        void arrive(Motion motion, View content) {
+            departing = false;
+            dock.travel(motion.from(), selected, motion.elapsed());
+            if (!motion.swipe() || motion.from() == selected) { enter(content); return; }
+            int direction = Integer.signum(selected.ordinal() - motion.from().ordinal())
+                    * (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 1 : -1);
+            float offset = -direction * swipeWidth() * .26f;
+            forContent(view -> {
+                view.animate().cancel();
+                view.setTranslationX(offset);
+                view.setAlpha(.74f);
+                view.animate().translationX(0).alpha(1).setDuration(180).setInterpolator(ARRIVAL).start();
+            });
+        }
+
+        private int swipeWidth() {
+            if (getParent() instanceof View shell && shell.getWidth() > 0) return shell.getWidth();
+            return dp(getContext(), getResources().getConfiguration().screenWidthDp);
+        }
+
+        private void forContent(Consumer<View> action) {
+            action.accept(body);
+            if (getParent() instanceof ViewGroup shell) {
+                for (int i = 0; i < shell.getChildCount(); i++) {
+                    View child = shell.getChildAt(i);
+                    if (child != this) action.accept(child);
+                }
+            }
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            if (transition != null) return true;
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                downX = event.getX(); downY = event.getY(); target = null;
+                tracking = getResources().getConfiguration().screenWidthDp < 600
+                        && dock.getVisibility() == VISIBLE && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                        && outsideBackGestureInsets(event) && !hitsEditor(body, event.getRawX(), event.getRawY(), new Rect());
+            } else if (tracking && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                float dx = event.getX() - downX, dy = event.getY() - downY;
+                if (Math.max(Math.abs(dx), Math.abs(dy)) > slop) {
+                    if (Math.abs(dx) > 1.3f * Math.abs(dy)) {
+                        int forward = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 1 : -1;
+                        int index = selected.ordinal() + (dx * forward > 0 ? 1 : -1);
+                        if (index >= 0 && index < Tab.values().length) target = Tab.values()[index];
+                    }
+                    tracking = target != null;
+                    return tracking;
+                }
+            } else if (event.getActionMasked() != MotionEvent.ACTION_MOVE) tracking = false;
+            return false;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (transition != null) return true;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> { return tracking; }
+                case MotionEvent.ACTION_MOVE -> {
+                    // With no child touch target, Android sends moves directly to this view.
+                    if (target == null && tracking) onInterceptTouchEvent(event);
+                }
+                case MotionEvent.ACTION_UP -> {
+                    float dx = event.getX() - downX;
+                    int direction = target == null ? 0 : Integer.signum(target.ordinal() - selected.ordinal())
+                            * (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 1 : -1);
+                    if (tracking && direction * dx >= dp(getContext(), 56) && dock.getVisibility() == VISIBLE)
+                        completeSwipe(target, direction);
+                    tracking = false; target = null;
+                }
+                case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> { tracking = false; target = null; }
+            }
+            return true;
+        }
+
+        private boolean outsideBackGestureInsets(MotionEvent event) {
+            WindowInsets insets = getRootWindowInsets();
+            int left = dp(getContext(), 16), right = left;
+            if (Build.VERSION.SDK_INT >= 29 && insets != null) {
+                var system = insets.getSystemGestureInsets();
+                left = Math.max(left, system.left); right = Math.max(right, system.right);
+            }
+            return event.getX() >= left && event.getX() < getWidth() - right;
+        }
+
+        private static boolean hitsEditor(View view, float x, float y, Rect bounds) {
+            if (!view.isShown()) return false;
+            if (view instanceof EditText) {
+                view.getDrawingRect(bounds);
+                int[] location = new int[2]; view.getLocationOnScreen(location);
+                return x >= location[0] && x < location[0] + bounds.width()
+                        && y >= location[1] && y < location[1] + bounds.height();
+            }
+            if (view instanceof ViewGroup group)
+                for (int i = 0; i < group.getChildCount(); i++)
+                    if (hitsEditor(group.getChildAt(i), x, y, bounds)) return true;
+            return false;
+        }
+
+        private void completeSwipe(Tab destination, int direction) {
+            if (!ValueAnimator.areAnimatorsEnabled()) { navigate.accept(destination, null); return; }
+            Motion motion = new Motion(selected, true, SystemClock.uptimeMillis());
+            departing = true;
+            int width = swipeWidth();
+            forContent(view -> view.animate().cancel());
+            dock.travel(selected, destination, motion.elapsed());
+            transition = ValueAnimator.ofFloat(0f, 1f);
+            transition.setDuration(90);
+            transition.setInterpolator(DEPARTURE);
+            transition.addUpdateListener(frame -> {
+                float fraction = (float) frame.getAnimatedValue();
+                float offset = direction * width * .18f * fraction;
+                forContent(view -> {
+                    view.setTranslationX(offset);
+                    view.setAlpha(1f - .18f * fraction);
+                });
+            });
+            transition.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animator) {
+                    transition = null;
+                    if (isAttachedToWindow() && hasWindowFocus() && dock.getVisibility() == VISIBLE)
+                        navigate.accept(destination, motion);
+                    else resetDeparture();
+                }
+            });
+            transition.start();
+        }
+
+        private void resetDeparture() {
+            departing = false;
+            forContent(view -> {
+                view.setTranslationX(0);
+                view.setAlpha(1);
+            });
+            dock.travel(selected, selected, 319);
+        }
+
+        @Override public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            if (!focused && departing && transition == null) resetDeparture();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (transition != null) {
+                transition.removeAllListeners();
+                transition.cancel(); transition = null;
+            }
+            forContent(view -> view.animate().cancel());
+            super.onDetachedFromWindow();
+        }
+    }
+
     private static final class Dock extends LinearLayout {
         private final View scrolling;
         private final int initialPadding;
+        private final Paint indicator = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path silhouette = new Path();
+        private final RectF arc = new RectF();
+        private Tab indicatorStart;
+        private Tab indicatorTarget;
+        private float playTime;
+        private ValueAnimator travel;
 
-        Dock(Context context, View scrolling) {
+        Dock(Context context, View scrolling, ReaderOptions theme, Tab selected) {
             super(context);
             this.scrolling = scrolling;
+            indicatorStart = indicatorTarget = selected;
+            indicator.setColor(theme.selection());
             initialPadding = scrolling.getPaddingBottom();
             if (scrolling instanceof ViewGroup group) group.setClipToPadding(false);
+        }
+
+        void travel(Tab from, Tab target, int elapsed) {
+            if (travel != null) travel.cancel();
+            indicatorStart = from;
+            indicatorTarget = target;
+            playTime = Math.min(319, elapsed);
+            if (from != target && playTime < 319) {
+                travel = ValueAnimator.ofFloat(playTime, 319);
+                travel.setInterpolator(new LinearInterpolator());
+                travel.setDuration(319 - (long) playTime);
+                travel.addUpdateListener(frame -> {
+                    playTime = (float) frame.getAnimatedValue();
+                    invalidate();
+                });
+                travel.start();
+            }
+            invalidate();
+        }
+
+        @Override protected void dispatchDraw(Canvas canvas) {
+            View from = getChildAt(indicatorStart.ordinal()), to = getChildAt(indicatorTarget.ordinal());
+            float start = (from.getLeft() + from.getRight()) / 2f;
+            float end = (to.getLeft() + to.getRight()) / 2f;
+            float head = start + (end - start) * ease(playTime / 230);
+            float tail = start + (end - start) * ease((playTime - 24) / 295);
+            float center = (head + tail) / 2f;
+            float half = Math.min(dp(getContext(), 60), from.getWidth()) / 2f;
+            float radius = dp(getContext(), 16), y = getHeight() / 2f;
+            float limit = Math.min(dp(getContext(), 36), half * 1.2f);
+            float stretch = Math.min(limit, Math.abs(head - tail));
+            if (stretch < .5f) {
+                canvas.drawRoundRect(center - half, y - radius, center + half, y + radius, radius, radius, indicator);
+            } else {
+                float thin = radius * (1 - .36f * stretch / limit);
+                float waist = radius * (1 - .58f * stretch / limit);
+                float back = -half - stretch / 2 + thin;
+                float front = half + stretch / 2 - radius;
+                float middle = back + (front - back) * .45f;
+                silhouette.reset();
+                arc.set(back - thin, -thin, back + thin, thin);
+                silhouette.arcTo(arc, 90, 180, true);
+                silhouette.cubicTo(middle, -thin, middle, -waist, front, -radius);
+                arc.set(front - radius, -radius, front + radius, radius);
+                silhouette.arcTo(arc, -90, 180, false);
+                silhouette.cubicTo(middle, radius, middle, waist, back, thin);
+                silhouette.close();
+                int saved = canvas.save();
+                canvas.translate(center, y);
+                if (head < tail) canvas.scale(-1, 1);
+                canvas.drawPath(silhouette, indicator);
+                canvas.restoreToCount(saved);
+            }
+            super.dispatchDraw(canvas);
+        }
+
+        private static float ease(float fraction) {
+            return ARRIVAL.getInterpolation(Math.max(0, Math.min(1, fraction)));
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (travel != null) travel.cancel();
+            super.onDetachedFromWindow();
         }
 
         void applyInsets(WindowInsets insets) {

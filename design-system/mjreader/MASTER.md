@@ -32,7 +32,7 @@ Use Android Views with branded control drawing and dialogs, preserving native ac
 
 Compact chapter header; quick appearance behind the type icon. Footer has contextual progress and four evenly spaced, centered icon actions on a separate rounded surface. Press, hover and focus stay inside each button; accessible labels and tooltips name all actions. The overflow menu is limited to five destinations. Native keyboard focus is set for editable dialogs. Dusk replaces the visually redundant AMOLED palette with plum backgrounds. Typography spans preserve every source offset while adding heading hierarchy and deliberate paragraph gaps.
 
-[Moon+ Reader](https://www.moondownload.com/) informed hyphenation, paragraph spacing and optional volume-key paging. [ReadEra](https://readera.org/index.html) informed quick bookmarks and saved quotes. MJReader's quote action currently targets a paragraph through its own dialog. Remaining-time estimates use an explicit 250 wpm assumption.
+[Moon+ Reader](https://www.moondownload.com/) informed hyphenation, paragraph spacing and optional volume-key paging. [ReadEra](https://readera.org/index.html) informed quick bookmarks and saved quotes. MJReader's quote action currently targets a paragraph through its own dialog. The estimate starts at 250 words/min and uses the measured reading pace once enough foreground text reading has been observed.
 
 - App updates use the shared colors, outline icons, tonal feedback and accessible switch drawing. A scrolling update screen keeps notes/actions reachable on short windows; install and unknown-source permission remain explicit native Android steps.
 
@@ -125,3 +125,10 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Use 20 dp shell gutters for content, 28 dp outlined search fields, 12 dp filter corners and 16 dp book and result cards. Library covers keep their 2:3 frame as the cell width changes. Give the current book its own section with title, author, saved percentage and progress.
 - Settings use titled surface groups with supporting values and dividers. Single-choice dialogs show leading radio marks. Keep the close action visible in a long list and return keyboard focus to the section row on Back.
 - Keep reading controls visually quiet with the shared icon treatment. The RSVP word sits on its own surface and the primary playback action uses the accent. Short, wide windows put word and controls side by side.
+
+## TV poster cards and motion
+
+- Library grid tiles share an exact 2:3 frame and use full-bleed cover art. On the lower gradient, keep the title, author, reading status and progress. The book menu occupies a 48 dp target in the top corner.
+- Leave 8 dp between the step buttons and slider. In the quick appearance sheet, the full text settings action uses a tonal row with a leading type icon and trailing chevron.
+- On compact windows, follow MJWatch's horizontal exit and entrance for destination swipes. The leading edge of the dock indicator moves first, then the trailing edge catches up. Continue that motion across the library and catalog. Keep system back edges, keyboard editing and reader page gestures available.
+- Opening a book from a visible cover lifts a bounded cover snapshot and folds it over the laid-out reader. The viewport stays stationary. Reduced motion skips the transition, and slow loading returns to the standard indicator.

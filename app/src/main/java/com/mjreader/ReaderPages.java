@@ -18,7 +18,7 @@ final class ReaderPages extends View {
     private final ReaderOptions options;
     private final Executor worker;
     private final BiFunction<Integer, Integer, SpannableString> style;
-    private final IntConsumer moved;
+    private final BiConsumer<Integer, Integer> moved;
     private final IntPredicate note;
     private final GestureDetector gestures;
     private final ArrayDeque<Integer> history = new ArrayDeque<>();
@@ -33,7 +33,7 @@ final class ReaderPages extends View {
     record Page(int start, int end, StaticLayout layout, int sourceStart, int top) {}
 
     ReaderPages(Context context, Books.Book book, ReaderOptions options, int anchor, Executor worker,
-                BiFunction<Integer, Integer, SpannableString> style, IntConsumer moved,
+                BiFunction<Integer, Integer, SpannableString> style, BiConsumer<Integer, Integer> moved,
                 IntConsumer paragraph, IntPredicate note, Runnable center) {
         super(context);
         this.book = book; this.options = options; this.anchor = anchor; this.end = anchor;
@@ -178,7 +178,7 @@ final class ReaderPages extends View {
                         description.replace(picture.offset() - anchor, picture.offset() - anchor + 1, picture.alt());
                 }
                 setContentDescription(description.toString().replace("\uFFFC", ""));
-                moved.accept(anchor); invalidate();
+                moved.accept(anchor, direction); invalidate();
                 if (pageTurn == null) turnPending();
             });
         });

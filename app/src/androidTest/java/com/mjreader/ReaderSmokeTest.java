@@ -45,7 +45,7 @@ public class ReaderSmokeTest extends Instrumentation {
             AppUpdates.prefs(context).edit().putBoolean("automatic", false).commit();
             if (updatesOnly) { new UpdateCheck(this).run(updateFixture); result.putString("stream", "PASS: OTA release selection, checksum/signature/version rejection, daily check limit, themed UI and persisted download cancellation\n"); finish(Activity.RESULT_OK, result); return; }
             if (showcaseOnly) { showcase(); result.putString("stream", "PASS: original demonstration screenshots\n"); finish(Activity.RESULT_OK, result); return; }
-            if (motionOnly) { startupCheck(context); navigationMotionCheck(context); pagesCheck(); result.putString("stream", "PASS: startup reveal, tab motion, reader controls motion, rapid reversals, anchors, page swipes, edge taps, page slides, phone/spread, light/dark, large fonts and reduced motion\n"); finish(Activity.RESULT_OK, result); return; }
+            if (motionOnly) { startupCheck(context); bookOpeningCheck(context); navigationMotionCheck(context); pagesCheck(); result.putString("stream", "PASS: startup reveal, book opening, tab motion, reader controls motion, rapid reversals, anchors, page swipes, edge taps, page slides, phone/spread, light/dark, large fonts and reduced motion\n"); finish(Activity.RESULT_OK, result); return; }
             if (adaptiveOnly) { narrowScreenCheck(); adaptiveCheck(); pagesCheck(); result.putString("stream", "PASS: narrow 320/360 dp and Flip 7 proportions, RU/EN labels, phone/Fold/tablet resize, grid, reader position/fullscreen, EPUB illustration repair, exact page seams, one/two-page reflow, catalog retention, hover/focus and touch targets\n"); finish(Activity.RESULT_OK, result); return; }
             if (catalogOnly) { new CatalogCheck(this).run(liveCatalog); result.putString("stream", "PASS: OPDS failover, HTTPS EPUB download, cover/chapters import, cancellation/retry, background import, themed UI and recreation\n"); finish(Activity.RESULT_OK, result); return; }
             if (benchmarkOnly) {
@@ -811,11 +811,18 @@ public class ReaderSmokeTest extends Instrumentation {
                             android.graphics.Rect visible = new android.graphics.Rect();
                             if (!view.getGlobalVisibleRect(visible) || visible.height() < view.getHeight()) throw new AssertionError("Text and slider must both be visible");
                         }
+                        ViewGroup controls = (ViewGroup) slider.getParent();
+                        int spacing = Math.round(8 * context.getResources().getDisplayMetrics().density);
+                        if (slider.getLeft() - controls.getChildAt(0).getRight() < spacing
+                                || controls.getChildAt(controls.getChildCount() - 1).getLeft() - slider.getRight() < spacing)
+                            throw new AssertionError("Size step buttons touch the slider");
                         if (dialog[0].getWindow().getAttributes().dimAmount != 0) throw new AssertionError("Book darkened behind size panel");
                     });
-                    capture("type-preview-" + scenario); clickSystem("Done");
+                    capture("type-preview-" + scenario);
+                    clickSystem(scenario == 0 ? "Text settings" : "Done");
                     if ((int) field(screen, "anchor") != anchor) throw new AssertionError("Size preview moved reading position");
-                    runOnMainSync(() -> invoke(screen, "settings", new Class[]{boolean.class}, false)); waitForIdleSync();
+                    if (scenario != 0) runOnMainSync(() -> invoke(screen, "settings", new Class[]{boolean.class}, false));
+                    waitForIdleSync();
                     TextView[] preview = {null};
                     runOnMainSync(() -> {
                         if (find(screen.getWindow().getDecorView(), "Font & size") == null) throw new AssertionError("Text settings heading missing");
@@ -1264,7 +1271,8 @@ public class ReaderSmokeTest extends Instrumentation {
             Books store = new Books(context);
             for (int i = 0; i < 24; i++) {
                 File source = new File(context.getCacheDir(), String.format(java.util.Locale.ROOT, "QA Fold %02d.txt", i));
-                java.nio.file.Files.write(source.toPath(), ("QA Fold " + i + "\n" + "История начинается здесь. A new chapter begins. ".repeat(180)).getBytes(StandardCharsets.UTF_8));
+                String title = "QA Fold " + i + (i % 2 == 0 ? " with a much longer book title" : "");
+                java.nio.file.Files.write(source.toPath(), (title + "\n" + "История начинается здесь. A new chapter begins. ".repeat(180)).getBytes(StandardCharsets.UTF_8));
                 fixtures.add(store.importBook(source)); source.delete();
             }
             screen = startStableMain(context);
@@ -1283,6 +1291,17 @@ public class ReaderSmokeTest extends Instrumentation {
                 if (width >= 500 && width < 600 && columns != 3 || width >= 900 && width < 1000 && columns < 5) throw new AssertionError("Grid did not adapt without recreation");
                 View row = list.getChildAt(0);
                 if (row == null || row.getHeight() < 150) throw new AssertionError("Collapsed book cards");
+                runOnMainSync(() -> {
+                    ViewGroup posters = (ViewGroup) row;
+                    int height = posters.getChildAt(0).getHeight();
+                    for (int slot = 0; slot < columns; slot++) {
+                        View poster = posters.getChildAt(slot * 2);
+                        View art = poster.findViewWithTag("book-artwork");
+                        if (!"book-poster".equals(poster.getTag()) || poster.getHeight() != height
+                                || height != Math.round(poster.getWidth() * 1.5f) || art.getHeight() != height)
+                            throw new AssertionError("Library posters must use equal 2:3 frames with full-height covers");
+                    }
+                });
                 int bookIndex = (int) field(current, "libraryBookIndex");
                 ActivityMonitor monitor = addMonitor(MainActivity.class.getName(), null, false); runOnMainSync(current::recreate);
                 screen = (MainActivity) waitForMonitorWithTimeout(monitor, 5000); removeMonitor(monitor); awaitField(screen, "librarySearch"); waitForIdleSync();
@@ -1459,6 +1478,37 @@ public class ReaderSmokeTest extends Instrumentation {
             awaitField(slow, "librarySearch");
         } finally { gate.countDown(); runOnMainSync(slow::finish); }
     }
+    private void bookOpeningCheck(Context context) throws Exception {
+        var prefs = context.getSharedPreferences("reader", 0);
+        boolean grid = prefs.getBoolean("grid", true);
+        prefs.edit().putBoolean("grid", true).commit();
+        try {
+            for (int scale : new int[]{1, 0}) {
+                shell("settings put global animator_duration_scale " + scale);
+                MainActivity activity = startStableMain(context);
+                try {
+                    runOnMainSync(() -> {
+                        View poster = activity.getWindow().getDecorView().findViewWithTag("book-poster");
+                        if (poster == null || !poster.performClick()) throw new AssertionError("Book poster is not ready to open");
+                        if ((field(activity, "bookOpening") != null) != (scale != 0))
+                            throw new AssertionError("Book opening did not follow Android's animation setting");
+                    });
+                    awaitField(activity, "reading");
+                    boolean done = false;
+                    for (int retry = 0; retry < 100 && !done; retry++) {
+                        boolean[] cleared = {false};
+                        runOnMainSync(() -> cleared[0] = field(activity, "bookOpening") == null);
+                        done = cleared[0];
+                        if (!done) Thread.sleep(20);
+                    }
+                    if (!done) throw new AssertionError("Book opening overlay outlived the reader entrance");
+                } finally { runOnMainSync(activity::finish); }
+            }
+        } finally {
+            prefs.edit().putBoolean("grid", grid).commit();
+            shell("settings put global animator_duration_scale 1");
+        }
+    }
     private void navigationMotionCheck(Context context) throws Exception {
         MainActivity activity = startStableMain(context);
         try {
@@ -1500,6 +1550,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     if (restored == null || !restored.isFocused()) throw new AssertionError("Back did not return keyboard focus to the settings section");
                 });
             } finally { setInTouchMode(true); }
+            swipeNavigationCheck(activity);
             AlertDialog[] picker = {null};
             String[] chapters = new String[36];
             for (int i = 0; i < chapters.length; i++) chapters[i] = "Chapter " + (i + 1);
@@ -1525,6 +1576,77 @@ public class ReaderSmokeTest extends Instrumentation {
                 });
             } finally { runOnMainSync(picker[0]::dismiss); }
         } finally { runOnMainSync(activity::finish); }
+    }
+    private void swipeNavigationCheck(MainActivity library) throws Exception {
+        clickTab(library, ReaderNavigation.Tab.LIBRARY);
+        swipeDestination(library, 0, .33f);
+        awaitDestination(library, ReaderNavigation.Tab.LIBRARY);
+        ActivityMonitor monitor = addMonitor(CatalogActivity.class.getName(), null, false);
+        CatalogActivity catalog;
+        try {
+            swipeDestination(library, -.50f, 0);
+            catalog = (CatalogActivity) waitForMonitorWithTimeout(monitor, 5000);
+        } finally { removeMonitor(monitor); }
+        if (catalog == null) throw new AssertionError("A left swipe did not open Search from Library");
+        try {
+            awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
+            runOnMainSync(() -> ((EditText) field(catalog, "input")).setText("A draft from Search"));
+            swipeDestination(catalog, -.50f, 0);
+            awaitDestination(catalog, ReaderNavigation.Tab.DOWNLOADS);
+            swipeDestination(catalog, .50f, 0);
+            awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
+            if (!((EditText) field(catalog, "input")).getText().toString().equals("A draft from Search"))
+                throw new AssertionError("A destination swipe lost the search draft");
+            swipeDestination(catalog, .50f, 0);
+            awaitDestination(library, ReaderNavigation.Tab.LIBRARY);
+            for (int i = 0; i < 100 && !catalog.isFinishing(); i++) Thread.sleep(20);
+            if (!catalog.isFinishing()) throw new AssertionError("A right swipe did not return from Search to Library");
+            runOnMainSync(() -> {
+                ViewGroup root = (ViewGroup) field(library, "root");
+                View dock = root.findViewWithTag(ReaderNavigation.TAG);
+                View content = ((ViewGroup) dock.getParent()).getChildAt(0);
+                ReaderNavigation.arrive(root, (View) field(library, "libraryList"), new ReaderNavigation.Motion(
+                        ReaderNavigation.Tab.SEARCH, true, android.os.SystemClock.uptimeMillis() - 90));
+                if (content.getTranslationX() >= -content.getWidth() * .2f || content.getTranslationY() != 0
+                        || root.getChildAt(0).getTranslationX() != content.getTranslationX()
+                        || dock.getTranslationX() != 0 || dock.getTranslationY() != 0)
+                    throw new AssertionError("A swipe must bring in content from the side while keeping the dock stationary");
+            });
+        } finally { runOnMainSync(() -> { if (!catalog.isFinishing()) catalog.finish(); }); }
+    }
+    private void swipeDestination(Activity activity, float horizontal, float vertical) {
+        float[] gesture = new float[4];
+        runOnMainSync(() -> {
+            View dock = activity.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG);
+            View stage = (View) dock.getParent();
+            int[] position = new int[2]; stage.getLocationOnScreen(position);
+            gesture[0] = position[0] + stage.getWidth() * (.5f - horizontal / 2);
+            gesture[1] = position[1] + stage.getHeight() * (.65f - vertical / 2);
+            gesture[2] = stage.getWidth() * horizontal;
+            gesture[3] = stage.getHeight() * vertical;
+        });
+        long down = android.os.SystemClock.uptimeMillis();
+        for (int step = 0; step <= 6; step++) {
+            float fraction = step / 6f;
+            int action = step == 0 ? MotionEvent.ACTION_DOWN : step == 6 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+            MotionEvent event = MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), action,
+                    gesture[0] + fraction * gesture[2], gesture[1] + fraction * gesture[3], 0);
+            try { event.setSource(InputDevice.SOURCE_TOUCHSCREEN); sendPointerSync(event); }
+            finally { event.recycle(); }
+            android.os.SystemClock.sleep(12);
+        }
+    }
+    private void awaitDestination(Activity activity, ReaderNavigation.Tab tab) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            boolean[] selected = {false};
+            runOnMainSync(() -> {
+                View item = activity.getWindow().getDecorView().findViewWithTag(tab);
+                selected[0] = item != null && item.isSelected() && item.isLaidOut() && item.hasWindowFocus();
+            });
+            if (selected[0]) { waitForIdleSync(); return; }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Swipe did not settle on " + tab);
     }
     private void pagesCheck() throws Exception {
         Context context = getTargetContext();

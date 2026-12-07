@@ -13,6 +13,7 @@ Compose, a database library or a torrent runtime. It is a single `:app` Gradle m
 | `BookNotes` | Local EPUB anchor targets and bounded footnote text | No network access; retained original text offsets |
 | `EpubCover` | EPUB cover candidates, wrappers and raster decoding | Bounded input; no remote image fetch |
 | `ReadingText` | RU/EN word boundaries, offsets, RSVP delay | Pure Java; checked on the host JVM |
+| `ReadingPace` | Chapter-time estimate from foreground reading, with a 250 WPM default | Pure Java; bounded word and time totals stay on device |
 | `ReaderText` | Chapter/paragraph/image spans and an approximately 18k-character window | Window-relative UI offsets map back to full text |
 | `ReaderPages` | One/two native page layouts, arrow/edge-tap controls and accessible page turns | Layout/image decoding on the worker; exact full-text page boundaries |
 | `ReaderOptions` | JSON settings, semantic colors, interaction states, resize observation | Shared by main reader and catalog |
@@ -47,7 +48,9 @@ flowchart LR
 - `files/books/<id>.json`: title, author, full normalized text, chapter anchors,
   optional base64 raster cover, deduplicated inline image assets, footnote ranges/text and full-text image positions, fingerprint. No external storage permission is required.
 - SharedPreferences `reader`: global JSON `options`, optional `options.<bookId>`,
-  book metadata/status, full-text anchors, bookmarks, collections, catalog configuration.
+  book metadata/status, full-text anchors, bookmarks, collections, catalog configuration,
+  and sampled word and time totals across books. The chapter estimate counts remaining words
+  using the chapter offset. It excludes RSVP, position jumps, backward movements and long pauses.
 - `files/downloads/<url-sha256>/job.json`: transfer state/progress, source URL, book ID.
   Temporary payloads stay inside that directory and are removed after successful import.
 - Moving a book to Trash keeps its stored content and reading state for restoration.

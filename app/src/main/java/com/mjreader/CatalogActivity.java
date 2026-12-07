@@ -105,7 +105,7 @@ public class CatalogActivity extends Activity {
         }
         setResult(RESULT_OK); render();
         if (!restoreUrl.isEmpty() && !downloads) load(restoreUrl, false);
-        if (openingTab) ReaderNavigation.enter(content);
+        if (openingTab) ReaderNavigation.arrive(root, content, ReaderNavigation.Motion.take(getIntent()));
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -205,18 +205,20 @@ public class CatalogActivity extends Activity {
         ReaderNavigation.add(root, content, content.getChildAt(content.getChildCount() - 1), theme,
                 downloads ? ReaderNavigation.Tab.DOWNLOADS : ReaderNavigation.Tab.SEARCH, this::navigate);
     }
-    private void navigate(ReaderNavigation.Tab tab) {
+    private void navigate(ReaderNavigation.Tab tab, ReaderNavigation.Motion motion) {
         if (tab == ReaderNavigation.Tab.SEARCH || tab == ReaderNavigation.Tab.DOWNLOADS) {
-            switchTab(tab == ReaderNavigation.Tab.DOWNLOADS);
+            switchTab(tab == ReaderNavigation.Tab.DOWNLOADS, motion);
             return;
         }
         boolean settings = tab == ReaderNavigation.Tab.SETTINGS;
-        if (getCallingActivity() != null) setResult(RESULT_OK, new Intent().putExtra(EXTRA_SETTINGS, settings));
-        else startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_SETTINGS, settings));
+        Intent next = new Intent().putExtra(EXTRA_SETTINGS, settings);
+        if (motion != null) motion.put(next);
+        if (getCallingActivity() != null) setResult(RESULT_OK, next);
+        else startActivity(next.setClass(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         finish();
     }
-    private void switchTab(boolean value) {
+    private void switchTab(boolean value) { switchTab(value, null); }
+    private void switchTab(boolean value, ReaderNavigation.Motion motion) {
         if (input != null && !downloads) query = input.getText().toString();
         if (downloads == value) return;
         rememberScroll();
@@ -225,7 +227,7 @@ public class CatalogActivity extends Activity {
         if (busy) message = feedTitle;
         pendingUrl = ""; busy = false; loadingMore = false; downloads = value;
         render();
-        ReaderNavigation.enter(content);
+        ReaderNavigation.arrive(root, content, motion);
         handler.removeCallbacks(refresh); handler.post(refresh);
     }
     private void searchField() {
