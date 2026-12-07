@@ -2407,6 +2407,8 @@ public class ReaderSmokeTest extends Instrumentation {
                 // Exercise footnote taps with the controls hidden.
                 if (!(boolean) field(screen, "fullscreen")) tapReading(screen, .5f);
                 awaitControlsMotion(screen);
+                // Hiding the panels changes the viewport and paginates again on the worker.
+                if (paged) awaitPages(screen);
                 int anchor = (int) field(screen, "anchor");
                 float[] point = new float[2];
                 runOnMainSync(() -> {
