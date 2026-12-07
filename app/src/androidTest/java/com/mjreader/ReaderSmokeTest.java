@@ -2,6 +2,7 @@ package com.mjreader;
 
 import android.app.*;
 import android.content.*;
+import android.content.pm.ActivityInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
@@ -1548,6 +1549,8 @@ public class ReaderSmokeTest extends Instrumentation {
             ReaderText.Picture[] pictures = first.getSpans(0, pages.visiblePages().get(0).end(), ReaderText.Picture.class);
             if (pictures.length == 0 || pictures[0].bitmap == null) throw new AssertionError("Visible illustration not decoded");
             capture("pages-illustration-dark");
+            checkRotationLock(opened, fixture, prefs);
+            pages = awaitPages(screen);
             checkReadingGestures(opened);
             int original = pages.start();
             ReaderPages rapid = pages;
@@ -1666,18 +1669,25 @@ public class ReaderSmokeTest extends Instrumentation {
                     if (progress.getLineCount() != 1 || !progress.getContentDescription().toString().contains("chapter"))
                         throw new AssertionError("Compact progress lost its full accessible description");
                 }
+                int beforeFullscreen = pages.getHeight(), anchorBeforeFullscreen = pages.start();
                 runOnMainSync(() -> {
                     boolean[] startupReady = {false};
                     new StartupBanner(large).reveal(() -> startupReady[0] = true);
                     if (!startupReady[0]) throw new AssertionError("Startup waits for animation with reduced motion");
-                    int anchor = (int) field(large, "anchor");
                     invoke(large, "setFullscreen", new Class[]{boolean.class}, true);
                     if (field(large, "controlsAnimation") != null)
                         throw new AssertionError("Controls ignore reduced motion");
+                });
+                waitForIdleSync();
+                pages = awaitPages(large);
+                if (pages.getHeight() <= beforeFullscreen || pages.start() != anchorBeforeFullscreen)
+                    throw new AssertionError("Reduced-motion fullscreen must expand the page at the same anchor");
+                runOnMainSync(() -> {
                     invoke(large, "setFullscreen", new Class[]{boolean.class}, false);
-                    if (field(large, "controlsAnimation") != null || (int) field(large, "anchor") != anchor)
+                    if (field(large, "controlsAnimation") != null || (int) field(large, "anchor") != anchorBeforeFullscreen)
                         throw new AssertionError("Reduced-motion controls changed position");
                 });
+                waitForIdleSync();
                 pages = awaitPages(large);
                 capture("pages-large-light-" + size);
                 int nextPage = pages.end();
@@ -1725,6 +1735,31 @@ public class ReaderSmokeTest extends Instrumentation {
             android.os.SystemClock.sleep(100);
         }
         throw new AssertionError("Resized spread did not reach the display");
+    }
+    private void checkRotationLock(MainActivity activity, Books.Book book, SharedPreferences prefs) throws Exception {
+        if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+            throw new AssertionError("Unlocked reading must follow Android's orientation setting");
+        runOnMainSync(() -> invoke(activity, "settingsOverview"));
+        click(activity, "Theme & screen");
+        click(activity, "Lock screen rotation");
+        if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                || !ReaderOptions.load(prefs, null).flag("lockRotation", false))
+            throw new AssertionError("Rotation lock was not applied and saved");
+        runOnMainSync(() -> invoke(activity, "library"));
+        if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+            throw new AssertionError("Rotation lock stayed active after leaving the book");
+        runOnMainSync(() -> invoke(activity, "open", new Class[]{Books.Book.class, boolean.class}, book, false));
+        awaitPages(activity);
+        if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_LOCKED)
+            throw new AssertionError("Reopening the book lost the rotation lock");
+        runOnMainSync(() -> invoke(activity, "settingsOverview"));
+        click(activity, "Theme & screen");
+        click(activity, "Lock screen rotation");
+        if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                || ReaderOptions.load(prefs, null).flag("lockRotation", true))
+            throw new AssertionError("Disabling rotation lock did not restore Android's orientation setting");
+        runOnMainSync(activity::onBackPressed);
+        runOnMainSync(activity::onBackPressed);
     }
     private void checkReadingGestures(MainActivity activity) throws Exception {
         checkControlsMotion(activity);
@@ -1802,23 +1837,20 @@ public class ReaderSmokeTest extends Instrumentation {
             throw new AssertionError("Page viewport moved during the control fade");
         runOnMainSync(() -> ((android.animation.ValueAnimator) field(activity, "controlsAnimation")).resume());
         awaitControlsMotion(activity);
+        if (!scrolling) awaitPages(activity);
         int[] hiddenViewport = readingViewport(activity);
-        if (!scrolling && !java.util.Arrays.equals(viewport, hiddenViewport))
-            throw new AssertionError("Page viewport changed after hiding controls");
         runOnMainSync(() -> {
-            int hidden = scrolling ? View.GONE : View.INVISIBLE;
-            if (((View) field(activity, "header")).getVisibility() != hidden
-                    || ((View) field(activity, "footer")).getVisibility() != hidden)
+            if (((View) field(activity, "header")).getVisibility() != View.GONE
+                    || ((View) field(activity, "footer")).getVisibility() != View.GONE)
                 throw new AssertionError("Reader panels have the wrong hidden visibility");
-            if (scrolling) {
-                View root = (View) field(activity, "root");
-                int[] location = new int[2];
-                root.getLocationOnScreen(location);
-                if (hiddenViewport[1] != location[1] + root.getPaddingTop()
-                        || hiddenViewport[3] != root.getHeight() - root.getPaddingTop() - root.getPaddingBottom()
-                        || hiddenViewport[4] != viewport[4])
-                    throw new AssertionError("Fullscreen scroll must use the available height and preserve the scroll offset");
-            }
+            View root = (View) field(activity, "root");
+            int[] location = new int[2];
+            root.getLocationOnScreen(location);
+            if (hiddenViewport[1] != location[1] + root.getPaddingTop()
+                    || hiddenViewport[3] != root.getHeight() - root.getPaddingTop() - root.getPaddingBottom()
+                    || (scrolling ? hiddenViewport[4] != viewport[4] : hiddenViewport[4] <= viewport[4])
+                    || (int) field(activity, "anchor") != anchor)
+                throw new AssertionError("Fullscreen must use the available height at the same reading position");
             // Reverse from an actual intermediate alpha, without snapping to either endpoint.
             invoke(activity, "setFullscreen", new Class[]{boolean.class}, false);
             android.animation.ValueAnimator entering = (android.animation.ValueAnimator) field(activity, "controlsAnimation");
@@ -1830,6 +1862,7 @@ public class ReaderSmokeTest extends Instrumentation {
             invoke(activity, "setFullscreen", new Class[]{boolean.class}, false);
         });
         awaitControlsMotion(activity);
+        if (!scrolling) awaitPages(activity);
         if (!java.util.Arrays.equals(viewport, readingViewport(activity)))
             throw new AssertionError("Reader viewport or page seam changed after showing controls");
         runOnMainSync(() -> {

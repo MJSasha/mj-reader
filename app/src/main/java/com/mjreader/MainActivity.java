@@ -2,6 +2,7 @@ package com.mjreader;
 
 import android.app.*;
 import android.content.*;
+import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.*;
@@ -334,6 +335,9 @@ public class MainActivity extends Activity {
     }
     private void applyWindow() {
         if (options == null) return;
+        int orientation = current != null && options.flag("lockRotation", false)
+                ? ActivityInfo.SCREEN_ORIENTATION_LOCKED : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        if (getRequestedOrientation() != orientation) setRequestedOrientation(orientation);
         if (current != null && (playing || options.flag("awake", false)))
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1683,8 +1687,8 @@ public class MainActivity extends Activity {
         int accessibility = enabled ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_NO;
         header.setImportantForAccessibility(accessibility);
         if (footer != null) footer.setImportantForAccessibility(accessibility);
-        // Scroll can use the space freed by the panels without repaginating text.
-        int hidden = textScroll == null ? View.INVISIBLE : View.GONE;
+        // Pages reclaim the space in one layout pass after the fade, at the current text anchor.
+        int hidden = focus ? View.INVISIBLE : View.GONE;
         if (changed && root.isLaidOut() && from != to && android.animation.ValueAnimator.areAnimatorsEnabled()) {
             if (textScroll != null) {
                 // After a rebuild in fullscreen, the hidden panels have never been measured.
@@ -2254,6 +2258,8 @@ public class MainActivity extends Activity {
                         value -> { options.put("brightness", value); persistOptions(); applyWindow(); });
                 toggle(content, tr("Не выключать экран", "Keep screen awake"), options.flag("awake", false),
                         value -> { options.put("awake", value); persistOptions(); applyWindow(); });
+                toggle(content, tr("Заблокировать поворот", "Lock screen rotation"), options.flag("lockRotation", false),
+                        value -> { options.put("lockRotation", value); persistOptions(); applyWindow(); });
             }
             case RSVP -> rsvpSettings(page);
             case LIBRARY -> librarySettings(page);
