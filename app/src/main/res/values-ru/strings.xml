@@ -8,7 +8,7 @@
     <string name="demo_author">Рассказ MJReader</string>
     <string name="importing">Открываем книгу…</string>
     <string name="back">Назад в библиотеку</string>
-    <string name="reader">Текст</string>
+    <string name="back_to_text">К тексту</string>
     <string name="rsvp_mode">По одному слову</string>
     <string name="rsvp_action">По одному слову (RSVP)</string>
     <string name="previous_page">Предыдущая страница</string>

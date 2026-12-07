@@ -70,7 +70,7 @@ public class MainActivity extends Activity {
     private EditText librarySearch;
     private String query = "", filter = "all", collectionFilter = "";
     private String reimportId;
-    private int sort, libraryRow, position, anchor, returnAnchor = -1, speed, countdown;
+    private int sort, libraryRow, position, anchor, speed, countdown;
     private int libraryBookIndex = -1, libraryOffset;
     private boolean grid, focus, playing, restoring, fullscreen, importing;
     private static volatile boolean batchRunning;
@@ -352,6 +352,7 @@ public class MainActivity extends Activity {
             else if (current != null) reader(); else library();
             return;
         }
+        if (current != null && reading != null && focus) { returnToText(); return; }
         if (fullscreen) { setFullscreen(false); return; }
         if (current != null) library();
         else if (libraryLoaded && !filter.equals("all")) showShelf("all");
@@ -563,7 +564,9 @@ public class MainActivity extends Activity {
         shelf.setTag("library-shelf");
         shelf.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         shelf.setContentDescription(filterLabel() + ". " + tr("Выбрать полку", "Choose shelf"));
-        shelf.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new ReaderIcon(this, "down", options.muted()), null);
+        String activeIcon = filter.equals("collection") ? collectionIcon(collectionFilter) : shelfIcon(filter);
+        shelf.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, activeIcon, options.onSelection()),
+                null, new ReaderIcon(this, "down", options.muted()), null);
         shelves.addView(shelf, weight());
         space(shelves);
         addShelfShortcut(shelves, "favorite", "star");
@@ -823,6 +826,16 @@ public class MainActivity extends Activity {
             default -> tr("Все книги", "All books");
         };
     }
+    private String shelfIcon(String shelf) {
+        return switch (shelf) {
+            case "favorite" -> "star";
+            case "reading" -> "book";
+            case "want" -> "clock";
+            case "done" -> "check";
+            case "trash" -> "trash";
+            default -> "library";
+        };
+    }
     private void addShelfShortcut(LinearLayout row, String shelf, String icon) {
         Button shortcut = ReaderNavigation.toolbarItem(this, options, filterLabel(shelf), icon, filter.equals(shelf),
                 () -> showShelf(filter.equals(shelf) ? "all" : shelf));
@@ -832,21 +845,35 @@ public class MainActivity extends Activity {
     private void filterDialog() {
         List<String> filters = List.of("all", "favorite", "reading", "want", "done", "trash");
         List<String> items = new ArrayList<>();
-        for (String shelf : filters) items.add(filterLabel(shelf));
+        List<String> icons = new ArrayList<>();
+        for (String shelf : filters) {
+            items.add(filterLabel(shelf));
+            icons.add(shelfIcon(shelf));
+        }
         List<String> collections = new ArrayList<>(collectionNames());
         items.addAll(collections);
+        for (String name : collections) icons.add(collectionIcon(name));
         int selected = filters.indexOf(filter);
         int selectedCollection = collections.indexOf(collectionFilter);
         if (filter.equals("collection") && selectedCollection >= 0) selected = filters.size() + selectedCollection;
-        dialogs().setTitle(tr("Полки", "Shelves"))
+        ReaderDialogs picker = dialogs().setTitle(tr("Полки", "Shelves"))
                 .setItemSection(filters.size(), tr("Коллекции", "Collections"))
+                .setItemIcons(icons.toArray(new String[0]))
                 .setItems(items.toArray(new String[0]), selected, (dialog, index) -> {
                     if (index < filters.size()) showShelf(filters.get(index));
                     else showCollection(collections.get(index - filters.size()));
                 })
                 .pinActions()
-                .setNeutralButton(tr("Новая коллекция", "New collection"), (d, which) -> createCollection(null))
-                .show();
+                .setNeutralButton(tr("Новая коллекция", "New collection"), (d, which) -> createCollection(null));
+        if (filter.equals("collection") && selectedCollection >= 0) {
+            String name = collectionFilter;
+            picker.setPositiveButton(tr("Изменить значок", "Change icon"), (d, which) ->
+                    chooseCollectionIcon(collectionIcon(name), icon -> {
+                        prefs.edit().putString("collection.icon." + name, icon).apply();
+                        library();
+                    }));
+        }
+        picker.show();
     }
     private void showShelf(String shelf) {
         filter = shelf;
@@ -863,9 +890,37 @@ public class MainActivity extends Activity {
     private TreeSet<String> collectionsOf(Books.Book book) {
         return new TreeSet<>(prefs.getStringSet(key(book, "collections"), Collections.emptySet()));
     }
+    private static final List<String> COLLECTION_ICONS = List.of("folder", "book", "library", "star", "bookmark", "globe", "clock", "sun");
+    private String collectionIcon(String name) {
+        String icon = prefs.getString("collection.icon." + name, "folder");
+        return COLLECTION_ICONS.contains(icon) ? icon : "folder";
+    }
+    private void chooseCollectionIcon(String current, java.util.function.Consumer<String> selected) {
+        String[] labels = {tr("Папка", "Folder"), tr("Книга", "Book"), tr("Библиотека", "Library"),
+                tr("Звезда", "Star"), tr("Закладка", "Bookmark"), tr("Глобус", "Globe"),
+                tr("Часы", "Clock"), tr("Солнце", "Sun")};
+        dialogs().setTitle(tr("Значок коллекции", "Collection icon"))
+                .setItemIcons(COLLECTION_ICONS.toArray(new String[0]))
+                .setItems(labels, COLLECTION_ICONS.indexOf(current), (d, which) -> selected.accept(COLLECTION_ICONS.get(which)))
+                .show();
+    }
     private void createCollection(Books.Book book) {
         LinearLayout fields = column();
         EditText input = labeledField(fields, tr("Название", "Name"), "");
+        String[] chosenIcon = {null};
+        Button iconButton = button(tr("Значок коллекции", "Collection icon"), false, () -> {});
+        iconButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        iconButton.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "folder", options.ink()),
+                null, new ReaderIcon(this, "next", options.muted()), null);
+        iconButton.setOnClickListener(v -> {
+            getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(), 0);
+            chooseCollectionIcon(Objects.requireNonNullElse(chosenIcon[0], "folder"), icon -> {
+                chosenIcon[0] = icon;
+                iconButton.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, icon, options.ink()),
+                        null, new ReaderIcon(this, "next", options.muted()), null);
+            });
+        });
+        fields.addView(iconButton, matchWrap());
         AlertDialog dialog = dialogs().setTitle(tr("Новая коллекция", "New collection")).setView(fields)
                 .pinActions().setProminentAction()
                 .setNegativeButton(android.R.string.cancel, null).setPositiveButton(tr("Создать", "Create"), null).create();
@@ -875,6 +930,7 @@ public class MainActivity extends Activity {
             TreeSet<String> names = collectionNames();
             names.add(name);
             SharedPreferences.Editor change = prefs.edit().putStringSet("collections", names);
+            if (chosenIcon[0] != null) change.putString("collection.icon." + name, chosenIcon[0]);
             if (book != null) {
                 TreeSet<String> selected = collectionsOf(book);
                 selected.add(name);
@@ -911,11 +967,14 @@ public class MainActivity extends Activity {
         }
         void refresh() {
             visible.clear();
-            String needle = query.trim().toLowerCase(Locale.ROOT);
+            String[] terms = query.toLowerCase(Locale.ROOT).replace('ё', 'е').split("[^\\p{L}\\p{N}]+");
             for (Books.Book book : books) {
                 boolean deleted = prefs.getBoolean(key(book, "deleted"), false);
                 if (deleted != filter.equals("trash")) continue;
-                if (!(title(book) + " " + author(book)).toLowerCase(Locale.ROOT).contains(needle)) continue;
+                if (terms.length > 0) {
+                    String searchable = (title(book) + " " + author(book)).toLowerCase(Locale.ROOT).replace('ё', 'е');
+                    if (!Arrays.stream(terms).allMatch(searchable::contains)) continue;
+                }
                 if (filter.equals("favorite") && !prefs.getBoolean(key(book, "favorite"), false)) continue;
                 if (filter.equals("collection") && !prefs.getStringSet(key(book, "collections"), Collections.emptySet()).contains(collectionFilter)) continue;
                 if (Arrays.asList("reading", "want", "done").contains(filter) && !prefs.getString(key(book, "status"), "want").equals(filter)) continue;
@@ -1208,9 +1267,11 @@ public class MainActivity extends Activity {
                 case 4 -> {
                     prefs.edit().putBoolean(key(book, "deleted"), true).apply();
                     refreshShelf();
-                    dialogs().setMessage(tr("Книга перемещена в корзину.", "Book moved to Trash."))
-                            .setNegativeButton(tr("Отменить удаление", "Undo delete"), (undo, which) -> restoreBook(book))
-                            .setPositiveButton(android.R.string.ok, null).show();
+                    dialogs().setTitle(tr("Книга в корзине", "Book moved to Trash"))
+                            .setMessage(title(book))
+                            .pinActions().setProminentAction()
+                            .setPositiveButton(tr("Отменить удаление", "Undo delete"), (undo, which) -> restoreBook(book))
+                            .show();
                 }
             }
         }).show();
@@ -1258,6 +1319,7 @@ public class MainActivity extends Activity {
                     prefs.edit().putStringSet(key(book, "collections"), new TreeSet<>(selected)).apply();
                     refreshShelf();
                 })
+                .setItemIcons(Arrays.stream(names).map(this::collectionIcon).toArray(String[]::new))
                 .pinActions()
                 .setNeutralButton(tr("Новая коллекция", "New collection"), (d, which) -> createCollection(book));
         if (names.length == 0) picker.setMessage(tr("Создайте коллекцию, чтобы добавить в неё эту книгу.",
@@ -1376,6 +1438,7 @@ public class MainActivity extends Activity {
         pause();
         current = book;
         reading = null;
+        focus = mode;
         options = ReaderOptions.load(prefs, book.id());
         if (cover != null && startup == null) {
             bookOpening = BookOpening.start(root, cover, opening -> {
@@ -1386,16 +1449,17 @@ public class MainActivity extends Activity {
         shell(bookOpening != null);
         loadingScreen(title(book), getString(R.string.importing));
         worker.execute(() -> {
-            ReadingText loaded = new ReadingText(book.text());
+            ReadingText loaded = ReadingText.forReader(book.text());
+            boolean hasContent = !loaded.words.isEmpty() || book.text().indexOf('\uFFFC') >= 0;
             runOnUiThread(() -> {
                 if (isDestroyed() || current != book) return;
+                if (!hasContent) { library(); return; }
                 reading = loaded;
-                if (reading.words.isEmpty()) { library(); return; }
-                int legacy = Math.min(reading.words.size() - 1, Math.max(0, prefs.getInt(book.id(), 0)));
-                anchor = Math.min(book.text().length() - 1, Math.max(0, prefs.getInt(key(book, "anchor"), reading.offsets.get(legacy))));
+                int savedAnchor = prefs.getInt(key(book, "anchor"), -1);
+                anchor = savedAnchor < 0 ? ReadingText.legacyOffset(book.text(), prefs.getInt(book.id(), 0))
+                        : Math.min(book.text().length() - 1, savedAnchor);
                 position = reading.wordAt(anchor);
-                focus = mode;
-                returnAnchor = prefs.getInt(key(book, "return"), -1);
+                focus = mode && !reading.words.isEmpty();
                 speed = options.number("speed", prefs.getInt("speed", 300));
                 prefs.edit().putLong(key(book, "opened"), System.currentTimeMillis())
                         .putString(key(book, "status"), prefs.getString(key(book, "status"), "want").equals("done") ? "done" : "reading").apply();
@@ -1411,6 +1475,11 @@ public class MainActivity extends Activity {
         if (bookOpening != null && viewport.isLaidOut()) bookOpening.reveal();
     }
     private void reader() { reader(false); }
+    private void returnToText() {
+        focus = false;
+        fullscreen = false;
+        reader();
+    }
     private void reader(boolean enteringBook) {
         pause();
         focusView = null;
@@ -1423,9 +1492,11 @@ public class MainActivity extends Activity {
         boolean compact = !focus && getResources().getConfiguration().screenHeightDp < 400;
         int controlHeight = compact ? dp(48) : -2;
         LinearLayout top = row();
-        Button back = ReaderNavigation.readingItem(this, options, getString(R.string.back), "back", this::library);
-        top.addView(back, new LinearLayout.LayoutParams(dp(48), controlHeight));
-        space(top);
+        if (!focus) {
+            Button back = ReaderNavigation.readingItem(this, options, getString(R.string.back), "back", this::library);
+            top.addView(back, new LinearLayout.LayoutParams(dp(48), controlHeight));
+            space(top);
+        }
         LinearLayout identity = column();
         TextView title = label(title(current), 16, options.ink());
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1466,23 +1537,12 @@ public class MainActivity extends Activity {
         Button menu = ReaderNavigation.readingItem(this, options, tr("Меню чтения", "Reading menu"), "more", this::readerMenu);
         top.addView(menu, new LinearLayout.LayoutParams(dp(48), controlHeight));
         header.addView(top);
-        if (focus && getResources().getConfiguration().screenHeightDp >= 400) {
+        if (focus) {
             gap(header, 8);
-            LinearLayout modes = row();
-            Button text = button(getString(R.string.reader), options.ink(), options.surface(), 12,
-                    () -> { focus = false; reader(); });
-            text.setCompoundDrawablesRelative(null, null, null, null);
-            modes.addView(text, weight());
-            space(modes);
-            TextView rsvp = label(getString(R.string.rsvp_mode), 16, options.onSelection());
-            rsvp.setContentDescription(getString(R.string.rsvp_action));
-            rsvp.setMinHeight(dp(48));
-            rsvp.setPadding(dp(12), dp(8), dp(12), dp(8));
-            rsvp.setGravity(Gravity.CENTER);
-            rsvp.setBackground(shape(options.selection(), 12));
-            rsvp.setSelected(true);
-            modes.addView(rsvp, new LinearLayout.LayoutParams(0, -2, 2));
-            header.addView(modes);
+            Button text = button(getString(R.string.back_to_text), false, this::returnToText);
+            text.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            text.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "back", options.ink()), null, null, null);
+            header.addView(text, matchWrap());
         }
         if (!compact) gap(header, 8);
         updateChapterLabel();
@@ -1612,18 +1672,7 @@ public class MainActivity extends Activity {
         counter.setGravity((pages ? Gravity.CENTER_HORIZONTAL : Gravity.START) | Gravity.CENTER_VERTICAL);
         counter.setMinHeight(dp(48));
         counter.setMaxLines(1); counter.setEllipsize(TextUtils.TruncateAt.END);
-        ReaderIcon progressArrow = new ReaderIcon(this, "down", options.muted());
-        progressArrow.setBounds(0, 0, dp(20), dp(20));
-        counter.setCompoundDrawablesRelative(pages ? null : progressArrow, null, pages ? progressArrow : null, null);
-        counter.setCompoundDrawablePadding(dp(6));
         counter.setPaddingRelative(dp(8), 0, dp(8), 0);
-        if (!compact) counter.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_pressed},
-                {android.R.attr.state_hovered}, {}}, new int[]{options.ink(), options.ink(), options.muted()}));
-        counter.setTooltipText(tr("Перейти к месту в книге", "Jump to a position in the book"));
-        counter.setOnClickListener(v -> readingNavigation());
-        counter.setFocusable(true);
-        counter.setBackground(compact ? feedback(shape(options.surface(), 14))
-                : options.tonalFeedback(shape(Color.TRANSPARENT, 14), getResources().getDisplayMetrics().density));
         navigation.addView(counter, new LinearLayout.LayoutParams(0, -2, 1));
         if (pages) {
             space(navigation);
@@ -1639,12 +1688,14 @@ public class MainActivity extends Activity {
             if (!separate) space(tools);
             Button bookmark = ReaderNavigation.readingItem(this, options, tr("Добавить закладку", "Add bookmark"), "bookmark", this::addBookmark);
             tools.addView(bookmark, separate ? weight() : new LinearLayout.LayoutParams(dp(48), dp(48)));
-            space(tools);
-            Button rsvp = button(tr("По слову", "One word"), false, () -> { focus = true; reader(); });
-            rsvp.setTextSize(14);
-            rsvp.setPaddingRelative(dp(8), dp(8), dp(8), dp(8));
-            rsvp.setContentDescription(getString(R.string.rsvp_action));
-            tools.addView(rsvp, separate ? weight() : new LinearLayout.LayoutParams(-2, -2));
+            if (!reading.words.isEmpty()) {
+                space(tools);
+                Button rsvp = button(tr("По слову", "One word"), false, () -> { focus = true; reader(); });
+                rsvp.setTextSize(14);
+                rsvp.setPaddingRelative(dp(8), dp(8), dp(8), dp(8));
+                rsvp.setContentDescription(getString(R.string.rsvp_action));
+                tools.addView(rsvp, separate ? weight() : new LinearLayout.LayoutParams(-2, -2));
+            }
             if (separate) footer.addView(tools);
         }
         LinearLayout.LayoutParams dock = new LinearLayout.LayoutParams(-1, -2);
@@ -1948,49 +1999,6 @@ public class MainActivity extends Activity {
             } else surface.setAlpha(target);
         }
     }
-    private void readingNavigation() {
-        int chapter = chapterIndex();
-        LinearLayout content = column();
-        content.addView(label(chapterHeading(chapter), 18, options.ink()));
-        gap(content, 12);
-        int[] percent = {(int) (100L * anchor / Math.max(1, current.text().length() - 1))};
-        range(content, tr("Позиция, %", "Position, %"), 0, 100, percent[0], value -> percent[0] = value);
-        AlertDialog[] panel = {null};
-        if (current.chapters().size() > 1) {
-            LinearLayout chapters = row();
-            Button previous = button(tr("Предыдущая глава", "Previous chapter"), false, () -> {
-                panel[0].dismiss(); jump(current.chapters().get(chapter - 1).offset());
-            });
-            previous.setEnabled(chapter > 0);
-            chapters.addView(previous, new LinearLayout.LayoutParams(0, -1, 1)); space(chapters);
-            Button next = button(tr("Следующая глава", "Next chapter"), false, () -> {
-                panel[0].dismiss(); jump(current.chapters().get(chapter + 1).offset());
-            });
-            next.setEnabled(chapter < current.chapters().size() - 1);
-            chapters.addView(next, new LinearLayout.LayoutParams(0, -1, 1));
-            content.addView(chapters);
-        }
-        if (returnAnchor >= 0) {
-            gap(content, 8);
-            content.addView(button(tr("Вернуться к месту", "Return to previous place"), false, () -> {
-                panel[0].dismiss(); jump(returnAnchor);
-            }), matchWrap());
-        }
-        int pace = readingPace.wordsPerMinute();
-        String estimate = readingPace.personalized()
-                ? tr("Ваш темп чтения — около %d слов в минуту.", "Your reading pace is about %d words per minute.")
-                : tr("Оценка пока основана на темпе %d слов в минуту. Она уточнится по мере чтения.",
-                        "The estimate starts at %d words per minute and adjusts as you read.");
-        gap(content, 12);
-        TextView paceHint = label(String.format(Locale.getDefault(), estimate, pace), 14, options.muted());
-        paceHint.setLineSpacing(dp(2), 1f);
-        content.addView(paceHint, matchWrap());
-        panel[0] = dialogs().setTitle(tr("Позиция в книге", "Book position")).setView(content)
-                .pinActions().setProminentAction()
-                .setPositiveButton(tr("Перейти к позиции", "Jump to position"),
-                        (d, which) -> jump((int) ((current.text().length() - 1L) * percent[0] / 100)))
-                .setNegativeButton(android.R.string.cancel, null).show();
-    }
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -2121,7 +2129,7 @@ public class MainActivity extends Activity {
         counter.setText(!options.flag("pages", false) || configuration.screenHeightDp < 400
                 || configuration.screenWidthDp < 380 || configuration.fontScale >= 1.6f
                 ? percent + "%  ·  " + tr("≈ " + minutes + " мин", "≈ " + minutes + " min") : progress);
-        counter.setContentDescription(progress + ". " + counter.getTooltipText());
+        counter.setContentDescription(progress);
         if (chapterLabel != null) updateChapterLabel();
     }
     private void cancelControlsAnimation() {
@@ -2205,8 +2213,8 @@ public class MainActivity extends Activity {
                 : tr("Включить светлую тему", "Switch to light theme");
         List<String> items = new ArrayList<>(List.of(tr("Поиск в книге", "Search book"), tr("Закладки и цитаты", "Bookmarks & quotes"),
                 theme, tr("Настройки чтения", "Reading settings")));
-        if (getResources().getConfiguration().screenHeightDp < 400)
-            items.add(focus ? getString(R.string.reader) : getString(R.string.rsvp_action));
+        if (!focus && !reading.words.isEmpty() && getResources().getConfiguration().screenHeightDp < 400)
+            items.add(getString(R.string.rsvp_action));
         dialogs().setTitle(tr("Чтение", "Reading")).setItems(items.toArray(new String[0]), (d, index) -> {
             switch (index) {
                 case 0 -> searchBook();
@@ -2216,16 +2224,14 @@ public class MainActivity extends Activity {
                     settingsY = 0;
                     settingsOverview();
                 }
-                case 4 -> { focus = !focus; reader(); }
+                case 4 -> { focus = true; reader(); }
             }
         }).show();
     }
     private void jump(int offset) {
         pause();
-        returnAnchor = anchor;
         anchor = Math.min(current.text().length() - 1, Math.max(0, offset));
         position = reading.wordAt(anchor);
-        prefs.edit().putInt(key(current, "return"), returnAnchor).apply();
         reader();
     }
     private void contents() {
@@ -2416,11 +2422,11 @@ public class MainActivity extends Activity {
         if (stackedActions) actions.setOrientation(LinearLayout.VERTICAL);
         actions.addView(expand, stackedActions ? matchWrap() : weight());
         if (stackedActions) gap(actions, 8); else space(actions);
-        Button profiles = button(tr("Настройки RSVP", "RSVP settings"), false, () -> settings(true));
-        profiles.setTextSize(14);
-        profiles.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        profiles.setBackground(feedback(shape(options.surface(), 12)));
-        actions.addView(profiles, stackedActions ? matchWrap() : weight());
+        Button rsvpSettings = button(tr("Настройки RSVP", "RSVP settings"), false, () -> settings(true));
+        rsvpSettings.setTextSize(14);
+        rsvpSettings.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        rsvpSettings.setBackground(feedback(shape(options.surface(), 12)));
+        actions.addView(rsvpSettings, stackedActions ? matchWrap() : weight());
         content.addView(actions, matchWrap());
         content.addView(navigation, matchWrap());
         progress = new SeekBar(this);
@@ -2805,7 +2811,7 @@ public class MainActivity extends Activity {
         range(content, tr("Длительность длинных слов, %", "Long-word duration, %"), 100, 250, options.number("longPause", 135),
                 value -> { options.put("longPause", value); persistOptions(); });
         content = settingsGroup(page, tr("Отображение слова", "Word display"), "type");
-        if (reading != null && getResources().getConfiguration().screenHeightDp >= 500) {
+        if (reading != null && !reading.words.isEmpty() && getResources().getConfiguration().screenHeightDp >= 500) {
             FocusView preview = new FocusView();
             preview.setContentDescription(tr("Предпросмотр: ", "Preview: ") + reading.words.get(position));
             content.addView(preview, new LinearLayout.LayoutParams(-1, dp(110)));
@@ -2817,27 +2823,6 @@ public class MainActivity extends Activity {
                 options.number("pivotColor", 0), value -> { options.put("pivotColor", value); changedOptions(); });
         toggle(content, tr("Направляющие", "Guides"), options.flag("guides", true),
                 value -> { options.put("guides", value); changedOptions(); });
-        content = settingsGroup(page, tr("Профили скорости", "Speed profiles"), "speed");
-        for (String language : new String[]{"RU", "EN"}) {
-            for (int slot = 1; slot <= 2; slot++) {
-                String profile = language + " " + slot;
-                LinearLayout actions = row();
-                Button load = button(profile + " · " + prefs.getInt("profile." + profile, language.equals("RU") ? 250 : 300),
-                        false, () -> {
-                            speed = prefs.getInt("profile." + profile, language.equals("RU") ? 250 : 300);
-                            options.put("speed", speed); changedOptions();
-                        });
-                actions.addView(load, weight());
-                space(actions);
-                actions.addView(button(tr("Записать", "Save"), false, () -> {
-                    prefs.edit().putInt("profile." + profile, speed).apply();
-                    load.setText(String.format(Locale.getDefault(), "%s · %d", profile, speed));
-                    Toast.makeText(this, tr("Профиль сохранён", "Profile saved"), Toast.LENGTH_SHORT).show();
-                }), weight());
-                content.addView(actions);
-                gap(content, 8);
-            }
-        }
     }
     private class FocusView extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

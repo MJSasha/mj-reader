@@ -35,6 +35,35 @@ final class Flibusta {
     private record Attempt(Loaded loaded, String base, Exception error) {}
     private static final Map<String, Cached> cache = new LinkedHashMap<>();
     private record Cached(Feed feed, long expires) {}
+    static Loaded loadSearch(String address, List<String> bases,
+            java.util.function.BiConsumer<String, Integer> progress) throws Exception {
+        URL request = https(address);
+        String query = request.getQuery();
+        if (!request.getPath().endsWith("/opds/search") || query == null
+                || !query.matches("searchType=books&searchTerm=[^&]+"))
+            return loadMirrors(address, bases, progress);
+
+        String authorAddress = address.substring(0, address.indexOf('?')) + "?searchType=authors"
+                + query.substring("searchType=books".length());
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        Future<Loaded> authors = worker.submit(() -> loadMirrors(authorAddress, bases));
+        try {
+            Loaded books = null;
+            IOException bookFailure = null;
+            try { books = loadMirrors(address, bases, progress); }
+            catch (IOException failure) { bookFailure = failure; }
+            if (books != null && !books.feed().entries().isEmpty()) return books;
+            try {
+                Loaded matches = authors.get();
+                if (!matches.feed().entries().isEmpty()) return matches;
+            } catch (ExecutionException ignored) { }
+            if (bookFailure != null) throw bookFailure;
+            return books;
+        } finally {
+            authors.cancel(true);
+            worker.shutdownNow();
+        }
+    }
     static Loaded loadMirrors(String requested, List<String> bases, java.util.function.BiConsumer<String, Integer> progress) throws Exception {
         URL request = https(requested); int opds = request.getFile().indexOf("/opds");
         if (opds < 0) throw new IOException("Invalid OPDS path");

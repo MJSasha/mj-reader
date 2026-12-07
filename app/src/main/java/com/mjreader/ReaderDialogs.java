@@ -19,6 +19,7 @@ final class ReaderDialogs {
     private View custom, backdrop;
     private RectF spotlight;
     private CharSequence[] items;
+    private String[] itemIcons;
     private boolean[] checked;
     private DialogInterface.OnClickListener itemClick;
     private int selectedItem = -1;
@@ -47,6 +48,7 @@ final class ReaderDialogs {
     ReaderDialogs setItemSection(int start, String title) {
         sectionStart = start; sectionTitle = title; return this;
     }
+    ReaderDialogs setItemIcons(String[] icons) { itemIcons = icons.clone(); return this; }
     ReaderDialogs setDismissible(boolean value) { dismissible = value; return this; }
     ReaderDialogs setProminentAction() { prominentAction = true; return this; }
     ReaderDialogs pinActions() { pinnedActions = true; return this; }
@@ -143,7 +145,8 @@ final class ReaderDialogs {
                         item.setTag("dialog-item-" + i);
                         item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                         item.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
-                        styleItem(item, i == selectedItem || checked != null && checked[i]);
+                        String icon = itemIcons == null ? null : itemIcons[i];
+                        styleItem(item, i == selectedItem || checked != null && checked[i], icon);
                         if (selectedItem >= 0 || checked != null) item.setAccessibilityDelegate(new View.AccessibilityDelegate() {
                             @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
                                 super.onInitializeAccessibilityNodeInfo(view, info);
@@ -156,7 +159,7 @@ final class ReaderDialogs {
                         item.setOnClickListener(view -> {
                             if (checked != null) {
                                 checked[index] = !checked[index];
-                                styleItem(item, checked[index]);
+                                styleItem(item, checked[index], icon);
                                 multiClick.onClick(this, index, checked[index]);
                             } else {
                                 dismiss();
@@ -281,12 +284,14 @@ final class ReaderDialogs {
         return null;
     }
     private int dp(int value) { return Math.round(value * context.getResources().getDisplayMetrics().density); }
-    private void styleItem(Button item, boolean selected) {
+    private void styleItem(Button item, boolean selected, String icon) {
         item.setSelected(selected);
         item.setTextColor(selected ? theme.onSelection()
                 : isDestructive(item.getText().toString()) ? theme.error() : theme.ink());
         item.setBackground(theme.tonalFeedback(shape(selected ? theme.selection() : Color.TRANSPARENT, 0),
                 context.getResources().getDisplayMetrics().density));
+        ReaderIcon leading = icon == null ? null : new ReaderIcon(context, icon, item.getCurrentTextColor());
+        if (leading != null) leading.setBounds(0, 0, dp(24), dp(24));
         if (selectedItem >= 0 || checked != null) {
             boolean radio = checked == null;
             int color = selected ? theme.accent() : theme.muted();
@@ -300,8 +305,9 @@ final class ReaderDialogs {
             indicator.setLayerGravity(0, Gravity.CENTER);
             indicator.setLayerGravity(1, Gravity.CENTER);
             indicator.setBounds(0, 0, dp(24), dp(24));
-            item.setCompoundDrawablesRelative(indicator, null, null, null);
-        }
+            item.setCompoundDrawablesRelative(leading == null ? indicator : leading, null,
+                    leading == null ? null : indicator, null);
+        } else if (leading != null) item.setCompoundDrawablesRelative(leading, null, null, null);
     }
     private boolean dismissLabel(String label) {
         return label.equals(context.getString(android.R.string.cancel)) || switch (label) {

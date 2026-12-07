@@ -4,16 +4,34 @@ import java.util.*;
 import java.util.regex.*;
 
 public final class ReadingText {
+    private static final Pattern WORD = Pattern.compile("[^\\s\\p{Z}\uFFFC]+");
+    private static final Pattern LEGACY_WORD = Pattern.compile("[^\\s\\p{Z}]+");
     public final String text;
     public final List<String> words = new ArrayList<>();
     public final List<Integer> offsets = new ArrayList<>();
     public ReadingText(String text) {
+        this(text, LEGACY_WORD);
+    }
+    public static ReadingText forReader(String text) {
+        return new ReadingText(text, WORD);
+    }
+    private ReadingText(String text, Pattern wordsPattern) {
         this.text = text;
-        Matcher matcher = Pattern.compile("[^\\s\\p{Z}]+").matcher(text);
+        Matcher matcher = wordsPattern.matcher(text);
         while (matcher.find()) {
             words.add(matcher.group());
             offsets.add(matcher.start());
         }
+    }
+    /** Older saves stored a word index that counted inline illustrations. */
+    static int legacyOffset(String text, int wordIndex) {
+        Matcher matcher = LEGACY_WORD.matcher(text);
+        int offset = 0;
+        while (matcher.find()) {
+            offset = matcher.start();
+            if (wordIndex-- <= 0) break;
+        }
+        return offset;
     }
     public int wordAt(int offset) {
         int index = Collections.binarySearch(offsets, offset);

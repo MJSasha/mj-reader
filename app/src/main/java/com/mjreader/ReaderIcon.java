@@ -40,13 +40,13 @@ final class ReaderIcon extends Drawable {
             case "Название и автор", "Title & author" -> "edit";
             case "Управление книгой", "Manage book" -> "settings";
             case "Повторный импорт", "Reimport" -> "history";
-            case "Сбросить прогресс", "Reset progress", "С начала", "Read again", "Вернуть", "Restore", "Отменить удаление", "Undo delete", "Вернуться к месту", "Return to previous place" -> "history";
+            case "Сбросить прогресс", "Reset progress", "С начала", "Read again", "Вернуть", "Restore", "Отменить удаление", "Undo delete" -> "history";
             case "Оформление", "Appearance", "Цвет и атмосфера", "Color & atmosphere" -> "palette";
             case "Типографика", "Typography", "Отображение слова", "Word display" -> "type";
             case "Страница", "Page layout" -> "page";
             case "Экран", "Включить тёмную тему", "Switch to dark theme",
                     "Включить светлую тему", "Switch to light theme" -> "sun";
-            case "Темп и паузы", "Pace & pauses", "RSVP", "Профили скорости", "Speed profiles" -> "speed";
+            case "Темп и паузы", "Pace & pauses", "RSVP" -> "speed";
             case "Оглавление", "Contents" -> "list";
             case "Поиск в книге", "Search book" -> "search";
             case "Закладки и цитаты", "Bookmarks & quotes", "Закладки и заметки", "Bookmarks & notes" -> "list";

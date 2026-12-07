@@ -107,6 +107,9 @@ mirror a 600 ms head start, then race at most two requests; the first valid feed
 A 20-second scheduling budget bounds three retry rounds. Cancellation disconnects active
 connections, freeing the catalog worker for a new search. Eight feeds are cached for 20 seconds
 by exact URL. Permanent HTTP/XML errors do not retry the same mirror.
+An initial search in Books mode also checks authors concurrently. A matching book feed keeps
+its original ordering and pagination. Author matches provide the result if the book feed is empty
+or fails. Pagination and the Authors scope read only their respective feed.
 Live availability is not guaranteed by a successful previous check.
 
 Downloads are serialized, capped at 32 MB and persisted. The download action starts the foreground

@@ -25,6 +25,8 @@ final class CatalogCheck {
     private final Map<String, List<String>> rangeRequests = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicInteger slowCatalog = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger transientRequests = new java.util.concurrent.atomic.AtomicInteger();
+    private final CountDownLatch authorSearchStarted = new CountDownLatch(1);
+    private final java.util.concurrent.atomic.AtomicBoolean simultaneousSearch = new java.util.concurrent.atomic.AtomicBoolean();
     CatalogCheck(Instrumentation test) { this.test = test; context = test.getTargetContext(); }
     void run(boolean live) throws Exception {
         Notification notification = BookDownloadService.notification(context, "Orbit", 250_000, 1_000_000, 50_000);
@@ -79,6 +81,14 @@ final class CatalogCheck {
             mirrorPrefs.edit().clear().commit();
             var failover = Flibusta.loadMirrors(origin + "/bad/opds/search?searchTerm=test", Arrays.asList(origin + "/bad/opds", origin + "/good/opds"));
             require(failover.base().endsWith("/good/opds") && failover.feed().entries().size() == 2, "Automatic mirror failover");
+            String searchBase = origin + "/good/opds";
+            var authorMatch = Flibusta.loadSearch(Flibusta.searchUrl(searchBase, "author fixture", false), List.of(searchBase), null);
+            require(simultaneousSearch.get() && authorMatch.url().contains("searchType=authors")
+                    && authorMatch.feed().entries().get(0).title().equals("Matched author")
+                    && !authorMatch.feed().entries().get(0).book(), "Search authors in parallel and show a match when no title matches");
+            var titleMatch = Flibusta.loadSearch(Flibusta.searchUrl(searchBase, "title fixture", false), List.of(searchBase), null);
+            require(titleMatch.url().contains("searchType=books") && titleMatch.feed().entries().get(0).book(),
+                    "A matching title keeps the book results and their pagination");
             var retried = Flibusta.loadMirrors(origin + "/flaky/opds", Collections.singletonList(origin + "/flaky/opds"));
             require(transientRequests.get() == 3 && !retried.feed().entries().isEmpty(), "Bounded HTTP 503 retries");
             long started = android.os.SystemClock.elapsedRealtime();
@@ -346,6 +356,14 @@ final class CatalogCheck {
             if (path.equals("/good/opds/unavailable")) status = 404;
             if (path.contains("page=2") && path.startsWith("/good/") && failNextPage.getAndSet(false)) status = 404;
             byte[] data = path.equals("/broken.txt") ? "The lighthouse transfer recovered.".getBytes(StandardCharsets.UTF_8) : path.equals("/book.fb2") ? fb2() : path.equals("/book.epub") ? epub : path.equals("/slow.txt") ? slow : feed(origin, path.contains("page=2")).getBytes(StandardCharsets.UTF_8);
+            if (path.endsWith("searchTerm=author+fixture")) {
+                String body = "";
+                if (path.contains("searchType=authors")) {
+                    authorSearchStarted.countDown();
+                    body = "<entry><title>Matched author</title><link type='application/atom+xml' href='/good/opds/author'/></entry>";
+                } else simultaneousSearch.set(authorSearchStarted.await(3, TimeUnit.SECONDS));
+                data = ("<feed xmlns='http://www.w3.org/2005/Atom'>" + body + "</feed>").getBytes(StandardCharsets.UTF_8);
+            }
             if (path.startsWith("/redirected/opds/")) data = ("<feed xmlns='http://www.w3.org/2005/Atom'>"
                     + "<link rel='next' href='?page=2'/><entry><title>Redirected</title>"
                     + "<link rel='http://opds-spec.org/acquisition' type='text/plain' href='local.txt'/></entry></feed>").getBytes(StandardCharsets.UTF_8);

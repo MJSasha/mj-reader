@@ -210,6 +210,14 @@ public class ReaderSmokeTest extends Instrumentation {
             switchMode(activity, false);
             waitForIdleSync();
             int before = (int) field(activity, "anchor");
+            switchMode(activity, true);
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            awaitField(activity, "body");
+            if ((boolean) field(activity, "focus") || (int) field(activity, "anchor") != before)
+                throw new AssertionError("System Back must return to the same place in the book");
+            View readingProgress = (View) field(activity, "counter");
+            if (readingProgress.isClickable() || readingProgress.isFocusable())
+                throw new AssertionError("Reading progress must be a label");
             runOnMainSync(() -> {
                 ReaderOptions options = (ReaderOptions) field(activity, "options");
                 options.put("size", 30); options.put("theme", 2); options.put("margin", 24);
@@ -219,7 +227,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if ((int) field(activity, "anchor") != before) throw new AssertionError("Reflow lost anchor");
             runOnMainSync(() -> invoke(activity, "jump", new Class[]{int.class}, 200));
             waitForIdleSync();
-            if ((int) field(activity, "returnAnchor") != before) throw new AssertionError("Jump history lost");
+            if ((int) field(activity, "anchor") != 200) throw new AssertionError("Jump lost the requested position");
             runOnMainSync(() -> invoke(activity, "searchBook"));
             typeSystem(0, "Maya");
             clickSystemResult("Maya");
@@ -260,14 +268,31 @@ public class ReaderSmokeTest extends Instrumentation {
             typeSystem(1, "Test Author");
             clickSystem("Save");
             if (!prefs.getString("title.demo-en", "").contains("Проверка")) throw new AssertionError("Rename failed");
+            runOnMainSync(() -> ((EditText) field(activity, "librarySearch")).setText("Author Проверка"));
+            var matched = (java.util.List<Books.Book>) field(field(activity, "adapter"), "visible");
+            if (matched.stream().noneMatch(book -> book.id().equals(english.id())))
+                throw new AssertionError("Shelf search must match title and author in either order");
+            runOnMainSync(() -> ((EditText) field(activity, "librarySearch")).setText(""));
             prefs.edit().remove("title.demo-en").remove("author.demo-en").apply();
             runOnMainSync(() -> invoke(activity, "assignCollections", new Class[]{Books.Book.class}, english));
             clickSystem("New collection");
+            clickSystem("Collection icon");
+            clickSystem("Star");
             String collection = "Test collection " + System.currentTimeMillis();
             typeSystem(0, collection);
             clickSystem("Create");
             if (!prefs.getStringSet("collections.demo-en", java.util.Collections.emptySet()).contains(collection))
                 throw new AssertionError("Collection assignment failed");
+            if (!prefs.getString("collection.icon." + collection, "").equals("star"))
+                throw new AssertionError("Collection icon was not saved");
+            runOnMainSync(() -> invoke(activity, "filterDialog"));
+            clickSystem(collection);
+            click(activity, collection);
+            clickSystem("Change icon");
+            clickSystem("Globe");
+            if (!prefs.getString("collection.icon." + collection, "").equals("globe"))
+                throw new AssertionError("Changing a collection icon must save the selection");
+            runOnMainSync(() -> invoke(activity, "showShelf", new Class[]{String.class}, "all"));
             runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, english));
             clickSystem("Collections");
             clickSystem(collection);
@@ -354,7 +379,7 @@ public class ReaderSmokeTest extends Instrumentation {
             runOnMainSync(reopened::finish);
             mainNavigationCheck(context);
             libraryShelvesCheck(context);
-            result.putString("stream", "PASS: batch/invalid-file imports, targeted reimport menu/cancel/wrong file, duplicates, FB2/FB2.ZIP encodings/images/chapters/repair/XML rejection, EPUB covers/navigation, rename/collections/favorite/status, Trash/restore/permanent deletion/reimport, in-book search, RU/EN RSVP, search library, bookmark, jump history, reflow anchor, per-book settings, relaunch position\n");
+            result.putString("stream", "PASS: batch/invalid-file imports, targeted reimport menu/cancel/wrong file, duplicates, FB2/FB2.ZIP encodings/images/chapters/repair/XML rejection, EPUB covers/navigation, rename/collections/favorite/status, Trash/restore/permanent deletion/reimport, in-book search, RU/EN RSVP and Back to text, search library, bookmark, reflow anchor, per-book settings, relaunch position\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {
             result.putString("stream", android.util.Log.getStackTraceString(error));
@@ -390,7 +415,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 throw new AssertionError("Favorites shortcut did not select its shelf");
             click(screen, "Book actions for " + book.title());
             clickSystem("Move to Trash");
-            clickSystem("OK");
+            clickSystem("Close");
             runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag("library-shelf").performClick());
             clickSystem("Trash");
             click(screen, "Restore: " + book.title());
@@ -399,7 +424,7 @@ public class ReaderSmokeTest extends Instrumentation {
             click(screen, "Favorites");
             click(screen, "Book actions for " + book.title());
             clickSystem("Move to Trash");
-            clickSystem("OK");
+            clickSystem("Close");
             runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag("library-shelf").performClick());
             clickSystem("Trash");
             click(screen, "Delete permanently: " + book.title());
@@ -1037,6 +1062,7 @@ public class ReaderSmokeTest extends Instrumentation {
         runOnMainSync(() -> invoke(activity, "settings", new Class[]{boolean.class}, true));
         waitForIdleSync();
         runOnMainSync(() -> ((ScrollView) field(activity, "settingsScroll")).scrollTo(0, 200));
+        int settingsScrollY = ((ScrollView) field(activity, "settingsScroll")).getScrollY();
         ActivityMonitor monitor = addMonitor(MainActivity.class.getName(), null, false);
         runOnMainSync(activity::recreate);
         MainActivity restored = (MainActivity) waitForMonitorWithTimeout(monitor, 5000);
@@ -1046,7 +1072,8 @@ public class ReaderSmokeTest extends Instrumentation {
         waitForIdleSync();
         if (!(boolean) field(restored, "settingsOpen") || !field(restored, "settingsSection").toString().equals("RSVP"))
             throw new AssertionError("Settings route lost on recreation");
-        if (((ScrollView) field(restored, "settingsScroll")).getScrollY() < 150) throw new AssertionError("Settings scroll lost");
+        if (((ScrollView) field(restored, "settingsScroll")).getScrollY() != settingsScrollY)
+            throw new AssertionError("Settings scroll lost");
         runOnMainSync(restored::onBackPressed);
         awaitField(restored, "librarySearch");
         runOnMainSync(restored::finish);
@@ -1177,7 +1204,6 @@ public class ReaderSmokeTest extends Instrumentation {
         boolean separate = footer.getChildCount() > 1;
         panelStates((LinearLayout) footer.getChildAt(separate ? 1 : 0), separate ? 0 : 2, 2, "reader-panel-" + theme,
                 "bookmark", "rsvp");
-        panelStates((LinearLayout) footer.getChildAt(0), 0, 1, "reader-progress-" + theme, "counter");
     }
     private void panelStates(LinearLayout tools, int first, int stride, String prefix, String... actions) throws Exception {
         setInTouchMode(true);
@@ -1298,7 +1324,7 @@ public class ReaderSmokeTest extends Instrumentation {
                         ReaderOptions theme = (ReaderOptions) field(catalog, "theme");
                         var normal = (android.graphics.drawable.GradientDrawable) browse.getBackground().getCurrent();
                         if (normal.getColor().getDefaultColor() != theme.surface()) throw new AssertionError("Browse lacks button surface");
-                        View byTitle = find(root, russian ? "По названию" : "By title");
+                        View byTitle = find(root, russian ? "Книги" : "Books");
                         View byAuthor = find(root, russian ? "По автору" : "By author");
                         if (byTitle.getHeight() != byAuthor.getHeight()) throw new AssertionError("Search scopes use different heights");
                     });
@@ -2402,8 +2428,8 @@ public class ReaderSmokeTest extends Instrumentation {
         throw new AssertionError("Search result missing");
     }
     private void switchMode(MainActivity activity, boolean focus) throws Exception {
-        String label = getTargetContext().getString(focus ? R.string.rsvp_action : R.string.reader);
-        if (getTargetContext().getResources().getConfiguration().screenHeightDp < 400) {
+        String label = getTargetContext().getString(focus ? R.string.rsvp_action : R.string.back_to_text);
+        if (focus && getTargetContext().getResources().getConfiguration().screenHeightDp < 400) {
             runOnMainSync(() -> invoke(activity, "readerMenu"));
             clickSystem(label);
         } else click(activity, label);

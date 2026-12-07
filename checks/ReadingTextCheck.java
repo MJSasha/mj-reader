@@ -6,6 +6,12 @@ public class ReadingTextCheck {
         if (new ReadingText("один\u00a0two\u2003три").words.size() != 3) throw new AssertionError("Unicode spaces");
         ReadingText en = new ReadingText("Don't stop. Read-on!");
         if (en.words.size() != 3) throw new AssertionError("English tokenization");
+        ReadingText illustrated = ReadingText.forReader("\uFFFC Before\uFFFCAfter \uFFFC");
+        if (!illustrated.words.equals(java.util.List.of("Before", "After"))
+                || !illustrated.offsets.equals(java.util.List.of(2, 9)))
+            throw new AssertionError("Illustrations must not enter the word stream or shift book offsets");
+        if (!ReadingText.forReader("\uFFFC").words.isEmpty() || new ReadingText("\uFFFC").offsets.get(0) != 0)
+            throw new AssertionError("Illustration-only books have no spoken words and keep their import offsets");
         if (ReadingText.delay("конец.", 300) <= ReadingText.delay("слово", 300))
             throw new AssertionError("Sentence pause");
         String word = "«чтение»";

@@ -260,7 +260,7 @@ public class CatalogActivity extends Activity {
     }
     private void searchPage() {
         LinearLayout scopes = row();
-        Button title = control(tr("По названию", "By title"), "", false, () -> {});
+        Button title = control(tr("Книги", "Books"), "", false, () -> {});
         Button author = control(tr("По автору", "By author"), "", false, () -> {});
         for (Button scope : new Button[]{title, author}) scope.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null);
         title.setOnClickListener(v -> selectScope(false, title, author));
@@ -307,7 +307,8 @@ public class CatalogActivity extends Activity {
         if (entries.isEmpty() && next.isEmpty()) empty(failedUrl.isEmpty() ? currentUrl.isEmpty()
                         ? tr("Поиск книг", "Find books") : tr("Ничего не найдено", "No results") : tr("Каталог недоступен", "Catalog unavailable"),
                 currentUrl.isEmpty() && failedUrl.isEmpty() ? tr("Введите название книги или фамилию автора.", "Enter a book title or an author's name.")
-                        : tr("Измените запрос или проверьте зеркало Флибусты.", "Change the query or check your Flibusta mirror."));
+                        : failedUrl.isEmpty() ? tr("Попробуйте другое название или имя автора.", "Try another title or author.")
+                        : tr("Повторите запрос или проверьте зеркало Флибусты.", "Retry the search or check your Flibusta mirror."));
         else {
             ListView list = list(); adapter = new BaseAdapter() {
                 public int getCount() { return (entries.size() + catalogColumns() - 1) / catalogColumns(); }
@@ -427,7 +428,7 @@ public class CatalogActivity extends Activity {
     }
     private void search() {
         rememberQuery();
-        String submitted = query.trim();
+        String submitted = query.trim().replaceAll("[\\s\\p{Z}]+", " ").trim();
         if (submitted.isEmpty()) { focusSearch(); return; }
         try { history.clear(); load(Flibusta.searchUrl(base(), submitted, authors), false); }
         catch (Exception error) { error(error); }
@@ -449,11 +450,11 @@ public class CatalogActivity extends Activity {
         boolean automatic = prefs.getString("catalog", "auto").equals("auto");
         task = worker.submit(() -> {
             try {
-                Flibusta.Loaded loaded = Flibusta.loadMirrors(address, automatic ? Flibusta.mirrors(prefs) : Collections.singletonList(base()), (host, attempt) ->
+                Flibusta.Loaded loaded = Flibusta.loadSearch(address, automatic ? Flibusta.mirrors(prefs) : Collections.singletonList(base()), (host, attempt) ->
                     runOnUiThread(() -> { if (valid(token) && !append && loadingLabel != null) loadingLabel.setText(tr("Подключаемся к ", "Connecting to ") + host + (attempt > 1 ? tr("\nПовторная попытка ", "\nRetry ") + (attempt - 1) : "")); }));
-                if (automatic) prefs.edit().putString("catalog.last", loaded.base()).apply();
                 runOnUiThread(() -> {
                     if (!valid(token)) return;
+                    if (automatic) prefs.edit().putString("catalog.last", loaded.base()).apply();
                     if (append) rememberScroll();
                     Flibusta.Entry visibleEntry = append && catalogItem >= 0 && catalogItem < entries.size() ? entries.get(catalogItem) : null;
                     if (!append) { entries.clear(); loadedPages.clear(); currentUrl = loaded.url(); pendingUrl = ""; catalogItem = -1; catalogTop = 0; }
