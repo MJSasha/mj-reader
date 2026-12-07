@@ -117,3 +117,11 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Catalog results lead with the title, with the author and any supplied genre underneath. A tonal Download button remains directly available. The search scopes sit immediately below the search field and Browse catalog is spaced separately.
 - The one-word mode uses its plain-language name and a tonal selection. The playback control carries the stronger accent.
 - Book settings show the active scope and offer a named action to customize the book or restore shared settings. Discarding individual settings requires confirmation.
+
+## MJWatch component alignment
+
+- The Android MJWatch app defines the shared component proportions. MJReader uses its own existing semantic colors in every theme.
+- Use a 52 dp dock with 22 dp corners and an 8 dp horizontal inset. The active icon sits in a 60 × 32 dp tonal capsule. At 600 dp width and 480 dp height, use a leading rail with the MJ mark, 48 dp actions, a faint divider and Settings near the bottom. Hide destination navigation while the keyboard is visible.
+- Use 20 dp shell gutters for content, 28 dp outlined search fields, 12 dp filter corners and 16 dp book and result cards. Library covers keep their 2:3 frame as the cell width changes. Give the current book its own section with title, author, saved percentage and progress.
+- Settings use titled surface groups with supporting values and dividers. Single-choice dialogs show leading radio marks. Keep the close action visible in a long list and return keyboard focus to the section row on Back.
+- Keep reading controls visually quiet with the shared icon treatment. The RSVP word sits on its own surface and the primary playback action uses the accent. Short, wide windows put word and controls side by side.

@@ -16,6 +16,7 @@ Compose, a database library or a torrent runtime. It is a single `:app` Gradle m
 | `ReaderText` | Chapter/paragraph/image spans and an approximately 18k-character window | Window-relative UI offsets map back to full text |
 | `ReaderPages` | One/two native page layouts, arrow/edge-tap controls and accessible page turns | Layout/image decoding on the worker; exact full-text page boundaries |
 | `ReaderOptions` | JSON settings, semantic colors, interaction states, resize observation | Shared by main reader and catalog |
+| `ReaderNavigation` | Top-level destination dock and tablet rail, reader action styling | IME hides destination navigation; scroll clearance belongs to the dock |
 | `ReaderSpotlight` | Blurred viewport and sharp source sentence behind footnotes | In-memory snapshot capped at 4M pixels; API 31 blur, filtered fallback on older Android |
 | `ReaderDialogs` / `ReaderIcon` | Branded native menus and vector-drawn symbols | Scrolling actions, keyboard and accessibility |
 | `CatalogActivity` | Query, tabs, results, pagination, download status | No duplicate page loads; stale request generations ignored |
@@ -68,6 +69,10 @@ approach fade the banner, with the central mark clearing before the library's ma
 If the library still needs time after the orbit, the existing loading indicator takes over. Warm launches, Activity restoration, external opens and reduced motion
 skip the custom banner.
 The navigation dock and text reader footer use the larger of the system bottom inset and 8 dp.
+At 600 dp width and 480 dp height, the top-level shell places a rail beside the masthead
+and content. Library and OPDS column counts use the space available beside the rail.
+The keyboard hides either navigation variant. Returning from the OPDS screen keeps the
+library shelf and scroll state. On short, wide windows, RSVP places the word and playback controls side by side.
 Columns depend on window width and font scale. Paged reading uses one page on phones
 and two pages from 640 dp of available reader width (more for large system fonts).
 Each page lays out at most 18k characters, and only visible illustrations decode pixels.

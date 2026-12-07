@@ -2,7 +2,6 @@ package com.mjreader;
 
 import android.app.AlertDialog;
 import android.content.*;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.RectF;
 import android.graphics.drawable.*;
@@ -66,9 +65,11 @@ final class ReaderDialogs {
                     }
                 };
                 page.setOrientation(LinearLayout.VERTICAL);
-                page.setPadding(dp(16), dp(12), dp(16), dp(16));
-                GradientDrawable panel = shape(theme.surface(), 24);
-                panel.setStroke(dp(1), theme.surfaceHigh());
+                var configuration = context.getResources().getConfiguration();
+                int inset = configuration.screenWidthDp >= 400 && backdrop == null ? 20 : 16;
+                page.setPadding(dp(inset), dp(12), dp(inset), dp(16));
+                GradientDrawable panel = shape(backdrop == null ? theme.surfaceHigh() : theme.surface(), backdrop == null ? 28 : 24);
+                if (backdrop != null) panel.setStroke(dp(1), theme.surfaceHigh());
                 page.setBackground(panel);
                 LinearLayout header = new LinearLayout(context);
                 header.setGravity(Gravity.CENTER_VERTICAL); header.setBaselineAligned(false);
@@ -85,11 +86,11 @@ final class ReaderDialogs {
                 String closeLabel = closeAction == 0
                         ? (context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru") ? "Закрыть" : "Close")
                         : labels.get(closeAction);
-                Button close = control("", false);
+                Button close = control("");
                 close.setTag("dialog-close"); close.setContentDescription(closeLabel); close.setTooltipText(closeLabel);
                 close.setMinWidth(dp(48)); close.setMinimumWidth(dp(48)); close.setPadding(0, 0, 0, 0);
                 LayerDrawable background = new LayerDrawable(new Drawable[]{
-                        theme.tonalFeedback(shape(theme.surfaceHigh(), 24), context.getResources().getDisplayMetrics().density),
+                        theme.tonalFeedback(shape(Color.TRANSPARENT, 24), context.getResources().getDisplayMetrics().density),
                         new ReaderIcon(context, "close", theme.ink())});
                 background.setLayerSize(1, dp(24), dp(24)); background.setLayerGravity(1, Gravity.CENTER);
                 close.setBackground(background); close.setOnClickListener(v -> cancel());
@@ -109,15 +110,15 @@ final class ReaderDialogs {
                 if (custom != null) body.addView(custom);
                 if (items != null && items.length > 0) {
                     LinearLayout choices = column();
-                    choices.setBackground(shape(theme.surfaceHigh(), 16));
+                    choices.setBackground(shape(theme.surface(), 16));
                     choices.setClipToOutline(true);
                     body.addView(choices, new LinearLayout.LayoutParams(-1, -2));
                     for (int i = 0; i < items.length; i++) {
                         int index = i;
-                        Button item = control(items[i].toString(), false);
+                        Button item = control(items[i].toString());
                         item.setTag("dialog-item-" + i);
                         item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                        item.setMinHeight(dp(52));
+                        item.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
                         styleItem(item, i == selectedItem || checked != null && checked[i]);
                         if (selectedItem >= 0 || checked != null) item.setAccessibilityDelegate(new View.AccessibilityDelegate() {
                             @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
@@ -143,20 +144,28 @@ final class ReaderDialogs {
                                 choices.getTop() + item.getTop() - (viewport.getHeight() - item.getHeight()) / 2));
                         if (i + 1 < items.length) {
                             View divider = new View(context);
-                            divider.setBackgroundColor(theme.surface());
+                            divider.setBackgroundColor((theme.outline() & 0x00ffffff) | 0x2e000000);
                             choices.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
                         }
                     }
                 }
                 int actionCount = labels.size() - (closeAction == 0 ? 0 : 1);
                 if (actionCount > 0) gap(body, 16);
-                var configuration = context.getResources().getConfiguration();
-                boolean horizontal = actionCount == 2 && configuration.screenWidthDp >= 400 && configuration.fontScale < 1.6f;
+                boolean horizontal = actionCount <= 2 && configuration.screenWidthDp >= 400 && configuration.fontScale < 1.6f;
                 LinearLayout footer = column();
-                if (horizontal) footer.setOrientation(LinearLayout.HORIZONTAL);
+                if (horizontal) {
+                    footer.setOrientation(LinearLayout.HORIZONTAL);
+                    footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                }
                 body.addView(footer, new LinearLayout.LayoutParams(-1, -2));
                 for (int id : new int[]{-2, -3, -1}) if (labels.containsKey(id) && id != closeAction) {
-                    Button button = control(labels.get(id), id == -1);
+                    Button button = control(labels.get(id));
+                    button.setTextSize(14);
+                    button.setGravity(Gravity.CENTER);
+                    button.setCompoundDrawablesRelative(null, null, null, null);
+                    button.setTextColor(isDestructive(labels.get(id)) ? theme.error() : theme.accent());
+                    button.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 12),
+                            context.getResources().getDisplayMetrics().density));
                     buttons.put(id, button);
                     button.setOnClickListener(v -> {
                         DialogInterface.OnClickListener listener = actions.get(id);
@@ -164,7 +173,10 @@ final class ReaderDialogs {
                         dismiss();
                     });
                     if (footer.getChildCount() > 0) footer.addView(new View(context), new LinearLayout.LayoutParams(horizontal ? dp(8) : 1, horizontal ? 1 : dp(8)));
-                    footer.addView(button, horizontal ? new LinearLayout.LayoutParams(0, -2, 1) : new LinearLayout.LayoutParams(-1, -2));
+                    LinearLayout.LayoutParams placement = horizontal && actionCount == 2
+                            ? new LinearLayout.LayoutParams(0, -2, 1)
+                            : new LinearLayout.LayoutParams(horizontal ? -2 : -1, -2);
+                    footer.addView(button, placement);
                 }
                 if (backdrop == null) setContentView(page);
                 else {
@@ -241,15 +253,25 @@ final class ReaderDialogs {
     private int dp(int value) { return Math.round(value * context.getResources().getDisplayMetrics().density); }
     private void styleItem(Button item, boolean selected) {
         item.setSelected(selected);
-        item.setTextColor(selected ? theme.onSelection() : theme.ink());
+        item.setTextColor(selected ? theme.onSelection()
+                : isDestructive(item.getText().toString()) ? theme.error() : theme.ink());
         item.setBackground(theme.tonalFeedback(shape(selected ? theme.selection() : Color.TRANSPARENT, 0),
                 context.getResources().getDisplayMetrics().density));
-        Drawable marker = null;
         if (selectedItem >= 0 || checked != null) {
-            marker = selected ? new ReaderIcon(context, "check", theme.accent()) : new ColorDrawable(Color.TRANSPARENT);
-            marker.setBounds(0, 0, dp(24), dp(24));
+            boolean radio = checked == null;
+            int color = selected ? theme.accent() : theme.muted();
+            GradientDrawable outline = shape(Color.TRANSPARENT, radio ? 10 : 4);
+            outline.setStroke(dp(2), color);
+            Drawable mark = radio ? shape(color, 5) : new ReaderIcon(context, "check", color);
+            if (!selected) mark.setAlpha(0);
+            LayerDrawable indicator = new LayerDrawable(new Drawable[]{outline, mark});
+            indicator.setLayerSize(0, dp(20), dp(20));
+            indicator.setLayerSize(1, dp(radio ? 10 : 16), dp(radio ? 10 : 16));
+            indicator.setLayerGravity(0, Gravity.CENTER);
+            indicator.setLayerGravity(1, Gravity.CENTER);
+            indicator.setBounds(0, 0, dp(24), dp(24));
+            item.setCompoundDrawablesRelative(indicator, null, null, null);
         }
-        item.setCompoundDrawablesRelative(item.getCompoundDrawablesRelative()[0], null, marker, null);
     }
     private boolean dismissLabel(String label) {
         return label.equals(context.getString(android.R.string.cancel)) || switch (label) {
@@ -263,14 +285,16 @@ final class ReaderDialogs {
     }
     private void gap(LinearLayout parent, int size) { parent.addView(new View(context), new LinearLayout.LayoutParams(1, dp(size))); }
     private GradientDrawable shape(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
-    private Button control(String label, boolean primary) {
-        Button button = new Button(context);
-        button.setText(label); button.setTextSize(16); button.setAllCaps(false);
-        boolean destructive = switch (label) {
+    private boolean isDestructive(String label) {
+        return switch (label) {
             case "Delete", "Удалить", "Delete permanently", "Удалить навсегда", "Remove download", "Убрать загрузку" -> true;
             default -> false;
         };
-        int foreground = destructive ? theme.error() : primary ? theme.onAccent() : theme.ink();
+    }
+    private Button control(String label) {
+        Button button = new Button(context);
+        button.setText(label); button.setTextSize(16); button.setAllCaps(false);
+        int foreground = isDestructive(label) ? theme.error() : theme.ink();
         ReaderIcon icon = ReaderIcon.forLabel(context, label, foreground);
         if (icon != null) {
             button.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null);
@@ -279,8 +303,8 @@ final class ReaderDialogs {
         button.setCompoundDrawablePadding(dp(12));
         button.setTextColor(foreground);
         button.setPadding(dp(16), dp(12), dp(16), dp(12));
-        button.setMinHeight(dp(48)); button.setStateListAnimator(null); button.setElevation(0);
-        button.setBackground(theme.feedback(shape(primary && !destructive ? theme.accent() : theme.surfaceHigh(), 16), context.getResources().getDisplayMetrics().density));
+        button.setMinHeight(dp(48)); button.setMinWidth(dp(48)); button.setMinimumWidth(dp(48));
+        button.setStateListAnimator(null); button.setElevation(0);
         return button;
     }
 }

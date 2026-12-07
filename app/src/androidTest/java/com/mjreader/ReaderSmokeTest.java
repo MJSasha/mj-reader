@@ -1477,6 +1477,29 @@ public class ReaderSmokeTest extends Instrumentation {
                 if (!library.findViewWithTag(ReaderNavigation.Tab.LIBRARY).isSelected())
                     throw new AssertionError("A rapid tab switch left the wrong destination selected");
             });
+            try {
+                runOnMainSync(() -> {
+                    View root = (View) field(activity, "root");
+                    root.findViewWithTag(ReaderNavigation.Tab.SETTINGS).performClick();
+                });
+                waitForIdleSync();
+                sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
+                waitForIdleSync();
+                Object[] sectionTag = {null};
+                runOnMainSync(() -> {
+                    TextView section = find((View) field(activity, "settingsScroll"), "Theme & screen");
+                    View link = (View) section.getParent().getParent();
+                    sectionTag[0] = link.getTag();
+                    if (!link.requestFocus() || !link.performClick()) throw new AssertionError("Could not open a settings section with focus");
+                });
+                waitForIdleSync();
+                runOnMainSync(activity::onBackPressed);
+                waitForIdleSync();
+                runOnMainSync(() -> {
+                    View restored = ((View) field(activity, "settingsScroll")).findViewWithTag(sectionTag[0]);
+                    if (restored == null || !restored.isFocused()) throw new AssertionError("Back did not return keyboard focus to the settings section");
+                });
+            } finally { setInTouchMode(true); }
             AlertDialog[] picker = {null};
             String[] chapters = new String[36];
             for (int i = 0; i < chapters.length; i++) chapters[i] = "Chapter " + (i + 1);
@@ -2006,6 +2029,18 @@ public class ReaderSmokeTest extends Instrumentation {
             title.getLocationOnScreen(top); list.getLocationOnScreen(body);
             ViewGroup root = (ViewGroup) field(activity, "root");
             View dock = root.findViewWithTag(ReaderNavigation.TAG); dock.getLocationOnScreen(bottom);
+            var config = activity.getResources().getConfiguration();
+            if (config.screenWidthDp >= 600 && config.screenHeightDp >= 480) {
+                if (body[1] < top[1] + title.getHeight() || body[0] < bottom[0] + dock.getWidth()
+                        || dock.getVisibility() != View.VISIBLE || dock.getHeight() <= dock.getWidth())
+                    throw new AssertionError("Wide navigation must reserve a rail beside both heading and list");
+                for (ReaderNavigation.Tab tab : ReaderNavigation.Tab.values()) {
+                    View action = dock.findViewWithTag(tab);
+                    if (action == null || !action.isFocusable() || action.getContentDescription() == null)
+                        throw new AssertionError("Tablet rail lost destination " + tab);
+                }
+                return;
+            }
             int listBottom = body[1] + list.getHeight();
             if (body[1] < top[1] + title.getHeight() || listBottom <= bottom[1] + dock.getHeight()
                     || list.getClipToPadding() || listBottom - list.getPaddingBottom() >= bottom[1])

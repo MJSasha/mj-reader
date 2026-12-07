@@ -280,7 +280,19 @@ final class CatalogCheck {
                 } else {
                     Instrumentation.ActivityMonitor monitor = test.addMonitor(CatalogActivity.class.getName(), null, false); test.runOnMainSync(screen::recreate);
                     CatalogActivity restored = (CatalogActivity) test.waitForMonitorWithTimeout(monitor, 5000); test.removeMonitor(monitor); require(restored != null, "Screen recreated"); awaitUi(restored);
-                    require(((List<?>) field(restored, "entries")).size() == 3, "All loaded pages retained after recreation"); test.runOnMainSync(restored::finish);
+                    try {
+                        require(((List<?>) field(restored, "entries")).size() == 3, "All loaded pages retained after recreation");
+                        String failed = origin + "/good/opds/unavailable";
+                        test.runOnMainSync(() -> invoke(restored, "load", new Class[]{String.class, boolean.class}, failed, false));
+                        awaitUi(restored);
+                        require(failed.equals(field(restored, "failedUrl")) && ((List<?>) field(restored, "entries")).size() == 3,
+                                "Failed search retains previous results and its retry URL");
+                        test.runOnMainSync(() -> invoke(restored, "selectSource", new Class[]{String.class}, origin + "/redirect/opds"));
+                        require(field(restored, "failedUrl").equals("") && field(restored, "feedTitle").equals("")
+                                        && ((List<?>) field(restored, "entries")).isEmpty()
+                                        && ((EditText) field(restored, "input")).getText().toString().equals("Орбита"),
+                                "Changing mirrors clears the previous feed and errors while preserving the search draft");
+                    } finally { test.runOnMainSync(restored::finish); }
                 }
             }
         } finally {
@@ -331,6 +343,7 @@ final class CatalogCheck {
             }
             if (path.startsWith("/stall/")) { slowCatalog.incrementAndGet(); Thread.sleep(5000); }
             int status = path.startsWith("/bad/") || path.startsWith("/flaky/") && transientRequests.getAndIncrement() < 2 ? 503 : 200;
+            if (path.equals("/good/opds/unavailable")) status = 404;
             if (path.contains("page=2") && path.startsWith("/good/") && failNextPage.getAndSet(false)) status = 404;
             byte[] data = path.equals("/broken.txt") ? "The lighthouse transfer recovered.".getBytes(StandardCharsets.UTF_8) : path.equals("/book.fb2") ? fb2() : path.equals("/book.epub") ? epub : path.equals("/slow.txt") ? slow : feed(origin, path.contains("page=2")).getBytes(StandardCharsets.UTF_8);
             if (path.startsWith("/redirected/opds/")) data = ("<feed xmlns='http://www.w3.org/2005/Atom'>"

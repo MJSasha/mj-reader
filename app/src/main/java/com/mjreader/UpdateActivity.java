@@ -16,7 +16,7 @@ public class UpdateActivity extends Activity {
     private ReaderOptions theme;
     private TextView status, remaining, available, details;
     private ScrollView page;
-    private LinearLayout transfer;
+    private LinearLayout releasePanel, transfer;
     private ProgressBar progress;
     private Button action, cancel, check, notes;
     private AppUpdates.Release release;
@@ -80,7 +80,7 @@ public class UpdateActivity extends Activity {
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(theme.background()));
         getWindow().getDecorView().setSystemUiVisibility(theme.light() ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            int gutter = Math.max(16, (getResources().getConfiguration().screenWidthDp - 650) / 2);
+            int gutter = Math.max(20, (getResources().getConfiguration().screenWidthDp - 640) / 2);
             view.setPadding(dp(gutter) + insets.getSystemWindowInsetLeft(), dp(8) + insets.getSystemWindowInsetTop(),
                     dp(gutter) + insets.getSystemWindowInsetRight(), dp(8) + insets.getSystemWindowInsetBottom()); return insets;
         });
@@ -88,7 +88,7 @@ public class UpdateActivity extends Activity {
         Button back = button(tr("Назад", "Back"), "back", false, this::finish);
         back.setText(""); back.setContentDescription(tr("Назад", "Back")); back.setTooltipText(tr("Назад", "Back"));
         back.setPadding(dp(12), 0, dp(12), 0);
-        back.setBackground(theme.feedback(shape(theme.background(), 16), getResources().getDisplayMetrics().density));
+        back.setBackground(theme.feedback(shape(theme.surface(), 24), getResources().getDisplayMetrics().density));
         header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView title = heading(tr("Обновления", "Updates"), 28); title.setPadding(dp(8), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1)); root.addView(header);
@@ -96,26 +96,23 @@ public class UpdateActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout content = column(); content.setPadding(0, dp(12), 0, dp(12)); scroll.addView(content);
         LinearLayout installed = card(content);
-        installed.setPadding(dp(16), dp(16), dp(16), dp(16));
+        installed.setPadding(dp(20), dp(20), dp(20), dp(20));
         installed.setBackground(theme.feature(getResources().getDisplayMetrics().density, 20));
         LinearLayout identity = new LinearLayout(this); identity.setGravity(Gravity.CENTER_VERTICAL);
         ImageView appIcon = new ImageView(this); appIcon.setImageDrawable(new ReaderIcon(this, "update", theme.onSelection()));
-        appIcon.setPadding(dp(12), dp(12), dp(12), dp(12)); appIcon.setBackground(shape(theme.selection(), 12));
+        appIcon.setScaleType(ImageView.ScaleType.CENTER); appIcon.setBackground(shape(theme.selection(), 16));
         appIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        identity.addView(appIcon, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        LinearLayout version = column(); version.setPadding(dp(12), 0, 0, 0);
+        identity.addView(appIcon, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        LinearLayout version = column(); version.setPaddingRelative(dp(16), 0, 0, 0);
         version.addView(heading("MJReader", 22));
         version.addView(text(tr("Установлена ", "Installed ") + AppUpdates.version(this), 14, theme.muted()));
         identity.addView(version, new LinearLayout.LayoutParams(0, -2, 1)); installed.addView(identity);
-        View divider = new View(this); divider.setBackgroundColor(theme.outline());
-        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(-1, dp(1));
-        dividerParams.topMargin = dp(16);
-        dividerParams.bottomMargin = dp(8);
-        installed.addView(divider, dividerParams);
-        status = text("", 16, theme.muted()); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
+        releasePanel = card(content);
+        available = heading("", 18); available.setPadding(0, 0, 0, dp(4)); releasePanel.addView(available);
+        status = text("", 14, theme.muted()); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout summary = new LinearLayout(this);
         summary.setGravity(Gravity.CENTER_VERTICAL);
-        summary.setPadding(0, dp(4), 0, dp(8));
         boolean largeText = getResources().getConfiguration().fontScale >= 1.6f;
         summary.setOrientation(largeText ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         if (largeText) summary.setGravity(Gravity.START);
@@ -129,9 +126,8 @@ public class UpdateActivity extends Activity {
         clock.setBounds(0, 0, dp(18), dp(18));
         remaining.setCompoundDrawablesRelative(clock, null, null, null);
         summary.addView(remaining, new LinearLayout.LayoutParams(-2, -2));
-        installed.addView(summary);
-        transfer = column(); installed.addView(transfer);
-        available = heading("", 18); available.setPadding(0, 0, 0, dp(8)); transfer.addView(available);
+        releasePanel.addView(summary);
+        transfer = column(); transfer.setPadding(0, dp(12), 0, 0); releasePanel.addView(transfer);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
         progress.setProgressTintList(android.content.res.ColorStateList.valueOf(theme.accent()));
@@ -160,14 +156,13 @@ public class UpdateActivity extends Activity {
         transfer.addView(notes);
         details = text("", 15, theme.muted()); details.setTag("release-notes");
         details.setPadding(dp(12), 0, dp(12), dp(12)); transfer.addView(details);
-        check = button(tr("Проверить обновления", "Check for updates"), "refresh", false, this::checkNow);
-        installed.addView(check);
         LinearLayout checks = card(content);
-        checks.setPadding(dp(12), dp(4), dp(12), dp(12));
+        checks.setPadding(dp(16), dp(8), dp(16), dp(8));
         Button automatic = button(tr("Автопроверка", "Automatic checks"), null, false, () -> {});
         automatic.setBackground(theme.tonalFeedback(shape(android.graphics.Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
         automatic.setSelected(AppUpdates.prefs(this).getBoolean("automatic", true));
-        automatic.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, theme.toggleIcon(this, automatic.isSelected()), null);
+        ReaderIcon automaticIcon = largeText ? null : new ReaderIcon(this, "history", theme.muted());
+        automatic.setCompoundDrawablesRelativeWithIntrinsicBounds(automaticIcon, null, theme.toggleIcon(this, automatic.isSelected()), null);
         automatic.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info); info.setClassName("android.widget.Switch"); info.setCheckable(true); info.setChecked(host.isSelected());
@@ -175,17 +170,28 @@ public class UpdateActivity extends Activity {
         });
         automatic.setOnClickListener(v -> {
             automatic.setSelected(!automatic.isSelected());
-            automatic.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, theme.toggleIcon(this, automatic.isSelected()), null);
+            automatic.setCompoundDrawablesRelativeWithIntrinsicBounds(automaticIcon, null, theme.toggleIcon(this, automatic.isSelected()), null);
             AppUpdates.prefs(this).edit().putBoolean("automatic", automatic.isSelected()).apply();
         }); checks.addView(automatic);
-        TextView hint = text(tr("Раз в сутки при открытии библиотеки.", "Once a day when you open the library."), 14, theme.muted());
-        hint.setPaddingRelative(dp(12), 0, dp(12), dp(4));
-        checks.addView(hint);
-        Button releases = button("GitHub Releases", null, false, () -> {
+        TextView hint = text(tr("Раз в сутки при открытии библиотеки.", "Once a day when you open the library."), 12, theme.muted());
+        hint.setBackground(shape(theme.surfaceHigh(), 8));
+        hint.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-1, -2);
+        hintParams.bottomMargin = dp(12);
+        checks.addView(hint, hintParams);
+        check = button(tr("Проверить обновления", "Check for updates"), null, true, this::checkNow);
+        check.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams checkParams = (LinearLayout.LayoutParams) check.getLayoutParams();
+        checkParams.bottomMargin = dp(12);
+        content.addView(check, checkParams);
+
+        Button releases = button("GitHub Releases", "external", false, () -> {
             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdates.RELEASES))); }
-            catch (ActivityNotFoundException e) { message = tr("Браузер недоступен", "Browser unavailable"); update(); }
+            catch (ActivityNotFoundException e) { Toast.makeText(this, tr("Браузер недоступен", "Browser unavailable"), Toast.LENGTH_SHORT).show(); }
         });
-        releases.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new ReaderIcon(this, "external", theme.muted()), null);
+        releases.setBackground(theme.feedback(shape(theme.surface(), 16), getResources().getDisplayMetrics().density));
+        releases.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "external", theme.ink()), null,
+                new ReaderIcon(this, "next", theme.muted()), null);
         content.addView(releases);
         setContentView(root); root.requestApplyInsets();
         ReaderOptions.observeWindow(root, () -> { int y = scroll.getScrollY(); render(); page.post(() -> page.scrollTo(0, y)); });
@@ -195,8 +201,8 @@ public class UpdateActivity extends Activity {
         LinearLayout group = new LinearLayout(this); group.setOrientation(LinearLayout.VERTICAL); return group;
     }
     private LinearLayout card(LinearLayout parent) {
-        LinearLayout group = column(); group.setPadding(dp(16), dp(16), dp(16), dp(8));
-        group.setBackground(shape(theme.surface(), 20));
+        LinearLayout group = column(); group.setPadding(dp(16), dp(16), dp(16), dp(16));
+        group.setBackground(shape(theme.surface(), 16));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = dp(12);
         parent.addView(group, params); return group;
     }
@@ -229,6 +235,7 @@ public class UpdateActivity extends Activity {
         ((View) status.getParent()).setVisibility(message.isBlank() ? View.GONE : View.VISIBLE);
         status.setTextColor(failed ? theme.error() : theme.muted());
         boolean downloading = downloadId() >= 0;
+        releasePanel.setVisibility(release != null || downloading || !message.isBlank() ? View.VISIBLE : View.GONE);
         boolean showEstimate = etaSeconds >= 0 && downloading && !busy && !ready && !failed;
         remaining.setVisibility(showEstimate ? View.VISIBLE : View.GONE);
         if (showEstimate) {
@@ -259,6 +266,13 @@ public class UpdateActivity extends Activity {
         cancel.setVisibility(downloading ? View.VISIBLE : View.GONE); cancel.setEnabled(!busy);
         check.setText(checking ? tr("Проверяем…", "Checking…") : tr("Проверить обновления", "Check for updates"));
         check.setEnabled(!busy && !downloading);
+        boolean primaryCheck = release == null && !downloading;
+        int checkFill = primaryCheck ? theme.accent() : theme.surface();
+        if (!(check.getTag() instanceof Integer color) || color != checkFill) {
+            check.setBackground(theme.feedback(shape(checkFill, 16), getResources().getDisplayMetrics().density));
+            check.setTextColor(primaryCheck ? theme.onAccent() : theme.ink());
+            check.setTag(checkFill);
+        }
     }
     private void checkNow() {
         checking = true; busy = true; generation++; message = tr("Проверяем GitHub Releases…", "Checking GitHub Releases…"); update();

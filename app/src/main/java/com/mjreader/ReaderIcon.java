@@ -4,7 +4,7 @@ import android.content.Context;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
 
-/** Shared 24-unit outline icons. Labels carry accessibility semantics. */
+/** Shared 24-unit icons. Labels carry accessibility semantics. */
 final class ReaderIcon extends Drawable {
     private final String kind;
     private final int size;
@@ -69,6 +69,30 @@ final class ReaderIcon extends Drawable {
         canvas.translate(bounds.left, bounds.top);
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f);
         switch (kind) {
+            case "home-filled" -> filled(canvas, 2, 11, 12, 3, 22, 11, 19, 11, 19, 21,
+                    14, 21, 14, 15, 10, 15, 10, 21, 5, 21, 5, 11);
+            case "download-filled" -> {
+                filled(canvas, 10, 3, 14, 3, 14, 10, 18, 10, 12, 16, 6, 10, 10, 10);
+                filled(canvas, 4, 16, 6, 16, 6, 19, 18, 19, 18, 16, 20, 16, 20, 21, 4, 21);
+            }
+            case "settings-filled" -> {
+                Path gear = new Path();
+                for (int tooth = 0; tooth < 6; tooth++) {
+                    for (int corner = 0; corner < 4; corner++) {
+                        double angle = Math.toRadians(tooth * 60 + corner * 15 - 90);
+                        float radius = corner == 0 || corner == 3 ? 7.6f : 10f;
+                        float x = 12 + radius * (float) Math.cos(angle);
+                        float y = 12 + radius * (float) Math.sin(angle);
+                        if (tooth == 0 && corner == 0) gear.moveTo(x, y); else gear.lineTo(x, y);
+                    }
+                }
+                gear.close();
+                gear.addCircle(12, 12, 3.3f, Path.Direction.CCW);
+                gear.setFillType(Path.FillType.EVEN_ODD);
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawPath(gear, paint);
+                paint.setStyle(Paint.Style.STROKE);
+            }
             case "download" -> { path(canvas, 12, 3, 12, 16, 7, 11); line(canvas, 12, 16, 17, 11); path(canvas, 3, 16, 3, 21, 21, 21, 21, 16); }
             case "update" -> { box(canvas, 6, 2, 18, 22); path(canvas, 12, 6, 12, 15, 9, 12); line(canvas, 12, 15, 15, 12); }
             case "refresh" -> { canvas.drawArc(4, 4, 20, 20, 0, 315, false, paint); path(canvas, 20, 4, 20, 10, 14, 10); }
@@ -102,7 +126,7 @@ final class ReaderIcon extends Drawable {
             case "sun" -> { canvas.drawCircle(12, 12, 4, paint); for (int i = 0; i < 8; i++) { canvas.save(); canvas.rotate(i * 45, 12, 12); line(canvas, 12, 2, 12, 4); canvas.restore(); } }
             case "speed" -> { canvas.drawArc(3, 4, 21, 22, 150, 240, false, paint); line(canvas, 12, 13, 17, 7); canvas.drawCircle(12, 13, 1.5f, paint); }
             case "list" -> { for (int y : new int[]{6, 12, 18}) { line(canvas, 8, y, 21, y); line(canvas, 3, y, 4, y); } }
-            case "search" -> { canvas.drawCircle(10, 10, 7, paint); line(canvas, 15, 15, 21, 21); }
+            case "search" -> { canvas.drawCircle(10.5f, 10.5f, 5.8f, paint); line(canvas, 15, 15, 20.5f, 20.5f); }
             case "bookmark" -> path(canvas, 5, 3, 19, 3, 19, 22, 12, 17, 5, 22, 5, 3);
             case "location" -> { canvas.drawCircle(12, 12, 7, paint); canvas.drawCircle(12, 12, 2, paint); line(canvas, 12, 1, 12, 5); line(canvas, 12, 19, 12, 23); line(canvas, 1, 12, 5, 12); line(canvas, 19, 12, 23, 12); }
             case "expand" -> { path(canvas, 3, 9, 3, 3, 9, 3); path(canvas, 15, 3, 21, 3, 21, 9); path(canvas, 3, 15, 3, 21, 9, 21); path(canvas, 15, 21, 21, 21, 21, 15); }
@@ -115,6 +139,11 @@ final class ReaderIcon extends Drawable {
     }
     private void line(Canvas canvas, float x1, float y1, float x2, float y2) { canvas.drawLine(x1, y1, x2, y2, paint); }
     private void box(Canvas canvas, float left, float top, float right, float bottom) { canvas.drawRoundRect(left, top, right, bottom, 1.5f, 1.5f, paint); }
+    private void filled(Canvas canvas, float... points) {
+        paint.setStyle(Paint.Style.FILL);
+        path(canvas, points);
+        paint.setStyle(Paint.Style.STROKE);
+    }
     private void path(Canvas canvas, float... points) {
         Path path = new Path(); path.moveTo(points[0], points[1]);
         for (int i = 2; i < points.length; i += 2) path.lineTo(points[i], points[i + 1]);
