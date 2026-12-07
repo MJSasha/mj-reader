@@ -1427,7 +1427,8 @@ public class MainActivity extends Activity {
         top.addView(back, new LinearLayout.LayoutParams(dp(48), controlHeight));
         space(top);
         LinearLayout identity = column();
-        TextView title = label(title(current), 14, options.muted());
+        TextView title = label(title(current), 16, options.ink());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTag("reader-book-title");
         title.setMaxLines(1);
         title.setEllipsize(TextUtils.TruncateAt.END);
@@ -1439,7 +1440,7 @@ public class MainActivity extends Activity {
         contentsArrow.setBounds(0, 0, dp(18), dp(18));
         chapterLabel.setCompoundDrawablesRelative(null, null, contentsArrow, null);
         chapterLabel.setCompoundDrawablePadding(dp(4));
-        identity.addView(chapterLabel);
+        identity.addView(chapterLabel, new LinearLayout.LayoutParams(-2, -2));
         // A chapter title can replace the book title. Keep the reading viewport
         // the same height when the second line appears or disappears.
         if (!compact) {
@@ -1459,14 +1460,14 @@ public class MainActivity extends Activity {
         identity.setContentDescription(tr("Оглавление: ", "Contents: ") + title(current));
         top.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
         space(top);
-        top.addView(ReaderNavigation.readingItem(this, options, tr("Быстрое оформление", "Quick appearance"),
+        top.addView(ReaderNavigation.readingItem(this, options, quickSizeLabel(),
                 "type", this::quickAppearance), new LinearLayout.LayoutParams(dp(48), controlHeight));
         space(top);
         Button menu = ReaderNavigation.readingItem(this, options, tr("Меню чтения", "Reading menu"), "more", this::readerMenu);
         top.addView(menu, new LinearLayout.LayoutParams(dp(48), controlHeight));
         header.addView(top);
-        if (!compact) gap(header, 8);
         if (focus && getResources().getConfiguration().screenHeightDp >= 400) {
+            gap(header, 8);
             LinearLayout modes = row();
             Button text = button(getString(R.string.reader), options.ink(), options.surface(), 12,
                     () -> { focus = false; reader(); });
@@ -1596,7 +1597,7 @@ public class MainActivity extends Activity {
         boolean compact = getResources().getConfiguration().screenHeightDp < 400;
         boolean pages = options.flag("pages", false);
         footer = column();
-        footer.setPadding(dp(8), compact ? 0 : dp(8), dp(8), compact ? 0 : dp(8));
+        footer.setPadding(dp(8), compact ? 0 : dp(4), dp(8), compact ? 0 : dp(4));
         footer.setBackground(compact ? shape(options.surface(), 20) : ReaderNavigation.panel(this, options));
         LinearLayout navigation = row();
         previousPageButton = nextPageButton = null;
@@ -1607,14 +1608,14 @@ public class MainActivity extends Activity {
             navigation.addView(previous, new LinearLayout.LayoutParams(dp(48), compact ? dp(48) : -2));
             space(navigation);
         }
-        counter = label("", 13, options.muted());
-        counter.setGravity(Gravity.CENTER);
+        counter = label("", compact ? 13 : 14, options.muted());
+        counter.setGravity((pages ? Gravity.CENTER_HORIZONTAL : Gravity.START) | Gravity.CENTER_VERTICAL);
         counter.setMinHeight(dp(48));
         counter.setMaxLines(1); counter.setEllipsize(TextUtils.TruncateAt.END);
         ReaderIcon progressArrow = new ReaderIcon(this, "down", options.muted());
         progressArrow.setBounds(0, 0, dp(20), dp(20));
-        counter.setCompoundDrawablesRelative(null, null, progressArrow, null);
-        counter.setCompoundDrawablePadding(dp(4));
+        counter.setCompoundDrawablesRelative(pages ? null : progressArrow, null, pages ? progressArrow : null, null);
+        counter.setCompoundDrawablePadding(dp(6));
         counter.setPaddingRelative(dp(8), 0, dp(8), 0);
         if (!compact) counter.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_pressed},
                 {android.R.attr.state_hovered}, {}}, new int[]{options.ink(), options.ink(), options.muted()}));
@@ -1639,8 +1640,11 @@ public class MainActivity extends Activity {
             Button bookmark = ReaderNavigation.readingItem(this, options, tr("Добавить закладку", "Add bookmark"), "bookmark", this::addBookmark);
             tools.addView(bookmark, separate ? weight() : new LinearLayout.LayoutParams(dp(48), dp(48)));
             space(tools);
-            Button rsvp = ReaderNavigation.readingItem(this, options, getString(R.string.rsvp_action), "speed", () -> { focus = true; reader(); });
-            tools.addView(rsvp, separate ? weight() : new LinearLayout.LayoutParams(dp(48), dp(48)));
+            Button rsvp = button(tr("По слову", "One word"), false, () -> { focus = true; reader(); });
+            rsvp.setTextSize(14);
+            rsvp.setPaddingRelative(dp(8), dp(8), dp(8), dp(8));
+            rsvp.setContentDescription(getString(R.string.rsvp_action));
+            tools.addView(rsvp, separate ? weight() : new LinearLayout.LayoutParams(-2, -2));
             if (separate) footer.addView(tools);
         }
         LinearLayout.LayoutParams dock = new LinearLayout.LayoutParams(-1, -2);
@@ -1758,7 +1762,9 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, tr("Абзац скопирован", "Paragraph copied"), Toast.LENGTH_SHORT).show();
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
-    private void textSizeControl(LinearLayout parent, boolean quick) {
+    private SeekBar textSizeControl(LinearLayout parent, QuickTextDrag drag) {
+        boolean quick = drag != null;
+        boolean wordSize = quick && focus;
         boolean shortWindow = getResources().getConfiguration().screenHeightDp < 500;
         boolean sideBySide = shortWindow && getResources().getConfiguration().screenWidthDp >= 600;
         LinearLayout panel = sideBySide ? row() : column();
@@ -1770,7 +1776,9 @@ public class MainActivity extends Activity {
                     .replace("\uFFFC", "").replaceAll("\\s+", " ").trim();
             if (!sample.isBlank()) excerpt = sample;
         }
-        int size = options.number("size", prefs.getInt("typeSize", 21));
+        if (wordSize && reading != null) excerpt = reading.words.get(position);
+        String setting = wordSize ? "rsvpSize" : "size";
+        int size = options.number(setting, wordSize ? 40 : prefs.getInt("typeSize", 21));
         TextView preview = label(excerpt, size, options.ink());
         preview.setTag("text-size-preview");
         preview.setTypeface(options.typeface(this));
@@ -1784,31 +1792,58 @@ public class MainActivity extends Activity {
         panel.addView(preview, sideBySide ? new LinearLayout.LayoutParams(0, previewHeight, 1) : new LinearLayout.LayoutParams(-1, previewHeight));
         if (sideBySide) space(panel); else gap(panel, 12);
         LinearLayout controls = column();
-        range(controls, tr("Размер текста", "Text size"), 10, 36, size, value -> {
-            options.put("size", value);
-            if (settingsOpen) persistOptions(); else changedOptions();
-        }, value -> { preview.setTextSize(value); preview.setMaxLines(oneLine || value > 28 ? 1 : 2); });
+        String sliderLabel = wordSize ? tr("Размер слова", "Word size") : tr("Размер текста", "Text size");
+        String scope = quick ? prefs.contains("options." + current.id())
+                ? tr("Только эта книга", "This book only") : tr("Все книги", "All books")
+                : sliderLabel;
+        SeekBar slider = range(controls, sliderLabel,
+                wordSize ? 24 : 10, wordSize ? 64 : 36, size, value -> {
+            if (quick && drag.cancelled) return;
+            options.put(setting, value);
+            persistOptions();
+            if (quick) {
+                if (pageReader != null) pageReader.applyTextSize(value);
+                else if (body != null) {
+                    body.setTextSize(value);
+                    restoreAfterLayout();
+                } else if (focusView != null) {
+                    focusView.previewSize = -1;
+                    focusView.invalidate();
+                }
+            }
+        }, value -> {
+            preview.setTextSize(value);
+            preview.setMaxLines(oneLine || value > 28 ? 1 : 2);
+            if (quick && drag.active) drag.preview(value);
+        }, scope);
         panel.addView(controls, sideBySide ? weight() : matchWrap());
         parent.addView(panel, matchWrap());
+        return slider;
+    }
+    private String quickSizeLabel() {
+        return focus ? tr("Размер слова", "Word size") : tr("Размер текста", "Text size");
     }
     private AlertDialog quickAppearance() {
         LinearLayout content = column();
-        textSizeControl(content, true);
-        ReaderDialogs sheet = dialogs().setTitle(tr("Быстрое оформление", "Quick appearance"))
+        QuickTextDrag drag = new QuickTextDrag();
+        SeekBar slider = textSizeControl(content, drag);
+        ReaderDialogs sheet = dialogs().setTitle(quickSizeLabel())
                 .setView(content).setNegativeButton(tr("Готово", "Done"), null);
         AlertDialog panel = sheet.create();
         if (getResources().getConfiguration().screenHeightDp >= 500) {
-            Button textSettings = button(tr("Настройки текста", "Text settings"), false, () -> {
+            boolean wordMode = focus;
+            Button textSettings = button(wordMode ? tr("Настройки RSVP", "RSVP settings") : tr("Настройки текста", "Text settings"), false, () -> {
                 panel.dismiss();
-                settings(false);
+                settings(wordMode);
             });
             textSettings.setTag("quick-text-settings");
             textSettings.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            textSettings.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "type", options.ink()),
+            textSettings.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, wordMode ? "settings" : "type", options.ink()),
                     null, new ReaderIcon(this, "next", options.muted()), null);
             content.addView(textSettings, matchWrap());
         }
         panel.show();
+        drag.bind(panel, slider);
         Window window = panel.getWindow();
         if (window != null) {
             window.setGravity(Gravity.BOTTOM);
@@ -1824,25 +1859,117 @@ public class MainActivity extends Activity {
         }
         return panel;
     }
+    private final class QuickTextDrag {
+        private final Map<View, Integer> controls = new IdentityHashMap<>();
+        private Drawable surface;
+        private android.animation.ValueAnimator surfaceAnimation;
+        private int originalSize, originalProgress, version;
+        private boolean active, cancelled;
+
+        void bind(AlertDialog dialog, SeekBar slider) {
+            View panel = dialog.getWindow().getDecorView().findViewWithTag("dialog-panel");
+            surface = panel.getBackground().mutate();
+            for (View child = slider; child != panel && child.getParent() instanceof ViewGroup group; child = group) {
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View sibling = group.getChildAt(i);
+                    if (sibling != child && sibling.getVisibility() == View.VISIBLE)
+                        controls.put(sibling, sibling.getImportantForAccessibility());
+                }
+            }
+            slider.setOnTouchListener((view, event) -> {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN -> {
+                        originalSize = focus ? options.number("rsvpSize", 40) : options.number("size", prefs.getInt("typeSize", 21));
+                        originalProgress = slider.getProgress();
+                        version = renderVersion;
+                        active = true;
+                        cancelled = false;
+                        slider.getParent().requestDisallowInterceptTouchEvent(true);
+                        showControls(false);
+                    }
+                    case MotionEvent.ACTION_UP -> end(false, slider);
+                    case MotionEvent.ACTION_CANCEL -> end(true, slider);
+                }
+                return false;
+            });
+            dialog.setOnDismissListener(d -> {
+                if (active) end(true, slider);
+                if (surfaceAnimation != null) surfaceAnimation.cancel();
+                for (View control : controls.keySet()) control.animate().cancel();
+            });
+        }
+
+        private void end(boolean cancel, SeekBar slider) {
+            if (!active) return;
+            active = false;
+            cancelled = cancel;
+            if (cancel) {
+                preview(originalSize);
+                slider.setProgress(originalProgress);
+                slider.post(() -> cancelled = false);
+            }
+            showControls(true);
+        }
+
+        void preview(int size) {
+            if (renderVersion != version) return;
+            if (pageReader != null) pageReader.previewTextSize(size);
+            else if (body != null) {
+                body.setTextSize(size);
+                restoreAfterLayout(true);
+            } else if (focusView != null) {
+                focusView.previewSize = size;
+                focusView.invalidate();
+            }
+        }
+
+        private void showControls(boolean visible) {
+            boolean animate = android.animation.ValueAnimator.areAnimatorsEnabled();
+            for (var entry : controls.entrySet()) {
+                View control = entry.getKey();
+                control.setImportantForAccessibility(visible ? entry.getValue() : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                control.animate().cancel();
+                if (visible) control.setVisibility(View.VISIBLE);
+                if (animate) {
+                    control.animate().alpha(visible ? 1f : 0f).setDuration(160)
+                            .withEndAction(visible ? null : () -> control.setVisibility(View.INVISIBLE)).start();
+                } else {
+                    control.setAlpha(visible ? 1f : 0f);
+                    if (!visible) control.setVisibility(View.INVISIBLE);
+                }
+            }
+            if (surfaceAnimation != null) surfaceAnimation.cancel();
+            int target = visible ? 255 : 0;
+            if (animate) {
+                surfaceAnimation = android.animation.ValueAnimator.ofInt(surface.getAlpha(), target);
+                surfaceAnimation.setDuration(160);
+                surfaceAnimation.addUpdateListener(frame -> surface.setAlpha((int) frame.getAnimatedValue()));
+                surfaceAnimation.start();
+            } else surface.setAlpha(target);
+        }
+    }
     private void readingNavigation() {
         int chapter = chapterIndex();
         LinearLayout content = column();
-        content.addView(label(current.chapters().get(chapter).title(), 18, options.ink()));
+        content.addView(label(chapterHeading(chapter), 18, options.ink()));
         gap(content, 12);
         int[] percent = {(int) (100L * anchor / Math.max(1, current.text().length() - 1))};
         range(content, tr("Позиция, %", "Position, %"), 0, 100, percent[0], value -> percent[0] = value);
         AlertDialog[] panel = {null};
-        LinearLayout chapters = row();
-        Button previous = button(tr("Предыдущая глава", "Previous chapter"), false, () -> {
-            panel[0].dismiss(); jump(current.chapters().get(Math.max(0, chapter - 1)).offset());
-        });
-        previous.setEnabled(chapter > 0);
-        chapters.addView(previous, weight()); space(chapters);
-        Button next = button(tr("Следующая глава", "Next chapter"), false, () -> {
-            panel[0].dismiss(); jump(current.chapters().get(Math.min(current.chapters().size() - 1, chapter + 1)).offset());
-        });
-        next.setEnabled(chapter < current.chapters().size() - 1);
-        chapters.addView(next, weight()); content.addView(chapters);
+        if (current.chapters().size() > 1) {
+            LinearLayout chapters = row();
+            Button previous = button(tr("Предыдущая глава", "Previous chapter"), false, () -> {
+                panel[0].dismiss(); jump(current.chapters().get(chapter - 1).offset());
+            });
+            previous.setEnabled(chapter > 0);
+            chapters.addView(previous, new LinearLayout.LayoutParams(0, -1, 1)); space(chapters);
+            Button next = button(tr("Следующая глава", "Next chapter"), false, () -> {
+                panel[0].dismiss(); jump(current.chapters().get(chapter + 1).offset());
+            });
+            next.setEnabled(chapter < current.chapters().size() - 1);
+            chapters.addView(next, new LinearLayout.LayoutParams(0, -1, 1));
+            content.addView(chapters);
+        }
         if (returnAnchor >= 0) {
             gap(content, 8);
             content.addView(button(tr("Вернуться к месту", "Return to previous place"), false, () -> {
@@ -1851,13 +1978,17 @@ public class MainActivity extends Activity {
         }
         int pace = readingPace.wordsPerMinute();
         String estimate = readingPace.personalized()
-                ? tr("Оценка по вашему темпу: ≈ %d слов/мин.", "Estimate at your reading pace: ≈ %d words/min.")
-                : tr("Пока оценка рассчитана на %d слов/мин. Она уточнится по мере чтения.",
-                        "The initial estimate uses %d words/min and adjusts as you read.");
-        content.addView(label(String.format(Locale.getDefault(), estimate, pace), 12, options.muted()));
-        panel[0] = dialogs().setTitle(tr("Навигация", "Navigation")).setView(content)
-                .setPositiveButton(tr("Перейти", "Go to"), (d, which) -> jump((int) ((current.text().length() - 1L) * percent[0] / 100)))
-                .setNeutralButton(tr("Оглавление", "Contents"), (d, which) -> contents())
+                ? tr("Ваш темп чтения — около %d слов в минуту.", "Your reading pace is about %d words per minute.")
+                : tr("Оценка пока основана на темпе %d слов в минуту. Она уточнится по мере чтения.",
+                        "The estimate starts at %d words per minute and adjusts as you read.");
+        gap(content, 12);
+        TextView paceHint = label(String.format(Locale.getDefault(), estimate, pace), 14, options.muted());
+        paceHint.setLineSpacing(dp(2), 1f);
+        content.addView(paceHint, matchWrap());
+        panel[0] = dialogs().setTitle(tr("Позиция в книге", "Book position")).setView(content)
+                .pinActions().setProminentAction()
+                .setPositiveButton(tr("Перейти к позиции", "Jump to position"),
+                        (d, which) -> jump((int) ((current.text().length() - 1L) * percent[0] / 100)))
                 .setNegativeButton(android.R.string.cancel, null).show();
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -1887,7 +2018,8 @@ public class MainActivity extends Activity {
         }
         return super.dispatchKeyEvent(event);
     }
-    private void restoreAfterLayout() {
+    private void restoreAfterLayout() { restoreAfterLayout(false); }
+    private void restoreAfterLayout(boolean sizePreview) {
         TextView text = body;
         int version = renderVersion, request = ++restoreRequest;
         restoring = true;
@@ -1900,12 +2032,14 @@ public class MainActivity extends Activity {
                 if (text.getLayout() == null || text.length() == 0) return true;
                 text.getViewTreeObserver().removeOnPreDrawListener(this);
                 restoreAnchor();
-                revealBookOpening(textScroll);
-                loadVisiblePictures();
+                if (!sizePreview) {
+                    revealBookOpening(textScroll);
+                    loadVisiblePictures();
+                }
                 text.postOnAnimation(() -> {
                     if (version == renderVersion && request == restoreRequest) {
                         restoring = false;
-                        rebaseReadingPace(true);
+                        if (!sizePreview) rebaseReadingPace(true);
                     }
                 });
                 return true;
@@ -1949,12 +2083,25 @@ public class MainActivity extends Activity {
         return true;
     }
     private void updateChapterLabel() {
-        String chapter = current.chapters().get(chapterIndex()).title();
-        chapterLabel.setText(chapter);
+        int index = chapterIndex();
+        String book = title(current);
+        String chapter = current.chapters().get(index).title();
         TextView bookTitle = header.findViewWithTag("reader-book-title");
-        if (bookTitle != null) bookTitle.setVisibility(title(current).equals(chapter) ? View.GONE : View.VISIBLE);
-        ((View) chapterLabel.getParent()).setContentDescription(tr("Оглавление: ", "Contents: ") + title(current)
-                + (title(current).equals(chapter) ? "" : " · " + chapter));
+        boolean showBookTitle = bookTitle != null && !book.equals(chapter);
+        String chapterHeading = chapterHeading(index);
+        if (bookTitle != null) bookTitle.setVisibility(showBookTitle ? View.VISIBLE : View.GONE);
+        chapterLabel.setText(showBookTitle || bookTitle == null ? chapterHeading : book);
+        chapterLabel.setTextColor(showBookTitle ? options.muted() : options.ink());
+        chapterLabel.setTextSize(showBookTitle || bookTitle == null ? 14 : 16);
+        chapterLabel.setMaxLines(!showBookTitle && bookTitle != null && getResources().getConfiguration().fontScale >= 1.6f ? 2 : 1);
+        chapterLabel.setTypeface(showBookTitle ? Typeface.DEFAULT : Typeface.DEFAULT_BOLD);
+        ((View) chapterLabel.getParent()).setContentDescription(tr("Оглавление: ", "Contents: ") + book
+                + (book.equals(chapter) ? "" : " · " + chapterHeading));
+    }
+    private String chapterHeading(int index) {
+        String chapter = current.chapters().get(index).title();
+        int number = index + 1;
+        return chapter.equals(current.title() + " · " + number) ? tr("Глава ", "Chapter ") + number : chapter;
     }
     private void updateTextProgress() {
         if (counter == null || current == null) return;
@@ -2056,9 +2203,11 @@ public class MainActivity extends Activity {
         pause();
         String theme = options.light() ? tr("Включить тёмную тему", "Switch to dark theme")
                 : tr("Включить светлую тему", "Switch to light theme");
-        String[] items = {tr("Поиск в книге", "Search book"), tr("Закладки и цитаты", "Bookmarks & quotes"),
-                theme, tr("Настройки", "Settings"), focus ? getString(R.string.reader) : getString(R.string.rsvp_action)};
-        dialogs().setTitle(tr("Чтение", "Reading")).setItems(items, (d, index) -> {
+        List<String> items = new ArrayList<>(List.of(tr("Поиск в книге", "Search book"), tr("Закладки и цитаты", "Bookmarks & quotes"),
+                theme, tr("Настройки чтения", "Reading settings")));
+        if (getResources().getConfiguration().screenHeightDp < 400)
+            items.add(focus ? getString(R.string.reader) : getString(R.string.rsvp_action));
+        dialogs().setTitle(tr("Чтение", "Reading")).setItems(items.toArray(new String[0]), (d, index) -> {
             switch (index) {
                 case 0 -> searchBook();
                 case 1 -> bookmarks();
@@ -2151,6 +2300,7 @@ public class MainActivity extends Activity {
         LinearLayout content = column();
         EditText note = labeledField(content, tr("Заметка (необязательно)", "Note (optional)"), "");
         dialogs().setTitle(tr("Добавить закладку", "Add bookmark")).setView(content)
+                .setProminentAction().pinActions()
                 .setNegativeButton(android.R.string.cancel, null).setPositiveButton(tr("Сохранить", "Save"), (d, which) -> {
                     JSONArray data = bookmarkData();
                     try {
@@ -2163,13 +2313,19 @@ public class MainActivity extends Activity {
     }
     private void bookmarks() {
         JSONArray data = bookmarkData();
-        if (data.length() == 0) { message(tr("Закладки", "Bookmarks"), tr("Добавьте закладку через меню чтения.", "Add a bookmark from the reading menu.")); return; }
+        ReaderDialogs list = dialogs().setTitle(tr("Закладки и цитаты", "Bookmarks & quotes"))
+                .pinActions().setProminentAction()
+                .setPositiveButton(tr("Добавить закладку", "Add bookmark"), (d, which) -> addBookmark());
+        if (data.length() == 0) {
+            list.setMessage(tr("Здесь появятся закладки и сохранённые цитаты.", "Your bookmarks and saved quotes will appear here.")).show();
+            return;
+        }
         String[] names = new String[data.length()];
         for (int i = 0; i < names.length; i++) {
             JSONObject item = data.optJSONObject(i);
             names[i] = item.optString("note") + "\n" + item.optString("excerpt");
         }
-        dialogs().setTitle(tr("Закладки и цитаты", "Bookmarks & quotes")).setItems(names, (d, index) -> {
+        list.setItems(names, (d, index) -> {
             JSONObject item = data.optJSONObject(index);
             dialogs().setMessage(names[index]).setPositiveButton(tr("Перейти", "Go to"), (dialog, which) -> jump(item.optInt("offset")))
                     .setNeutralButton(tr("Редактировать", "Edit"), (dialog, which) -> {
@@ -2260,8 +2416,7 @@ public class MainActivity extends Activity {
         if (stackedActions) actions.setOrientation(LinearLayout.VERTICAL);
         actions.addView(expand, stackedActions ? matchWrap() : weight());
         if (stackedActions) gap(actions, 8); else space(actions);
-        Button profiles = button(tr("Настройки", "Settings"), false, () -> settings(true));
-        profiles.setContentDescription(tr("Настройки RSVP", "RSVP settings"));
+        Button profiles = button(tr("Настройки RSVP", "RSVP settings"), false, () -> settings(true));
         profiles.setTextSize(14);
         profiles.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         profiles.setBackground(feedback(shape(options.surface(), 12)));
@@ -2580,7 +2735,7 @@ public class MainActivity extends Activity {
                 choose(content, "type", tr("Шрифт", "Typeface"), new String[]{tr("С засечками", "Serif"), tr("Без засечек", "Sans serif"), tr("Моноширинный", "Monospace"), "Roboto"},
                         options.fontIndex(), value -> { options.put("font", value); changedOptions(); });
                 gap(content, 12);
-                textSizeControl(content, false);
+                textSizeControl(content, null);
                 content = settingsGroup(page, tr("Интервалы и переносы", "Spacing & hyphenation"), "type");
                 range(content, tr("Межстрочный интервал, %", "Line height, %"), 110, 200, options.number("line", 150),
                         value -> { options.put("line", value); changedOptions(); });
@@ -2686,6 +2841,7 @@ public class MainActivity extends Activity {
     }
     private class FocusView extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int previewSize = -1;
         final Typeface typeface = options.fontIndex() == 3 ? options.typeface(MainActivity.this)
                 : Typeface.create("sans-serif-medium", Typeface.NORMAL);
         FocusView() { super(MainActivity.this); setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES); }
@@ -2703,7 +2859,8 @@ public class MainActivity extends Activity {
             int pivot = ReadingText.pivot(word), end = word.offsetByCodePoints(pivot, 1);
             String left = word.substring(0, pivot), middle = word.substring(pivot, end), right = word.substring(end);
             paint.setTypeface(typeface);
-            float textSize = options.number("rsvpSize", 40) * getResources().getDisplayMetrics().scaledDensity;
+            float textSize = (previewSize >= 0 ? previewSize : options.number("rsvpSize", 40))
+                    * getResources().getDisplayMetrics().scaledDensity;
             paint.setTextSize(textSize);
             float extent = Math.max(paint.measureText(left), paint.measureText(right)) + paint.measureText(middle) / 2;
             paint.setTextSize(textSize * Math.min(1, (center - dp(8)) / Math.max(1, extent)));
@@ -2922,9 +3079,13 @@ public class MainActivity extends Activity {
     private void range(LinearLayout parent, String title, int min, int max, int value, IntConsumer change) {
         range(parent, title, min, max, value, change, number -> {});
     }
-    private void range(LinearLayout parent, String title, int min, int max, int value, IntConsumer change, IntConsumer preview) {
+    private SeekBar range(LinearLayout parent, String title, int min, int max, int value, IntConsumer change, IntConsumer preview) {
+        return range(parent, title, min, max, value, change, preview, title);
+    }
+    private SeekBar range(LinearLayout parent, String title, int min, int max, int value,
+                          IntConsumer change, IntConsumer preview, String captionText) {
         LinearLayout heading = row();
-        TextView caption = label(title, 16, options.ink());
+        TextView caption = label(captionText, 16, options.ink());
         heading.addView(caption, weight());
         space(heading);
         TextView amount = label(String.valueOf(value), 14, options.accent());
@@ -2964,6 +3125,7 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(SeekBar seek) { apply.accept(seek.getProgress() + min); }
         });
         parent.addView(controls); gap(parent, 16);
+        return bar;
     }
     private void choose(LinearLayout parent, String icon, String caption, String[] items, int selected, IntConsumer change) {
         addSettingRow(parent, choiceSetting(icon, caption, items, selected, change));

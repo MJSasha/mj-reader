@@ -26,7 +26,8 @@ final class ReaderIcon extends Drawable {
     static ReaderIcon forLabel(Context context, String label, int color) {
         if (label.equals(context.getString(R.string.rsvp_action))) return new ReaderIcon(context, "speed", color);
         String kind = switch (label) {
-            case "Настройки", "Settings", "Настройки RSVP", "RSVP settings", "Профили и настройки", "Profiles & settings" -> "settings";
+            case "Настройки", "Settings", "Настройки чтения", "Reading settings",
+                    "Настройки RSVP", "RSVP settings", "Профили и настройки", "Profiles & settings" -> "settings";
             case "Все книги", "All books", "Библиотека", "Library" -> "library";
             case "Вид и порядок", "View & sort", "Сортировка", "Sort order", "Отображение", "Display" -> "sort";
             case "Читаю", "Чтение", "Reading", "Текст", "Text", "Статус чтения", "Reading status" -> "book";
@@ -48,7 +49,8 @@ final class ReaderIcon extends Drawable {
             case "Темп и паузы", "Pace & pauses", "RSVP", "Профили скорости", "Speed profiles" -> "speed";
             case "Оглавление", "Contents" -> "list";
             case "Поиск в книге", "Search book" -> "search";
-            case "Закладки и цитаты", "Bookmarks & quotes", "Сохранить цитату", "Save quote", "Добавить закладку", "Add bookmark", "Закладки и заметки", "Bookmarks & notes" -> "bookmark";
+            case "Закладки и цитаты", "Bookmarks & quotes", "Закладки и заметки", "Bookmarks & notes" -> "list";
+            case "Сохранить цитату", "Save quote", "Добавить закладку", "Add bookmark" -> "bookmark";
             case "Навигация", "Navigation", "Перейти к проценту", "Go to percentage" -> "location";
             case "Полный экран", "Full screen" -> "expand";
             case "Добавить книгу", "Add book" -> "plus";

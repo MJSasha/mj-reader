@@ -224,12 +224,14 @@ public class ReaderSmokeTest extends Instrumentation {
             typeSystem(0, "Maya");
             clickSystemResult("Maya");
             if ((int) field(activity, "anchor") != englishText(store).indexOf("Maya")) throw new AssertionError("Book search position");
-            runOnMainSync(() -> invoke(activity, "addBookmark"));
+            runOnMainSync(() -> invoke(activity, "readerMenu"));
+            clickSystem("Bookmarks & quotes");
+            clickSystem("Add bookmark");
             typeSystem(0, "Emulator note");
             clickSystem("Save");
             if (new JSONArray(prefs.getString("bookmarks.demo-en", "[]")).length() == 0) throw new AssertionError("Bookmark not saved");
             runOnMainSync(() -> invoke(activity, "readerMenu"));
-            clickSystem("Settings");
+            clickSystem("Reading settings");
             click(activity, "Customize for this book");
             click(activity, "Font & size");
             awaitText(activity, "Custom settings for this book");
@@ -803,17 +805,59 @@ public class ReaderSmokeTest extends Instrumentation {
                     runOnMainSync(() -> invoke(screen, "open", new Class[]{Books.Book.class, boolean.class}, book, false));
                     awaitField(screen, "reading"); if (pages) awaitPages(screen); else awaitField(screen, "body"); waitForIdleSync();
                     int anchor = (int) field(screen, "anchor");
+                    View viewport = (View) field(screen, pages ? "pageReader" : "body");
                     runOnMainSync(() -> dialog[0] = (AlertDialog) call(screen, "quickAppearance")); waitForIdleSync();
+                    runOnMainSync(() -> {
+                        View decor = dialog[0].getWindow().getDecorView();
+                        if (find(decor, "All books") == null)
+                            throw new AssertionError("Quick text size must show that the setting applies to all books");
+                    });
+                    long pressed = android.os.SystemClock.uptimeMillis();
+                    float[] sliderPosition = {0f};
                     runOnMainSync(() -> {
                         TextView preview = dialog[0].getWindow().getDecorView().findViewWithTag("text-size-preview");
                         SeekBar slider = findSeekBar(dialog[0].getWindow().getDecorView());
                         if (preview == null || slider == null || preview.getText().length() == 0) throw new AssertionError("Missing live book excerpt");
-                        float before = preview.getTextSize();
-                        slider.setPressed(true); slider.setProgress(24); // A held drag previews 34 sp without reflowing the book.
-                        if (preview.getTextSize() <= before || ((ReaderOptions) field(screen, "options")).number("size", 0) != 21)
-                            throw new AssertionError("Drag preview is stale or reflows the book before release");
-                        slider.setPressed(false);
-                    }); waitForIdleSync();
+                        float track = slider.getWidth() - slider.getPaddingLeft() - slider.getPaddingRight();
+                        sliderPosition[0] = slider.getPaddingLeft() + track * 24 / slider.getMax();
+                        moveSizeSlider(slider, pressed, MotionEvent.ACTION_DOWN,
+                                slider.getPaddingLeft() + track * slider.getProgress() / slider.getMax());
+                        moveSizeSlider(slider, pressed, MotionEvent.ACTION_MOVE, sliderPosition[0]);
+                    });
+                    Thread.sleep(220);
+                    boolean[] live = {false};
+                    for (int attempt = 0; attempt < 50 && !live[0]; attempt++) {
+                        runOnMainSync(() -> {
+                            float expected = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                                    34, screen.getResources().getDisplayMetrics());
+                            ReaderPages reader = (ReaderPages) field(screen, "pageReader");
+                            float actual = pages ? reader.visiblePages().get(0).layout().getPaint().getTextSize()
+                                    : ((TextView) field(screen, "body")).getTextSize();
+                            live[0] = Math.abs(actual - expected) < .1f;
+                        });
+                        if (!live[0]) Thread.sleep(40);
+                    }
+                    if (!live[0]) throw new AssertionError("The book behind the slider did not preview the new size");
+                    runOnMainSync(() -> {
+                        View decor = dialog[0].getWindow().getDecorView();
+                        View panel = decor.findViewWithTag("dialog-panel");
+                        View preview = decor.findViewWithTag("text-size-preview");
+                        if (panel.getBackground().getAlpha() != 0 || preview.isShown()
+                                || !findSeekBar(decor).isShown()
+                                || ((ReaderOptions) field(screen, "options")).number("size", 0) != 21
+                                || (int) field(screen, "anchor") != anchor)
+                            throw new AssertionError("A held slider must reveal the page without saving or moving the anchor");
+                    });
+                    capture("type-drag-" + scenario);
+                    runOnMainSync(() -> moveSizeSlider(findSeekBar(dialog[0].getWindow().getDecorView()),
+                            pressed, MotionEvent.ACTION_UP, sliderPosition[0]));
+                    waitForIdleSync();
+                    if (((ReaderOptions) field(screen, "options")).number("size", 0) != 34)
+                        throw new AssertionError("Releasing the slider did not apply the preview");
+                    runOnMainSync(() -> {
+                        if (field(screen, pages ? "pageReader" : "body") != viewport || !viewport.isAttachedToWindow())
+                            throw new AssertionError("Committing text size replaced the visible reader");
+                    });
                     clickSystem("Increase Text size"); waitForIdleSync();
                     if (((ReaderOptions) field(screen, "options")).number("size", 0) != 35) throw new AssertionError("Size not applied");
                     runOnMainSync(() -> {
@@ -854,6 +898,11 @@ public class ReaderSmokeTest extends Instrumentation {
             prefs.edit().putString("options", saved).commit();
             shell("wm size 430x932"); shell("settings put system font_scale 1.0");
         }
+    }
+    private void moveSizeSlider(SeekBar slider, long pressed, int action, float x) {
+        MotionEvent event = MotionEvent.obtain(pressed, android.os.SystemClock.uptimeMillis(), action, x, slider.getHeight() / 2f, 0);
+        slider.dispatchTouchEvent(event);
+        event.recycle();
     }
     private SeekBar findSeekBar(View view) {
         if (view instanceof SeekBar slider) return slider;
@@ -1751,7 +1800,10 @@ public class ReaderSmokeTest extends Instrumentation {
                 runOnMainSync(() -> {
                     ViewGroup dock = (ViewGroup) field(opened, "footer");
                     ViewGroup actions = (ViewGroup) dock.getChildAt(dock.getChildCount() - 1);
-                    assertIconActions(actions, 2);
+                    assertIconActions(actions, 1);
+                    if (find(actions, opened.getString(R.string.rsvp_action)) == null)
+                        throw new AssertionError("Reading footer lost its labeled RSVP action");
+                    assertTouchTargets(actions);
                     for (int i = 0; i < actions.getChildCount(); i++) actions.getChildAt(i).setHovered(true);
                 });
                 capture("pages-hover-" + theme);
@@ -1889,6 +1941,7 @@ public class ReaderSmokeTest extends Instrumentation {
         int target = Math.round(48 * actions.getResources().getDisplayMetrics().density);
         int buttons = 0;
         for (int i = 0; i < actions.getChildCount(); i++) if (actions.getChildAt(i) instanceof Button button) {
+            if (actions.getContext().getString(R.string.rsvp_action).equals(button.getContentDescription())) continue;
             buttons++;
             if (button.getText().length() != 0 || TextUtils.isEmpty(button.getContentDescription())
                     || button.getWidth() < target || button.getHeight() < target

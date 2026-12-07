@@ -24,7 +24,9 @@ final class ReaderPages extends View {
     private final ArrayDeque<Integer> history = new ArrayDeque<>();
     private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private List<Page> pages = List.of();
-    private int anchor, end, generation, pendingTurn;
+    private int anchor, end, pendingTurn;
+    private volatile int generation;
+    private float previewSize = -1;
     private boolean loading;
     private boolean swipeCandidate;
     private float downX, downY;
@@ -125,17 +127,37 @@ final class ReaderPages extends View {
         }
     }
     private void render(int requested, boolean backwards, int direction) {
+        render(requested, backwards, direction, new TextPaint(paint), false);
+    }
+    void previewTextSize(int size) {
+        float pixels = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, getResources().getDisplayMetrics());
+        if (previewSize == pixels) return;
+        previewSize = pixels;
+        finishTurn();
+        TextPaint previewPaint = new TextPaint(paint);
+        previewPaint.setTextSize(pixels);
+        render(anchor, false, 0, previewPaint, true);
+    }
+    void applyTextSize(int size) {
+        previewSize = -1;
+        paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, getResources().getDisplayMetrics()));
+        finishTurn();
+        history.clear();
+        render(anchor, false, 0);
+    }
+    private void render(int requested, boolean backwards, int direction, TextPaint textPaint, boolean preview) {
         if (getWidth() == 0 || getHeight() == 0) return;
         int version = ++generation, width = pageWidth(), height = pageHeight(), count = columns();
         loading = true;
         worker.execute(() -> {
+            if (version != generation) return;
             List<Page> built = new ArrayList<>();
             int start = requested, next = requested;
             if (backwards) {
                 // Slice one bounded layout backwards: reflowing its suffix could change line breaks.
                 int from = Math.max(0, requested - 18000);
                 if (from > 0 && Character.isLowSurrogate(book.text().charAt(from))) from--;
-                StaticLayout previous = buildLayout(from, requested, width, height);
+                StaticLayout previous = buildLayout(from, requested, width, height, textPaint);
                 int line = previous.getLineCount();
                 for (int page = 0; page < count && line > 0; page++) {
                     int bottom = previous.getLineTop(line), first = line;
@@ -152,7 +174,8 @@ final class ReaderPages extends View {
                 for (int i = 0; i < count && next < book.text().length(); i++) {
                     int limit = Math.min(book.text().length(), next + 18000);
                     if (limit < book.text().length() && Character.isLowSurrogate(book.text().charAt(limit))) limit--;
-                    StaticLayout layout = buildLayout(next, limit, width, height);
+                    if (version != generation) return;
+                    StaticLayout layout = buildLayout(next, limit, width, height, textPaint);
                     int lines = 0;
                     while (lines < layout.getLineCount() && layout.getLineBottom(lines) <= height) lines++;
                     lines = Math.max(1, lines);
@@ -167,6 +190,10 @@ final class ReaderPages extends View {
                 if (version != generation || !isAttachedToWindow()) return;
                 List<Page> previous = pages;
                 pages = built; anchor = newStart; end = newEnd; loading = false;
+                if (preview) {
+                    invalidate();
+                    return;
+                }
                 if (direction != 0 && !previous.isEmpty() && android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     pageTurn = new PageTurn(previous, direction);
                     pageTurn.animator.start();
@@ -184,10 +211,10 @@ final class ReaderPages extends View {
         });
     }
     @android.annotation.SuppressLint("NewApi") // LineBreaker constants are inlined; APIs exist on 26.
-    private StaticLayout buildLayout(int from, int to, int width, int height) {
+    private StaticLayout buildLayout(int from, int to, int width, int height, TextPaint textPaint) {
         SpannableString text = style.apply(from, to);
         ReaderText.illustrate(book, text, from, width, height);
-        return StaticLayout.Builder.obtain(text, 0, text.length(), new TextPaint(paint), width)
+        return StaticLayout.Builder.obtain(text, 0, text.length(), new TextPaint(textPaint), width)
                 .setAlignment(options.number("alignment", 0) == 2 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL)
                 .setLineSpacing(0, options.number("line", 150) / 100f).setIncludePad(false)
                 .setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_HIGH_QUALITY)

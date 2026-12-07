@@ -78,6 +78,7 @@ final class ReaderDialogs {
                         super.onMeasure(width, MeasureSpec.makeMeasureSpec(Math.max(1, available), MeasureSpec.AT_MOST));
                     }
                 };
+                page.setTag("dialog-panel");
                 page.setOrientation(LinearLayout.VERTICAL);
                 var configuration = context.getResources().getConfiguration();
                 int inset = configuration.screenWidthDp >= 400 && backdrop == null ? 20 : 16;
