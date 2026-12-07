@@ -1487,6 +1487,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 shell("settings put global animator_duration_scale " + scale);
                 MainActivity activity = startStableMain(context);
                 try {
+                    View library = (View) field(activity, "root");
                     runOnMainSync(() -> {
                         View poster = activity.getWindow().getDecorView().findViewWithTag("book-poster");
                         if (poster == null || !poster.performClick()) throw new AssertionError("Book poster is not ready to open");
@@ -1494,14 +1495,10 @@ public class ReaderSmokeTest extends Instrumentation {
                         if ((opening != null) != (scale != 0))
                             throw new AssertionError("Book opening did not follow Android's animation setting");
                         if (opening != null) {
-                            View decor = activity.getWindow().getDecorView();
-                            var pixel = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888);
-                            var frame = new android.graphics.Canvas(pixel);
-                            frame.translate(-decor.getWidth() / 2f, -decor.getHeight() * .7f);
-                            opening.draw(frame);
-                            int alpha = android.graphics.Color.alpha(pixel.getPixel(0, 0));
-                            pixel.recycle();
-                            if (alpha != 255) throw new AssertionError("The library must remain visible outside the selected cover");
+                            View next = (View) field(activity, "root");
+                            if (!library.isAttachedToWindow() || library.getParent() != next.getParent()
+                                    || library.getAlpha() != 1f || next.getAlpha() != 0f)
+                                throw new AssertionError("The library must stay visible while preparing the reader");
                         }
                     });
                     awaitField(activity, "reading");
@@ -1513,6 +1510,12 @@ public class ReaderSmokeTest extends Instrumentation {
                         if (!done) Thread.sleep(20);
                     }
                     if (!done) throw new AssertionError("Book opening overlay outlived the reader entrance");
+                    runOnMainSync(() -> {
+                        View next = (View) field(activity, "root");
+                        if (library.isAttachedToWindow() || !next.isAttachedToWindow()
+                                || next.getAlpha() != 1f || next.getClipBounds() != null)
+                            throw new AssertionError("The completed opening must leave the reader fully visible");
+                    });
                 } finally { runOnMainSync(activity::finish); }
             }
         } finally {

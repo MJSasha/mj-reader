@@ -2,174 +2,135 @@ package com.mjreader;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.ObjectAnimator;
+import android.animation.RectEvaluator;
 import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.ColorFilter;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.graphics.RectF;
-import android.graphics.drawable.Drawable;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.PathInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import java.util.function.Consumer;
 
-/** Expands the selected cover into a mask over the already laid-out reader. */
-final class BookOpening extends Drawable {
-    private static final int DURATION_MS = 340;
-    private static final int LOADING_WAIT_MS = 240;
-    private static final int MAX_SNAPSHOT_EDGE = 960;
+/** Reveals the finished reader from the tapped cover while keeping the library on screen. */
+final class BookOpening {
+    private static final int PREPARE_MS = 300;
+    private static final int DURATION_MS = 300;
+    private static final int COVER_FADE_MS = 180;
+    private static final int MAX_COVER_EDGE = 384;
+    private static final PathInterpolator MOTION = new PathInterpolator(.25f, .1f, .25f, 1f);
 
-    private final ViewGroup decor;
-    private final Bitmap library;
-    private final RectF libraryBounds;
-    private final RectF source;
-    private final Rect sourcePixels;
+    private final FrameLayout host;
+    private final View library, blocker;
+    private final ImageView artwork;
+    private final Rect source;
     private final Consumer<BookOpening> finished;
-    private final RectF frame = new RectF();
-    private final RectF artwork = new RectF();
-    private final RectF destination = new RectF();
-    private final Path clip = new Path();
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final float cornerRadius;
-    private final Runnable giveWayToLoading = this::cancel;
-    private ValueAnimator animator;
-    private float progress;
-    private int paper;
+    private final Runnable loadingTimeout = this::cancel;
+    private View reader;
     private boolean active = true;
+    private ObjectAnimator clipAnimation;
 
-    static BookOpening start(ViewGroup decor, View library, View cover, Consumer<BookOpening> finished) {
-        if (!ValueAnimator.areAnimatorsEnabled() || !cover.isShown() || !library.isLaidOut()) return null;
+    static BookOpening start(View library, View cover, Consumer<BookOpening> finished) {
+        if (!ValueAnimator.areAnimatorsEnabled() || !cover.isShown() || !library.isLaidOut()
+                || !(library.getParent() instanceof FrameLayout host)) return null;
         Rect visible = new Rect();
         if (!cover.getLocalVisibleRect(visible) || visible.width() * 3 < cover.getWidth() * 2
-                || visible.height() * 3 < cover.getHeight() * 2) return null;
-        RectF libraryBounds = inDecor(decor, library, new Rect(0, 0, library.getWidth(), library.getHeight()));
-        RectF source = inDecor(decor, cover, visible);
-        if (!source.intersect(libraryBounds)) return null;
-        float scale = Math.min(1f, MAX_SNAPSHOT_EDGE / Math.max(libraryBounds.width(), libraryBounds.height()));
-        Bitmap snapshot = Bitmap.createBitmap(Math.max(1, Math.round(libraryBounds.width() * scale)),
-                Math.max(1, Math.round(libraryBounds.height() * scale)), Bitmap.Config.ARGB_8888);
-        Canvas capture = new Canvas(snapshot);
-        capture.scale(snapshot.getWidth() / libraryBounds.width(), snapshot.getHeight() / libraryBounds.height());
-        // A tap can still be in its pressed state when Android dispatches performClick.
+                || visible.height() * 3 < cover.getHeight() * 2 || visible.isEmpty()) return null;
+        float scale = Math.min(1f, MAX_COVER_EDGE / (float) Math.max(visible.width(), visible.height()));
+        Bitmap bitmap = Bitmap.createBitmap(Math.max(1, Math.round(visible.width() * scale)),
+                Math.max(1, Math.round(visible.height() * scale)), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.scale(bitmap.getWidth() / (float) visible.width(), bitmap.getHeight() / (float) visible.height());
+        canvas.translate(-visible.left, -visible.top);
         for (View view = cover; view != library && view != null;
              view = view.getParent() instanceof View parent ? parent : null) {
             if (view.isPressed()) view.setPressed(false);
         }
-        library.draw(capture);
-        BookOpening motion = new BookOpening(decor, snapshot, libraryBounds, source, finished);
-        decor.getOverlay().add(motion);
-        decor.postDelayed(motion.giveWayToLoading, LOADING_WAIT_MS);
-        return motion;
+        cover.draw(canvas);
+        int[] hostPosition = new int[2], coverPosition = new int[2];
+        host.getLocationOnScreen(hostPosition);
+        cover.getLocationOnScreen(coverPosition);
+        visible.offset(coverPosition[0] - hostPosition[0], coverPosition[1] - hostPosition[1]);
+        return new BookOpening(host, library, bitmap, visible, finished);
     }
 
-    private BookOpening(ViewGroup decor, Bitmap library, RectF libraryBounds, RectF source,
-                        Consumer<BookOpening> finished) {
-        this.decor = decor;
+    private BookOpening(FrameLayout host, View library, Bitmap bitmap, Rect source, Consumer<BookOpening> finished) {
+        this.host = host;
         this.library = library;
-        this.libraryBounds = libraryBounds;
         this.source = source;
         this.finished = finished;
-        cornerRadius = 16 * decor.getResources().getDisplayMetrics().density;
-        float scaleX = library.getWidth() / libraryBounds.width();
-        float scaleY = library.getHeight() / libraryBounds.height();
-        sourcePixels = new Rect((int) ((source.left - libraryBounds.left) * scaleX),
-                (int) ((source.top - libraryBounds.top) * scaleY),
-                (int) Math.ceil((source.right - libraryBounds.left) * scaleX),
-                (int) Math.ceil((source.bottom - libraryBounds.top) * scaleY));
-        sourcePixels.intersect(0, 0, library.getWidth(), library.getHeight());
-        setBounds(0, 0, decor.getWidth(), decor.getHeight());
+        library.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        artwork = new ImageView(host.getContext());
+        artwork.setImageBitmap(bitmap);
+        artwork.setScaleType(ImageView.ScaleType.FIT_XY);
+        artwork.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        artwork.setVisibility(View.INVISIBLE);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(source.width(), source.height(),
+                Gravity.TOP | Gravity.LEFT);
+        position.leftMargin = source.left;
+        position.topMargin = source.top;
+        host.addView(artwork, position);
+        blocker = new View(host.getContext());
+        blocker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        blocker.setClickable(true);
+        host.addView(blocker, new FrameLayout.LayoutParams(-1, -1));
+        host.postDelayed(loadingTimeout, PREPARE_MS);
     }
 
-    void reveal(View reader, ReaderOptions options) {
-        if (!active || animator != null) return;
-        if (!ValueAnimator.areAnimatorsEnabled() || !reader.isLaidOut()) { cancel(); return; }
-        decor.removeCallbacks(giveWayToLoading);
-        destination.set(inDecor(decor, reader, new Rect(0, 0, reader.getWidth(), reader.getHeight())));
-        paper = options.background();
-        animator = ValueAnimator.ofFloat(0f, 1f);
-        animator.setDuration(DURATION_MS);
-        animator.setInterpolator(new PathInterpolator(.25f, 0f, .22f, 1f));
-        animator.addUpdateListener(value -> {
-            progress = (float) value.getAnimatedValue();
-            invalidateSelf();
-        });
-        animator.addListener(new AnimatorListenerAdapter() {
+    void attach(View content) {
+        if (reader != null) host.removeView(reader);
+        reader = content;
+        reader.setAlpha(0f);
+        reader.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        host.addView(reader, host.indexOfChild(artwork), new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    void reveal() {
+        if (!active || clipAnimation != null) return;
+        if (!ValueAnimator.areAnimatorsEnabled() || reader == null || !reader.isLaidOut()) { cancel(); return; }
+        host.removeCallbacks(loadingTimeout);
+        // The clip exposes the laid-out text without scaling it or redrawing the library.
+        reader.setClipBounds(source);
+        reader.setAlpha(1f);
+        Rect destination = new Rect(0, 0, reader.getWidth(), reader.getHeight());
+        clipAnimation = ObjectAnimator.ofObject(reader, "clipBounds", new RectEvaluator(new Rect()),
+                source, destination);
+        clipAnimation.setDuration(DURATION_MS);
+        clipAnimation.setInterpolator(MOTION);
+        clipAnimation.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) { cancel(); }
         });
-        animator.start();
+        clipAnimation.start();
+        artwork.setVisibility(View.VISIBLE);
+        float centerX = host.getWidth() / 2f, centerY = host.getHeight() / 2f;
+        artwork.animate().translationX((centerX - source.exactCenterX()) * .35f)
+                .translationY((centerY - source.exactCenterY()) * .35f).scaleX(1.2f).scaleY(1.2f).alpha(0f)
+                .setDuration(COVER_FADE_MS).setInterpolator(MOTION);
     }
 
     void cancel() {
         if (!active) return;
         active = false;
-        decor.removeCallbacks(giveWayToLoading);
-        if (animator != null) {
-            animator.removeAllListeners();
-            animator.cancel();
+        host.removeCallbacks(loadingTimeout);
+        artwork.animate().cancel();
+        if (clipAnimation != null) {
+            clipAnimation.removeAllListeners();
+            clipAnimation.cancel();
         }
-        decor.getOverlay().remove(this);
+        host.removeView(blocker);
+        host.removeView(artwork);
+        if (reader != null) {
+            reader.setAlpha(1f);
+            reader.setClipBounds(null);
+            reader.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            host.removeView(library);
+        } else {
+            library.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        }
         finished.accept(this);
     }
-
-    @Override public void draw(Canvas canvas) {
-        paint.setAlpha(255);
-        if (progress <= 0) {
-            canvas.drawBitmap(library, null, libraryBounds, paint);
-            return;
-        }
-        frame.set(mix(source.left, destination.left), mix(source.top, destination.top),
-                mix(source.right, destination.right), mix(source.bottom, destination.bottom));
-        float radius = cornerRadius * (1f - progress);
-        clip.reset();
-        clip.addRoundRect(frame, radius, radius, Path.Direction.CW);
-        int saved = canvas.save();
-        canvas.clipOutPath(clip);
-        float libraryAlpha = 1f - phase(.42f, .94f);
-        if (libraryAlpha < 1f) {
-            paint.setColor(paper);
-            canvas.drawRect(libraryBounds, paint);
-            paint.setAlpha(Math.round(255 * libraryAlpha));
-        }
-        canvas.drawBitmap(library, null, libraryBounds, paint);
-        canvas.restoreToCount(saved);
-
-        // Let the cover clear to paper before beginning to reveal the reader text.
-        float paperAlpha = 1f - phase(.7f, .98f);
-        if (paperAlpha == 0f) return;
-        saved = canvas.save();
-        canvas.clipPath(clip);
-        paint.setColor(paper);
-        paint.setAlpha(Math.round(255 * paperAlpha));
-        canvas.drawRect(frame, paint);
-        float coverAlpha = 1f - phase(0f, .48f);
-        if (coverAlpha > 0f) {
-            paint.setAlpha(Math.round(255 * coverAlpha));
-            float scale = Math.max(frame.width() / sourcePixels.width(), frame.height() / sourcePixels.height());
-            float halfWidth = sourcePixels.width() * scale / 2f, halfHeight = sourcePixels.height() * scale / 2f;
-            artwork.set(frame.centerX() - halfWidth, frame.centerY() - halfHeight,
-                    frame.centerX() + halfWidth, frame.centerY() + halfHeight);
-            canvas.drawBitmap(library, sourcePixels, artwork, paint);
-        }
-        canvas.restoreToCount(saved);
-    }
-
-    private static RectF inDecor(ViewGroup decor, View view, Rect rect) {
-        int[] origin = new int[2], position = new int[2];
-        decor.getLocationOnScreen(origin);
-        view.getLocationOnScreen(position);
-        RectF bounds = new RectF(rect);
-        bounds.offset(position[0] - origin[0], position[1] - origin[1]);
-        return bounds;
-    }
-
-    private float mix(float from, float to) { return from + (to - from) * progress; }
-    private float phase(float start, float end) { return Math.max(0f, Math.min(1f, (progress - start) / (end - start))); }
-
-    @Override public void setAlpha(int alpha) { }
-    @Override public void setColorFilter(ColorFilter filter) { }
-    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
 }

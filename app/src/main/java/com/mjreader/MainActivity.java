@@ -412,7 +412,8 @@ public class MainActivity extends Activity {
             return insets;
         });
         if (startup == null) {
-            setContentView(root);
+            if (enteringBook && bookOpening != null) bookOpening.attach(root);
+            else setContentView(root);
             applySystemBarAppearance();
         } else {
             ViewGroup host = (ViewGroup) startup.getParent();
@@ -1262,7 +1263,7 @@ public class MainActivity extends Activity {
         reading = null;
         options = ReaderOptions.load(prefs, book.id());
         if (cover != null && startup == null) {
-            bookOpening = BookOpening.start((ViewGroup) getWindow().getDecorView(), root, cover, opening -> {
+            bookOpening = BookOpening.start(root, cover, opening -> {
                 if (bookOpening == opening) bookOpening = null;
             });
         }
@@ -1292,7 +1293,7 @@ public class MainActivity extends Activity {
         if (bookOpening != null) bookOpening.cancel();
     }
     private void revealBookOpening(View viewport) {
-        if (bookOpening != null && viewport.isLaidOut()) bookOpening.reveal(root, options);
+        if (bookOpening != null && viewport.isLaidOut()) bookOpening.reveal();
     }
     private void reader() { reader(false); }
     private void reader(boolean enteringBook) {
