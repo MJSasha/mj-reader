@@ -1,5 +1,7 @@
 <resources>
     <string name="library">Library</string>
+    <string name="home">Home</string>
+    <string name="my_library">My library</string>
     <string name="search">Search</string>
     <string name="downloads">Downloads</string>
     <string name="settings">Settings</string>

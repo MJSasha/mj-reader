@@ -1,5 +1,7 @@
 <resources>
     <string name="library">Библиотека</string>
+    <string name="home">Главная</string>
+    <string name="my_library">Моя библиотека</string>
     <string name="search">Поиск</string>
     <string name="downloads">Загрузки</string>
     <string name="settings">Настройки</string>

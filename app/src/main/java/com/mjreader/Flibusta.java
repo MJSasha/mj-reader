@@ -15,7 +15,11 @@ final class Flibusta {
     record Details(String language, String publisher, String issued, String identifier, List<String> genres, String size, long downloads) {}
     record Acquisition(String url, String format) {}
     record Entry(String title, String author, String summary, String url, String format, boolean book, Details details,
-                 List<Acquisition> alternatives) {
+                 List<Acquisition> alternatives, String cover) {
+        Entry(String title, String author, String summary, String url, String format, boolean book, Details details,
+              List<Acquisition> alternatives) {
+            this(title, author, summary, url, format, book, details, alternatives, "");
+        }
         Entry(String title, String author, String summary, String url, String format, boolean book) {
             this(title, author, summary, url, format, book, List.of());
         }
@@ -199,10 +203,14 @@ final class Flibusta {
             List<String> names = new ArrayList<>(); for (Element person : children(node, "author")) names.add(text(person, "name"));
             author = String.join(", ", names);
             Map<String, Acquisition> acquisitions = new HashMap<>();
-            String navigation = ""; boolean book = false;
+            String navigation = "", image = "", thumbnail = ""; boolean book = false;
             for (Element link : children(node, "link")) {
                 String type = link.getAttribute("type").split(";", 2)[0].trim().toLowerCase(Locale.ROOT), rel = link.getAttribute("rel");
-                if (rel.startsWith("http://opds-spec.org/acquisition")) {
+                if (rel.equals("http://opds-spec.org/image/thumbnail") || rel.equals("http://opds-spec.org/thumbnail")) {
+                    if (thumbnail.isEmpty()) thumbnail = feedLink(base, link.getAttribute("href"));
+                } else if (rel.equals("http://opds-spec.org/image") || rel.equals("http://opds-spec.org/cover")) {
+                    if (image.isEmpty()) image = feedLink(base, link.getAttribute("href"));
+                } else if (rel.startsWith("http://opds-spec.org/acquisition")) {
                     book = true;
                     // Buying/borrowing links may lead to HTML forms, not a book file.
                     if (!(rel.equals("http://opds-spec.org/acquisition") || rel.equals("http://opds-spec.org/acquisition/open-access"))) continue;
@@ -236,11 +244,12 @@ final class Flibusta {
             Details details = new Details(language, dcText(node, "publisher"), issued, dcText(node, "identifier"),
                     List.copyOf(genres), summaryValue(summary, "Размер|Size"), downloads);
             List<Acquisition> links = new ArrayList<>();
+            String cover = thumbnail.isEmpty() ? image : thumbnail;
             for (String format : List.of("epub", "fb2", "txt")) if (acquisitions.containsKey(format)) links.add(acquisitions.get(format));
             if (!links.isEmpty()) {
                 Acquisition primary = links.remove(0);
-                entries.add(new Entry(title, author, summary, primary.url(), primary.format(), true, details, List.copyOf(links)));
-            } else if (book) entries.add(new Entry(title, author, summary, "", "", true, details));
+                entries.add(new Entry(title, author, summary, primary.url(), primary.format(), true, details, List.copyOf(links), cover));
+            } else if (book) entries.add(new Entry(title, author, summary, "", "", true, details, List.of(), cover));
             else if (!navigation.isEmpty()) entries.add(new Entry(title, author, summary, navigation, "", false, details));
         }
         return new Feed(text(root, "title"), entries, next);
@@ -304,7 +313,7 @@ final class Flibusta {
     static HttpURLConnection open(String address, ConnectionObserver observer) throws IOException {
         return open(address, observer, 15000);
     }
-    private static HttpURLConnection open(String address, ConnectionObserver observer, int readTimeout) throws IOException {
+    static HttpURLConnection open(String address, ConnectionObserver observer, int readTimeout) throws IOException {
         for (int redirects = 0; redirects < 6; redirects++) {
             HttpURLConnection connection = (HttpURLConnection) https(address).openConnection();
             connection.setConnectTimeout(4000); connection.setReadTimeout(readTimeout); connection.setInstanceFollowRedirects(false);

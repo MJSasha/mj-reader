@@ -113,6 +113,7 @@ final class CatalogCheck {
                     && redirected.next().equals(origin + "/redirected/opds/search?page=2"), "Resolve feed links from the final URL");
             var first = failover.feed().entries().get(0);
             require(first.book() && first.format().equals("epub") && first.author().equals("MJReader"), "OPDS EPUB preference and author");
+            require(first.cover().equals(origin + "/catalog-cover.png"), "OPDS thumbnails take precedence over full-size covers");
             require(first.alternatives().equals(List.of(new Flibusta.Acquisition(origin + "/not-used.fb2", "fb2"))),
                     "Keep the advertised FB2 alongside EPUB");
             Flibusta.Entry fb2Entry = null;
@@ -186,7 +187,17 @@ final class CatalogCheck {
                 require(pagingRetryObserved, "Pagination failure exposes a Retry action");
                 require(((List<?>) field(screen, "entries")).size() == 3 && field(screen, "root") == listRoot, "Infinite paging appends without rebuilding screen");
                 require(((Flibusta.Entry) ((List<?>) field(screen, "entries")).get(0)).details().downloads() == 5000, "New pages participate in download sorting");
-                test.runOnMainSync(() -> ((ListView) uncheckedField(screen, "resultsList")).setSelection(0)); test.waitForIdleSync(); capture("catalog-results-" + theme);
+                test.runOnMainSync(() -> ((ListView) uncheckedField(screen, "resultsList")).setSelection(0)); test.waitForIdleSync();
+                boolean[] coverVisible = {false};
+                for (int attempt = 0; attempt < 50 && !coverVisible[0]; attempt++) {
+                    test.runOnMainSync(() -> {
+                        ImageView artwork = screen.getWindow().getDecorView().findViewWithTag("catalog-cover");
+                        coverVisible[0] = artwork != null && artwork.getDrawable() instanceof android.graphics.drawable.BitmapDrawable;
+                    });
+                    if (!coverVisible[0]) Thread.sleep(100);
+                }
+                require(coverVisible[0], "Search paints the advertised OPDS cover");
+                capture("catalog-results-" + theme);
                 test.runOnMainSync(() -> invoke(screen, "bookDetails", new Class[]{Flibusta.Entry.class}, first)); test.waitForIdleSync(); capture("catalog-book-" + theme);
                 test.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); test.waitForIdleSync();
                 if (theme == 0) {
@@ -356,6 +367,14 @@ final class CatalogCheck {
             if (path.equals("/good/opds/unavailable")) status = 404;
             if (path.contains("page=2") && path.startsWith("/good/") && failNextPage.getAndSet(false)) status = 404;
             byte[] data = path.equals("/broken.txt") ? "The lighthouse transfer recovered.".getBytes(StandardCharsets.UTF_8) : path.equals("/book.fb2") ? fb2() : path.equals("/book.epub") ? epub : path.equals("/slow.txt") ? slow : feed(origin, path.contains("page=2")).getBytes(StandardCharsets.UTF_8);
+            if (path.equals("/catalog-cover.png")) {
+                Bitmap poster = Bitmap.createBitmap(80, 120, Bitmap.Config.ARGB_8888);
+                poster.eraseColor(0xff805bc0);
+                ByteArrayOutputStream png = new ByteArrayOutputStream();
+                poster.compress(Bitmap.CompressFormat.PNG, 100, png);
+                poster.recycle();
+                data = png.toByteArray();
+            }
             if (path.endsWith("searchTerm=author+fixture")) {
                 String body = "";
                 if (path.contains("searchType=authors")) {
@@ -367,7 +386,8 @@ final class CatalogCheck {
             if (path.startsWith("/redirected/opds/")) data = ("<feed xmlns='http://www.w3.org/2005/Atom'>"
                     + "<link rel='next' href='?page=2'/><entry><title>Redirected</title>"
                     + "<link rel='http://opds-spec.org/acquisition' type='text/plain' href='local.txt'/></entry></feed>").getBytes(StandardCharsets.UTF_8);
-            String mime = path.endsWith("fb2") ? "application/fb2+zip" : path.endsWith("epub") ? "application/epub+zip" : path.endsWith("txt") ? "text/plain" : "application/atom+xml";
+            String mime = path.endsWith(".png") ? "image/png" : path.endsWith("fb2") ? "application/fb2+zip"
+                    : path.endsWith("epub") ? "application/epub+zip" : path.endsWith("txt") ? "text/plain" : "application/atom+xml";
             OutputStream output = socket.getOutputStream(); output.write(("HTTP/1.1 " + status + " Test\r\nContent-Type: " + mime + "\r\nContent-Length: " + data.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             if (path.equals("/broken.txt") && brokenTransfers.getAndIncrement() == 0) { output.write(data, 0, 5); output.flush(); return; }
             for (int pos = 0; pos < data.length; pos += 4096) { output.write(data, pos, Math.min(4096, data.length - pos)); output.flush(); if (path.equals("/slow.txt")) Thread.sleep(25); }
@@ -376,7 +396,9 @@ final class CatalogCheck {
     private String feed(String origin, boolean second) {
         String result = "<feed xmlns='http://www.w3.org/2005/Atom' xmlns:dc='http://purl.org/dc/terms/'><title>Книги для нового путешествия</title><link rel='next' href='?page=2'/><entry><title>Орбита из каталога</title><author><name>MJReader</name></author><dc:language>ru</dc:language><dc:publisher>MJReader Originals</dc:publisher><dc:issued>2026</dc:issued><dc:identifier>urn:mjreader:orbit</dc:identifier><category term='sf' label='Научная фантастика'/><content type='html'>История о маяке на орбите. Original bilingual test story.&lt;br/&gt;Язык: ru&lt;br/&gt;Размер: 564 Kb&lt;br/&gt;Скачиваний: 1 234&lt;br/&gt;</content><link rel='http://opds-spec.org/acquisition/open-access' type='application/fb2+zip' href='/not-used.fb2'/><link rel='http://opds-spec.org/acquisition/open-access' type='application/epub+zip' href='" + origin + "/book.epub'/></entry><entry><title>Долгая история</title><author><name>MJReader</name></author><content>Скачиваний: 2500</content><link rel='http://opds-spec.org/acquisition/open-access' type='text/plain' href='" + origin + "/slow.txt'/></entry></feed>";
         if (second) result = result.replace("<link rel='next' href='?page=2'/>", "").replace("</feed>", "<entry><title>Новая история</title><author><name>MJReader</name></author><content>Скачиваний: 5000</content><link rel='http://opds-spec.org/acquisition/open-access' type='application/epub+zip' href='" + origin + "/book.epub?edition=2'/></entry></feed>");
-        return result;
+        String artwork = "<link rel='http://opds-spec.org/image' type='image/jpeg' href='/full-cover.jpg'/>"
+                + "<link rel='http://opds-spec.org/image/thumbnail' type='image/png' href='/catalog-cover.png'/>";
+        return result.replace("</entry>", artwork + "</entry>");
     }
     private byte[] fb2() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();

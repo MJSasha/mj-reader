@@ -463,8 +463,20 @@ public class ReaderSmokeTest extends Instrumentation {
                 var entries = (java.util.List<Flibusta.Entry>) field(first, "entries");
                 entries.add(new Flibusta.Entry("Saved result", "MJReader", "", "https://example.test/book.epub", "epub", true));
             });
-            clickTab(search, ReaderNavigation.Tab.DOWNLOADS);
-            clickTab(search, ReaderNavigation.Tab.SETTINGS);
+            clickTab(search, ReaderNavigation.Tab.LIBRARY);
+            awaitDestination(home, ReaderNavigation.Tab.LIBRARY);
+            click(home, "Library menu");
+            ActivityMonitor downloadsMonitor = addMonitor(CatalogActivity.class.getName(), null, false);
+            clickSystem("Downloads");
+            CatalogActivity downloads = (CatalogActivity) waitForMonitorWithTimeout(downloadsMonitor, 5000);
+            removeMonitor(downloadsMonitor);
+            if (downloads == null) throw new AssertionError("Downloads missing from the library menu");
+            awaitText(downloads, "Downloads");
+            if (downloads.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG) != null)
+                throw new AssertionError("Downloads must be a library subpage");
+            runOnMainSync(downloads::onBackPressed);
+            awaitDestination(home, ReaderNavigation.Tab.LIBRARY);
+            clickTab(home, ReaderNavigation.Tab.SETTINGS);
             awaitText(home, "Font & size");
             if (!((View) home.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.SETTINGS)).isSelected())
                 throw new AssertionError("Settings destination not selected");
@@ -1122,11 +1134,9 @@ public class ReaderSmokeTest extends Instrumentation {
                         throw new AssertionError("Catalog details must keep Download visible without scrolling");
                     waitForIdleSync(); capture("chrome-book-details-" + scenario);
                     clickSystem(russian ? "Закрыть" : "Close");
-                    clickTab(catalog, ReaderNavigation.Tab.DOWNLOADS);
-                    ViewGroup root = (ViewGroup) field(catalog, "root");
-                    TextView selected = find(root.getChildAt(root.getChildCount() - 1), russian ? "Загрузки" : "Downloads");
-                    if (!(boolean) field(catalog, "downloads") || !selected.isSelected()) throw new AssertionError("Downloads tab did not select");
-                    capture("chrome-downloads-" + scenario);
+                    if (find(catalog.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG),
+                            russian ? "Загрузки" : "Downloads") != null)
+                        throw new AssertionError("Downloads still present in top-level navigation");
                 } finally { runOnMainSync(catalog::finish); }
             }
         } finally {
@@ -1165,7 +1175,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (captureReaderPanel) {
                 LinearLayout root = (LinearLayout) field(screen, "root");
                 panelStates((LinearLayout) root.findViewWithTag(ReaderNavigation.TAG), 0, 1, "navigation-light",
-                        "library", "search", "downloads", "settings");
+                        "home", "search", "library", "settings");
                 panelStates((LinearLayout) root.getChildAt(0), 1, 1, "standard-light", "add");
             }
             runOnMainSync(() -> invoke(screen, "open", new Class[]{Books.Book.class, boolean.class}, demo.get(0), false));
@@ -1320,13 +1330,8 @@ public class ReaderSmokeTest extends Instrumentation {
                     runOnMainSync(() -> {
                         ViewGroup root = (ViewGroup) field(catalog, "root");
                         boolean russian = catalog.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
-                        Button browse = (Button) find(root, russian ? "Разделы каталога" : "Browse catalog");
-                        ReaderOptions theme = (ReaderOptions) field(catalog, "theme");
-                        var normal = (android.graphics.drawable.GradientDrawable) browse.getBackground().getCurrent();
-                        if (normal.getColor().getDefaultColor() != theme.surface()) throw new AssertionError("Browse lacks button surface");
-                        View byTitle = find(root, russian ? "Книги" : "Books");
-                        View byAuthor = find(root, russian ? "По автору" : "By author");
-                        if (byTitle.getHeight() != byAuthor.getHeight()) throw new AssertionError("Search scopes use different heights");
+                        View options = find(root, russian ? "Параметры поиска" : "Search options");
+                        if (options == null || !options.isClickable()) throw new AssertionError("Search options unreachable");
                     });
                     capture("narrow-catalog-" + scenario);
                     runOnMainSync(() -> invoke(catalog, "switchTab", new Class[]{boolean.class}, true)); waitForIdleSync();
@@ -1570,7 +1575,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (!loading[0]) throw new AssertionError("Slow startup must use the normal library loading indicator");
             capture("startup-slow-loading");
             gate.countDown();
-            awaitField(slow, "librarySearch");
+            awaitField(slow, "homeScroll");
         } finally { gate.countDown(); runOnMainSync(slow::finish); }
     }
     private void bookOpeningCheck(Context context) throws Exception {
@@ -1687,40 +1692,39 @@ public class ReaderSmokeTest extends Instrumentation {
         } finally { runOnMainSync(activity::finish); }
     }
     private void swipeNavigationCheck(MainActivity library) throws Exception {
-        clickTab(library, ReaderNavigation.Tab.LIBRARY);
+        clickTab(library, ReaderNavigation.Tab.HOME);
         swipeDestination(library, 0, .33f);
-        awaitDestination(library, ReaderNavigation.Tab.LIBRARY);
+        awaitDestination(library, ReaderNavigation.Tab.HOME);
         ActivityMonitor monitor = addMonitor(CatalogActivity.class.getName(), null, false);
         CatalogActivity catalog;
         try {
             swipeDestination(library, -.50f, 0);
             catalog = (CatalogActivity) waitForMonitorWithTimeout(monitor, 5000);
         } finally { removeMonitor(monitor); }
-        if (catalog == null) throw new AssertionError("A left swipe did not open Search from Library");
+        if (catalog == null) throw new AssertionError("A left swipe did not open Search from Home");
         try {
             awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
             runOnMainSync(() -> ((EditText) field(catalog, "input")).setText("A draft from Search"));
             swipeDestination(catalog, -.50f, 0);
-            awaitDestination(catalog, ReaderNavigation.Tab.DOWNLOADS);
-            swipeDestination(catalog, .50f, 0);
-            awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
-            if (!((EditText) field(catalog, "input")).getText().toString().equals("A draft from Search"))
-                throw new AssertionError("A destination swipe lost the search draft");
-            swipeDestination(catalog, .50f, 0);
             awaitDestination(library, ReaderNavigation.Tab.LIBRARY);
-            for (int i = 0; i < 100 && !catalog.isFinishing(); i++) Thread.sleep(20);
-            if (!catalog.isFinishing()) throw new AssertionError("A right swipe did not return from Search to Library");
-            runOnMainSync(() -> {
-                ViewGroup root = (ViewGroup) field(library, "root");
-                View dock = root.findViewWithTag(ReaderNavigation.TAG);
-                View content = ((ViewGroup) dock.getParent()).getChildAt(0);
-                ReaderNavigation.arrive(root, (View) field(library, "libraryList"), new ReaderNavigation.Motion(
-                        ReaderNavigation.Tab.SEARCH, true, android.os.SystemClock.uptimeMillis() - 90));
-                if (content.getTranslationX() >= -content.getWidth() * .2f || content.getTranslationY() != 0
-                        || root.getChildAt(0).getTranslationX() != content.getTranslationX()
-                        || dock.getTranslationX() != 0 || dock.getTranslationY() != 0)
-                    throw new AssertionError("A swipe must bring in content from the side while keeping the dock stationary");
-            });
+            CatalogActivity restored = openSearchTab(library);
+            try {
+                if (!((EditText) field(restored, "input")).getText().toString().equals("A draft from Search"))
+                    throw new AssertionError("A destination swipe lost the search draft");
+                swipeDestination(restored, .50f, 0);
+                awaitDestination(library, ReaderNavigation.Tab.HOME);
+                runOnMainSync(() -> {
+                    ViewGroup root = (ViewGroup) field(library, "root");
+                    View dock = root.findViewWithTag(ReaderNavigation.TAG);
+                    View content = ((ViewGroup) dock.getParent()).getChildAt(0);
+                    ReaderNavigation.arrive(root, (View) field(library, "homeScroll"), new ReaderNavigation.Motion(
+                            ReaderNavigation.Tab.SEARCH, true, android.os.SystemClock.uptimeMillis() - 90));
+                    if (content.getTranslationX() >= -content.getWidth() * .2f || content.getTranslationY() != 0
+                            || root.getChildAt(0).getTranslationX() != content.getTranslationX()
+                            || dock.getTranslationX() != 0 || dock.getTranslationY() != 0)
+                        throw new AssertionError("A swipe must bring in content from the side while keeping the dock stationary");
+                });
+            } finally { runOnMainSync(() -> { if (!restored.isFinishing()) restored.finish(); }); }
         } finally { runOnMainSync(() -> { if (!catalog.isFinishing()) catalog.finish(); }); }
     }
     private void swipeDestination(Activity activity, float horizontal, float vertical) {
@@ -2149,7 +2153,8 @@ public class ReaderSmokeTest extends Instrumentation {
         return startStableMain(context, false);
     }
     private MainActivity startStableMain(Context context, boolean launcher) throws Exception {
-        Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(CatalogActivity.EXTRA_LIBRARY, true);
         if (launcher) intent.setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         MainActivity initial = (MainActivity) startActivitySync(intent);
         MainActivity previous = null;
@@ -2255,7 +2260,7 @@ public class ReaderSmokeTest extends Instrumentation {
     private void assertChrome(Activity activity, ListView list) {
         runOnMainSync(() -> {
             View decor = activity.getWindow().getDecorView();
-            TextView title = activity instanceof MainActivity ? find(decor, activity.getString(R.string.startup_title))
+            TextView title = activity instanceof MainActivity ? decor.findViewWithTag("library-heading")
                     : decor.findViewWithTag("catalog-heading");
             android.graphics.Rect visible = new android.graphics.Rect();
             if (title == null || !title.getGlobalVisibleRect(visible) || visible.height() < title.getHeight())

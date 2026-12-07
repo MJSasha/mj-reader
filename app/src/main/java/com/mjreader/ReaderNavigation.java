@@ -44,8 +44,8 @@ final class ReaderNavigation {
     static final int MAX_WIDTH = 1040;
 
     enum Tab {
-        LIBRARY(R.string.library, "home-filled"), SEARCH(R.string.search, "search"),
-        DOWNLOADS(R.string.downloads, "download-filled"), SETTINGS(R.string.settings, "settings");
+        HOME(R.string.home, "home-filled"), SEARCH(R.string.search, "search"),
+        LIBRARY(R.string.my_library, "library"), SETTINGS(R.string.settings, "settings");
 
         final int title;
         final String icon;
@@ -107,7 +107,7 @@ final class ReaderNavigation {
         dock.setBackground(panel(context, theme, 22));
         for (Tab tab : Tab.values()) {
             var params = new LinearLayout.LayoutParams(0, dp(context, DOCK_HEIGHT), 1);
-            if (tab != Tab.LIBRARY) params.setMarginStart(dp(context, GAP));
+            if (tab != Tab.HOME) params.setMarginStart(dp(context, GAP));
             dock.addView(destination(context, theme, tab, selected, stage::select, false), params);
         }
         stage.addView(dock, new FrameLayout.LayoutParams(-1, dp(context, DOCK_HEIGHT), Gravity.BOTTOM));

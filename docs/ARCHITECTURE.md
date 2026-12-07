@@ -74,8 +74,9 @@ skip the custom banner.
 The navigation dock and text reader footer use the larger of the system bottom inset and 8 dp.
 At 600 dp width and 320 dp height, the top-level shell places a rail beside the masthead
 and content. Library and OPDS column counts use the space available beside the rail.
-The keyboard hides either navigation variant. Returning from the OPDS screen keeps the
-library shelf and scroll state. On short, wide windows, RSVP places the word and playback controls side by side.
+The keyboard hides either navigation variant. Home shows a small preview and My library owns
+shelf filters and scroll state. Downloads is a library child screen. Opening it preserves the
+separate OPDS search session. On short, wide windows, RSVP places the word and playback controls side by side.
 Columns depend on window width and font scale. Paged reading uses one page on phones
 and two pages from 640 dp of available reader width (more for large system fonts).
 Each page lays out at most 18k characters, and only visible illustrations decode pixels.
@@ -101,6 +102,8 @@ the override to restore shared values. Global settings provide the Updates entry
 Catalog reads use HTTPS with certificate verification. OPDS input is bounded and parsed
 using the shared XML protections. Only explicit EPUB/FB2/TXT acquisition links can be downloaded.
 The parser never executes a catalog page or book script.
+OPDS thumbnail and cover links are fetched on a separate background worker. Image bytes,
+decoded dimensions and the thumbnail memory cache are bounded.
 
 Known/user-validated mirrors participate in automatic fallback. Catalog requests give the preferred
 mirror a 600 ms head start, then race at most two requests; the first valid feed wins.
@@ -113,7 +116,7 @@ or fails. Pagination and the Authors scope read only their respective feed.
 Live availability is not guaranteed by a successful previous check.
 
 Downloads are serialized, capped at 32 MB and persisted. The download action starts the foreground
-service while the catalog is visible. On Android 13+, the Downloads tab can ask once for the optional
+service while the catalog is visible. On Android 13+, search can ask once for the optional
 notification permission after enqueueing and while it has focus. Tapping the progress notification opens
 Downloads. The service tries the
 advertised formats in preference order, with ready-made FB2 first for Flibusta acquisition links.
