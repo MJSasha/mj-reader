@@ -173,7 +173,7 @@ public class CatalogActivity extends Activity {
     private void cancel() { generation++; if (task != null) task.cancel(true); loadingMore = false; busy = false; pendingUrl = ""; message = feedTitle; render(); }
     private String base() { String value = prefs.getString("catalog", "auto"); return value.equals("auto") ? Flibusta.mirrors(prefs).get(0) : value; }
     private void render() {
-        resultColumns = usableWidth() >= 640 && getResources().getConfiguration().fontScale < 1.6f ? 2 : 1;
+        resultColumns = usableWidth() >= 600 && getResources().getConfiguration().fontScale < 1.6f ? 2 : 1;
         input = null; resultsList = null; downloadsList = null; adapter = null; loadingLabel = null; resultStatus = null; pagingFooter = null;
         root = column(); root.setBackgroundColor(theme.background());
         ReaderOptions.observeWindow(root, () -> { if (!isDestroyed()) { rememberQuery(); rememberScroll(); render(); } });
@@ -192,6 +192,7 @@ public class CatalogActivity extends Activity {
             mast.addView(iconButton(tr("Назад", "Back"), "back", this::back)); space(mast);
         }
         TextView title = text(getString(downloads ? R.string.downloads : R.string.search), 28, theme.ink());
+        title.setTag("catalog-heading");
         title.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         mast.addView(title, weight());

@@ -2019,9 +2019,9 @@ public class ReaderSmokeTest extends Instrumentation {
     }
     private void assertChrome(Activity activity, ListView list) {
         runOnMainSync(() -> {
-            String heading = activity instanceof MainActivity ? activity.getString(R.string.startup_title)
-                    : activity.getString(R.string.search);
-            TextView title = find(activity.getWindow().getDecorView(), heading);
+            View decor = activity.getWindow().getDecorView();
+            TextView title = activity instanceof MainActivity ? find(decor, activity.getString(R.string.startup_title))
+                    : decor.findViewWithTag("catalog-heading");
             android.graphics.Rect visible = new android.graphics.Rect();
             if (title == null || !title.getGlobalVisibleRect(visible) || visible.height() < title.getHeight())
                 throw new AssertionError("Masthead scrolled away");
@@ -2032,8 +2032,12 @@ public class ReaderSmokeTest extends Instrumentation {
             var config = activity.getResources().getConfiguration();
             if (config.screenWidthDp >= 600 && config.screenHeightDp >= 480) {
                 if (body[1] < top[1] + title.getHeight() || body[0] < bottom[0] + dock.getWidth()
-                        || dock.getVisibility() != View.VISIBLE || dock.getHeight() <= dock.getWidth())
-                    throw new AssertionError("Wide navigation must reserve a rail beside both heading and list");
+                        || dock.getVisibility() != View.VISIBLE || dock.getHeight() <= dock.getWidth()) {
+                    throw new AssertionError("Wide navigation must reserve a rail beside both heading and list. Title bottom="
+                            + (top[1] + title.getHeight()) + ", list=" + java.util.Arrays.toString(body)
+                            + ", rail=" + java.util.Arrays.toString(bottom) + " " + dock.getWidth() + "×" + dock.getHeight()
+                            + ", visibility=" + dock.getVisibility());
+                }
                 for (ReaderNavigation.Tab tab : ReaderNavigation.Tab.values()) {
                     View action = dock.findViewWithTag(tab);
                     if (action == null || !action.isFocusable() || action.getContentDescription() == null)

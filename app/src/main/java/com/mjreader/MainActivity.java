@@ -874,12 +874,14 @@ public class MainActivity extends Activity {
         detail.setPadding(dp(12), tile ? dp(12) : 0, tile ? dp(8) : 0, tile ? dp(4) : 0);
         TextView titleView = label(title(book), tile ? 16 : 18, options.ink());
         titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        if (tile) { titleView.setLines(2); titleView.setEllipsize(TextUtils.TruncateAt.END); }
+        if (tile) { titleView.setMaxLines(2); titleView.setEllipsize(TextUtils.TruncateAt.END); }
         detail.addView(titleView);
-        gap(detail, 4);
         TextView authorView = label(author(book), 13, options.muted());
         if (tile) { authorView.setSingleLine(true); authorView.setEllipsize(TextUtils.TruncateAt.END); }
-        detail.addView(authorView);
+        if (!author(book).isBlank()) {
+            gap(detail, 4);
+            detail.addView(authorView);
+        }
         if (deleted) {
             info.addView(detail, weight());
             card.addView(info);
