@@ -34,7 +34,8 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 
 [Moon+ Reader](https://www.moondownload.com/) informed hyphenation, paragraph spacing and optional volume-key paging. [ReadEra](https://readera.org/index.html) informed quick bookmarks and saved quotes. MJReader's quote action currently targets a paragraph through its own dialog. The estimate starts at 250 words/min and uses the measured reading pace once enough foreground text reading has been observed.
 
-- App updates use the shared colors, outline icons, tonal feedback and accessible switch drawing. A scrolling update screen keeps notes/actions reachable on short windows; install and unknown-source permission remain explicit native Android steps.
+- App updates follow the MJWatch mobile layout with the MJReader palette. Place the installed version, check settings, releases link and offered version in that order. Give user-started downloads a progress dialog and verified APKs a ready prompt. Android owns permission and installation confirmation.
+- List named collections directly inside Shelves. The book menu opens a checkbox list with immediate saves. Keep infrequent book maintenance under Manage book.
 
 - Catalog cards limit previews to two lines, combine supplied file facts, and put Details / Download in one row; windows narrower than 400 dp or font scale 1.6 and above stack those actions. Completed downloads hide transfer meters. Empty catalog/download screens provide a direct browse action. The reader chapter header opens contents; header actions have explicit 8 dp gaps.
 

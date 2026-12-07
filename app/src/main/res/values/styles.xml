@@ -6,6 +6,10 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
+    <style name="AppTheme.Update" parent="AppTheme">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
     <style name="AppTheme.Launch" parent="AppTheme">
         <item name="android:windowBackground">@drawable/startup_background</item>
     </style>

@@ -26,6 +26,15 @@ public class MainActivity extends Activity {
     private boolean libraryLoaded;
     private String pendingDownloadBook;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean checkingUpdate, updateTouchHeld, updateKeyHeld;
+    private LinearLayout libraryUpdate;
+    private final Runnable dailyUpdateOffer = this::offerUpdateIfIdle;
+    private final SharedPreferences.OnSharedPreferenceChangeListener updateChanges = (prefs, key) -> {
+        if ("release".equals(key) || "verified".equals(key) || "download".equals(key)) {
+            queueUpdateOffer();
+            if (!isDestroyed() && this.current == null && !this.settingsOpen && libraryUpdate != null) refreshLibraryUpdate();
+        }
+    };
     private ReadingPace readingPace = new ReadingPace(0, 0);
     private final Runnable sampleScrollPace = () -> {
         if (measureReadingAdvance(false)) updateTextProgress();
@@ -112,6 +121,9 @@ public class MainActivity extends Activity {
         active = new java.lang.ref.WeakReference<>(this);
         importing = batchRunning;
         prefs = getSharedPreferences("reader", MODE_PRIVATE);
+        SharedPreferences updates = AppUpdates.prefs(this);
+        updates.registerOnSharedPreferenceChangeListener(updateChanges);
+        UpdateBackground.schedule(this, updates.getBoolean("automatic", true));
         loadReadingPace();
         store = new Books(this);
         IntentFilter downloadsFilter = new IntentFilter(getPackageName() + ".BOOKS_IMPORTED");
@@ -295,6 +307,7 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(state);
     }
     @Override protected void onPause() {
+        handler.removeCallbacks(dailyUpdateOffer);
         rebaseReadingPace(false);
         stopBookOpening();
         if (notePopup != null) notePopup.dismiss();
@@ -304,9 +317,12 @@ public class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused && prefs != null) loadReadingPace();
+        if (!focused) updateTouchHeld = updateKeyHeld = false;
+        queueUpdateOffer();
         rebaseReadingPace(focused && (pageReader != null ? pageReader.ready() : textScroll != null && !restoring));
     }
     @Override protected void onDestroy() {
+        AppUpdates.prefs(this).unregisterOnSharedPreferenceChangeListener(updateChanges);
         unregisterReceiver(downloadedBooks);
         handler.removeCallbacksAndMessages(null);
         worker.shutdown();
@@ -464,35 +480,64 @@ public class MainActivity extends Activity {
         }
     }
     private void automaticUpdates() {
-        if (!AppUpdates.automaticDue(this, System.currentTimeMillis())) return;
+        queueUpdateOffer();
+        if (checkingUpdate || !AppUpdates.automaticDue(this, System.currentTimeMillis())) return;
+        checkingUpdate = true;
         Context context = getApplicationContext();
         AppUpdates.WORKER.execute(() -> {
             try {
-                AppUpdates.Release update = AppUpdates.check(context);
-                if (update == null) return;
-                Intent offer = UpdateActivity.offer(this, update);
+                if (AppUpdates.prefs(context).getLong("download", -1) < 0) AppUpdates.check(context);
+            } catch (Exception ignored) {
+                // A failed automatic check must never interrupt reading.
+            } finally {
                 runOnUiThread(() -> {
-                    if (isDestroyed() || isFinishing() || current != null || settingsOpen || !hasWindowFocus()
-                            || !AppUpdates.prefs(this).getBoolean("automatic", true)
-                            || update.version().equals(AppUpdates.prefs(this).getString("announced", ""))) return;
-                    AppUpdates.prefs(this).edit().putString("announced", update.version()).apply();
-                    showUpdateOffer(update.version(), offer);
+                    checkingUpdate = false;
+                    queueUpdateOffer();
                 });
-            } catch (Exception ignored) { /* Offline reading never shows an update error. Manual checks can retry. */ }
+            }
         });
     }
+    private boolean canOfferUpdate() {
+        return libraryLoaded && current == null && !settingsOpen && startup == null && !importing
+                && !isDestroyed() && !isFinishing() && hasWindowFocus()
+                && !checkingUpdate && !updateTouchHeld && !updateKeyHeld
+                && AppUpdates.prefs(this).getBoolean("automatic", true)
+                && (root == null || root.getRootWindowInsets() == null
+                    || Build.VERSION.SDK_INT < 30 || !root.getRootWindowInsets().isVisible(WindowInsets.Type.ime()));
+    }
+    private void queueUpdateOffer() {
+        handler.removeCallbacks(dailyUpdateOffer);
+        if (canOfferUpdate()) handler.postDelayed(dailyUpdateOffer, 3000);
+    }
+    private void offerUpdateIfIdle() {
+        if (!canOfferUpdate()) return;
+        SharedPreferences updates = AppUpdates.prefs(this);
+        AppUpdates.Release release = AppUpdates.available(this);
+        long id = updates.getLong("download", -1);
+        long lastOffer = updates.getLong("lastDailyOffer", 0);
+        long now = System.currentTimeMillis();
+        if (release == null || id >= 0 && updates.getLong("verified", -1) != id
+                || lastOffer <= now && now - lastOffer < 24L * 60 * 60 * 1000) return;
+        try {
+            Intent offer = UpdateActivity.offer(this, release);
+            updates.edit().putLong("lastDailyOffer", now).apply();
+            showUpdateOffer(release.version(), offer);
+        } catch (org.json.JSONException ignored) { /* Invalid release metadata cannot be offered. */ }
+    }
     AlertDialog showUpdateOffer(String version, Intent offer) {
-        return dialogs().setTitle(tr("Доступно обновление ", "Update available ") + version)
-                .setMessage(tr("Android попросит подтвердить установку.", "Android will ask you to confirm installation."))
-                .setNegativeButton(tr("Позже", "Later"), null)
+        return dialogs().setTitle(tr("Обновить MJReader", "Update MJReader"))
+                .setMessage(tr("Доступна версия %s. Android попросит подтвердить установку.",
+                        "Version %s is available. Android will ask you to confirm installation.").replace("%s", version))
+                .setNegativeButton(tr("Позже", "Later"), (d, w) -> {})
+                .setProminentAction()
                 .setPositiveButton(tr("Обновить", "Update"), (d, w) -> startActivity(offer)).show();
     }
     private void library() {
-        if (startup == null) automaticUpdates();
         settingsOpen = false;
         settingsOverview = settingsFromOverview = false;
         pause();
         current = null;
+        if (startup == null) automaticUpdates();
         reading = null;
         fullscreen = false;
         options = ReaderOptions.load(prefs, null);
@@ -574,6 +619,9 @@ public class MainActivity extends Activity {
         libraryHeader.addView(searchRow, matchWrap());
         gap(libraryHeader, 4);
         libraryList.addHeaderView(libraryHeader, null, false);
+        libraryUpdate = column();
+        libraryList.addFooterView(libraryUpdate, null, false);
+        refreshLibraryUpdate();
         adapter = new BookAdapter();
         libraryList.setAdapter(adapter);
         LinearLayout body = column();
@@ -583,6 +631,7 @@ public class MainActivity extends Activity {
             query = librarySearch.getText().toString();
             clear.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
             updateResumeVisibility();
+            refreshLibraryUpdate();
             libraryRow = 0;
             libraryBookIndex = -1; libraryOffset = 0;
             adapter.refresh();
@@ -610,6 +659,44 @@ public class MainActivity extends Activity {
             body.addView(status, matchWrap()); gap(body, 8);
         }
         ReaderNavigation.add(root, body, importing ? body : libraryList, options, ReaderNavigation.Tab.LIBRARY, this::navigate);
+    }
+    private void refreshLibraryUpdate() {
+        AppUpdates.Release update = filter.equals("all") && query.isBlank() ? AppUpdates.available(this) : null;
+        libraryUpdate.removeAllViews();
+        if (update == null) return;
+        gap(libraryUpdate, 12);
+        LinearLayout card = row();
+        card.setPadding(dp(20), dp(16), dp(20), dp(16));
+        card.setBackground(options.feature(getResources().getDisplayMetrics().density, 16));
+        ImageView symbol = new ImageView(this);
+        symbol.setImageDrawable(new ReaderIcon(this, "update", options.accent()));
+        symbol.setScaleType(ImageView.ScaleType.CENTER);
+        symbol.setBackground(shape(options.selection(), 16));
+        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        card.addView(symbol, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        LinearLayout identity = column();
+        identity.setPaddingRelative(dp(16), 0, 0, 0);
+        TextView title = label(tr("Доступно обновление", "Update available"), 20, options.ink());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        identity.addView(title);
+        identity.addView(label(updateBuild(update.version(), update.versionCode()), 14, options.muted()));
+        card.addView(identity, weight());
+        libraryUpdate.addView(card, matchWrap());
+        gap(libraryUpdate, 12);
+        SharedPreferences updates = AppUpdates.prefs(this);
+        long id = updates.getLong("download", -1);
+        boolean ready = id >= 0 && updates.getLong("verified", -1) == id
+                && update.sameAsset(AppUpdates.pending(this));
+        String action = ready ? tr("Установить обновление", "Install update")
+                : id >= 0 ? tr("Ход загрузки", "Download progress") : tr("Скачать обновление", "Download update");
+        libraryUpdate.addView(button(action, options.onAccent(), options.accent(), 16, () -> {
+            try { startActivity(UpdateActivity.offer(this, update)); }
+            catch (org.json.JSONException ignored) { /* Decline invalid metadata. */ }
+        }), matchWrap());
+        gap(libraryUpdate, 12);
+    }
+    private String updateBuild(String version, long build) {
+        return build > 0 ? version + tr(" · сборка ", " · build ") + build : version;
     }
     private void navigate(ReaderNavigation.Tab tab, ReaderNavigation.Motion motion) {
         switch (tab) {
@@ -734,7 +821,6 @@ public class MainActivity extends Activity {
             case "want" -> tr("Хочу прочитать", "Want to read");
             case "done" -> tr("Прочитано", "Finished");
             case "favorite" -> tr("Избранное", "Favorites");
-            case "collection" -> tr("Коллекции", "Collections");
             case "trash" -> tr("Корзина", "Trash");
             default -> tr("Все книги", "All books");
         };
@@ -746,12 +832,23 @@ public class MainActivity extends Activity {
         row.addView(shortcut, new LinearLayout.LayoutParams(dp(48), dp(48)));
     }
     private void filterDialog() {
-        String[] filters = {"all", "favorite", "reading", "want", "done", "collection", "trash"};
-        String[] names = Arrays.stream(filters).map(this::filterLabel).toArray(String[]::new);
-        dialogs().setTitle(tr("Полки", "Shelves")).setItems(names, Arrays.asList(filters).indexOf(filter), (dialog, index) -> {
-            if (filters[index].equals("collection")) collectionsDialog();
-            else showShelf(filters[index]);
-        }).show();
+        List<String> filters = List.of("all", "favorite", "reading", "want", "done", "trash");
+        List<String> items = new ArrayList<>();
+        for (String shelf : filters) items.add(filterLabel(shelf));
+        List<String> collections = new ArrayList<>(collectionNames());
+        items.addAll(collections);
+        int selected = filters.indexOf(filter);
+        int selectedCollection = collections.indexOf(collectionFilter);
+        if (filter.equals("collection") && selectedCollection >= 0) selected = filters.size() + selectedCollection;
+        dialogs().setTitle(tr("Полки", "Shelves"))
+                .setItemSection(filters.size(), tr("Коллекции", "Collections"))
+                .setItems(items.toArray(new String[0]), selected, (dialog, index) -> {
+                    if (index < filters.size()) showShelf(filters.get(index));
+                    else showCollection(collections.get(index - filters.size()));
+                })
+                .pinActions()
+                .setNeutralButton(tr("Новая коллекция", "New collection"), (d, which) -> createCollection(null))
+                .show();
     }
     private void showShelf(String shelf) {
         filter = shelf;
@@ -760,28 +857,36 @@ public class MainActivity extends Activity {
         libraryOffset = 0;
         library();
     }
-    private void collectionsDialog() {
+    private TreeSet<String> collectionNames() {
         TreeSet<String> names = new TreeSet<>(prefs.getStringSet("collections", Collections.emptySet()));
         for (Books.Book book : books) names.addAll(prefs.getStringSet(key(book, "collections"), Collections.emptySet()));
-        List<String> items = new ArrayList<>(names);
-        items.add(tr("+ Новая коллекция", "+ New collection"));
-        dialogs().setTitle(tr("Коллекции", "Collections")).setItems(items.toArray(new String[0]),
-                filter.equals("collection") ? items.indexOf(collectionFilter) : -1, (d, index) -> {
-            if (index < items.size() - 1) { showCollection(items.get(index)); return; }
-            EditText input = field("");
-            AlertDialog nameDialog = dialogs().setTitle(tr("Название коллекции", "Collection name"))
-                    .setView(input).setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(tr("Создать", "Create"), null).create();
-            nameDialog.setOnShowListener(v -> nameDialog.getButton(-1).setOnClickListener(button -> {
-                String value = input.getText().toString().trim();
-                if (value.isEmpty()) { input.setError(tr("Введите название", "Enter a title")); return; }
-                names.add(value);
-                prefs.edit().putStringSet("collections", names).apply();
-                nameDialog.dismiss();
-                showCollection(value);
-            }));
-            nameDialog.show();
-        }).show();
+        return names;
+    }
+    private TreeSet<String> collectionsOf(Books.Book book) {
+        return new TreeSet<>(prefs.getStringSet(key(book, "collections"), Collections.emptySet()));
+    }
+    private void createCollection(Books.Book book) {
+        LinearLayout fields = column();
+        EditText input = labeledField(fields, tr("Название", "Name"), "");
+        AlertDialog dialog = dialogs().setTitle(tr("Новая коллекция", "New collection")).setView(fields)
+                .setNegativeButton(android.R.string.cancel, null).setPositiveButton(tr("Создать", "Create"), null).create();
+        dialog.setOnShowListener(v -> dialog.getButton(-1).setOnClickListener(button -> {
+            String name = input.getText().toString().trim();
+            if (name.isEmpty()) { input.setError(tr("Введите название", "Enter a title")); return; }
+            TreeSet<String> names = collectionNames();
+            names.add(name);
+            SharedPreferences.Editor change = prefs.edit().putStringSet("collections", names);
+            if (book != null) {
+                TreeSet<String> selected = collectionsOf(book);
+                selected.add(name);
+                change.putStringSet(key(book, "collections"), selected);
+            }
+            change.apply();
+            dialog.dismiss();
+            if (book == null) showCollection(name);
+            else refreshShelf();
+        }));
+        dialog.show();
     }
     private void showCollection(String name) {
         collectionFilter = name;
@@ -1082,32 +1187,49 @@ public class MainActivity extends Activity {
     }
     private void bookMenu(Books.Book book) {
         boolean favorite = prefs.getBoolean(key(book, "favorite"), false);
-        List<String> actions = new ArrayList<>(Arrays.asList(
+        String[] actions = {
+                tr("Коллекции", "Collections"), tr("Статус чтения", "Reading status"),
                 favorite ? tr("Убрать из избранного", "Remove from favorites") : tr("Добавить в избранное", "Add to favorites"),
-                tr("Статус чтения", "Reading status"), tr("Название и автор", "Title & author"),
-                tr("Коллекции", "Collections"), tr("Сбросить прогресс", "Reset progress"),
-                tr("В корзину", "Move to Trash")));
-        if (!book.id().startsWith("demo-")) actions.add(tr("Повторный импорт", "Reimport"));
-        dialogs().setTitle(title(book)).setItems(actions.toArray(new String[0]), (dialog, index) -> {
+                tr("Управление книгой", "Manage book"), tr("В корзину", "Move to Trash")
+        };
+        dialogs().setTitle(title(book)).setItems(actions, (dialog, index) -> {
             switch (index) {
-                case 6 -> pickBooks(book.id());
-                case 0 -> { prefs.edit().putBoolean(key(book, "favorite"), !favorite).apply(); refreshShelf(); }
-                case 1 -> dialogs().setTitle(actions.get(1)).setItems(
-                        new String[]{tr("Хочу прочитать", "Want to read"), tr("Читаю", "Reading"), tr("Прочитано", "Finished")},
-                        (d, value) -> { prefs.edit().putString(key(book, "status"), new String[]{"want", "reading", "done"}[value]).apply(); refreshShelf(); }).show();
-                case 2 -> editBook(book);
-                case 3 -> assignCollections(book);
-                case 4 -> dialogs().setTitle(actions.get(4)).setMessage(title(book)).setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(android.R.string.ok, (d, value) -> {
-                            prefs.edit().putInt(book.id(), 0).putInt(key(book, "anchor"), 0).putString(key(book, "status"), "want").apply(); refreshShelf();
-                        }).show();
-                case 5 -> {
+                case 0 -> assignCollections(book);
+                case 1 -> {
+                    List<String> statuses = List.of("want", "reading", "done");
+                    String[] labels = statuses.stream().map(this::filterLabel).toArray(String[]::new);
+                    int selected = statuses.indexOf(prefs.getString(key(book, "status"), "want"));
+                    dialogs().setTitle(actions[1]).setItems(labels, selected, (d, value) -> {
+                        prefs.edit().putString(key(book, "status"), statuses.get(value)).apply();
+                        refreshShelf();
+                    }).show();
+                }
+                case 2 -> { prefs.edit().putBoolean(key(book, "favorite"), !favorite).apply(); refreshShelf(); }
+                case 3 -> manageBook(book);
+                case 4 -> {
                     prefs.edit().putBoolean(key(book, "deleted"), true).apply();
                     refreshShelf();
                     dialogs().setMessage(tr("Книга перемещена в корзину.", "Book moved to Trash."))
                             .setNegativeButton(tr("Отменить удаление", "Undo delete"), (undo, which) -> restoreBook(book))
                             .setPositiveButton(android.R.string.ok, null).show();
                 }
+            }
+        }).show();
+    }
+    private void manageBook(Books.Book book) {
+        String reset = tr("Сбросить прогресс", "Reset progress");
+        List<String> actions = new ArrayList<>(List.of(tr("Название и автор", "Title & author"), reset));
+        if (!book.id().startsWith("demo-")) actions.add(tr("Повторный импорт", "Reimport"));
+        dialogs().setTitle(tr("Управление книгой", "Manage book")).setItems(actions.toArray(new String[0]), (d, index) -> {
+            switch (index) {
+                case 0 -> editBook(book);
+                case 1 -> dialogs().setTitle(reset).setMessage(title(book)).setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(reset, (confirm, which) -> {
+                            prefs.edit().putInt(book.id(), 0).putInt(key(book, "anchor"), 0)
+                                    .putString(key(book, "status"), "want").apply();
+                            refreshShelf();
+                        }).show();
+                case 2 -> pickBooks(book.id());
             }
         }).show();
     }
@@ -1126,28 +1248,21 @@ public class MainActivity extends Activity {
         dialog.show();
     }
     private void assignCollections(Books.Book book) {
-        Set<String> selected = new TreeSet<>(prefs.getStringSet(key(book, "collections"), Collections.emptySet()));
-        TreeSet<String> all = new TreeSet<>(prefs.getStringSet("collections", Collections.emptySet()));
-        all.addAll(selected);
-        String[] names = all.toArray(new String[0]);
+        Set<String> selected = collectionsOf(book);
+        String[] names = collectionNames().toArray(new String[0]);
         boolean[] checked = new boolean[names.length];
         for (int i = 0; i < names.length; i++) checked[i] = selected.contains(names[i]);
-        dialogs().setTitle(tr("Коллекции", "Collections")).setMultiChoiceItems(names, checked, (d, i, enabled) -> {
-            if (enabled) selected.add(names[i]); else selected.remove(names[i]);
-        }).setNeutralButton(tr("Новая", "New"), (d, which) -> {
-            LinearLayout fields = column();
-            EditText name = labeledField(fields, tr("Название", "Name"), "");
-            dialogs().setTitle(tr("Новая коллекция", "New collection")).setView(fields)
-                    .setNegativeButton(android.R.string.cancel, null).setPositiveButton(tr("Создать", "Create"), (dialog, value) -> {
-                        String input = name.getText().toString().trim();
-                        if (input.isEmpty()) return;
-                        all.add(input); selected.add(input);
-                        prefs.edit().putStringSet("collections", all).putStringSet(key(book, "collections"), selected).apply();
-                        adapter.refresh();
-                    }).show();
-        }).setNegativeButton(android.R.string.cancel, null).setPositiveButton(tr("Сохранить", "Save"), (d, value) -> {
-            prefs.edit().putStringSet(key(book, "collections"), selected).apply(); adapter.refresh();
-        }).show();
+        ReaderDialogs picker = dialogs().setTitle(tr("Коллекции", "Collections"))
+                .setMultiChoiceItems(names, checked, (d, i, enabled) -> {
+                    if (enabled) selected.add(names[i]); else selected.remove(names[i]);
+                    prefs.edit().putStringSet(key(book, "collections"), new TreeSet<>(selected)).apply();
+                    refreshShelf();
+                })
+                .pinActions()
+                .setNeutralButton(tr("Новая коллекция", "New collection"), (d, which) -> createCollection(book));
+        if (names.length == 0) picker.setMessage(tr("Создайте коллекцию, чтобы добавить в неё эту книгу.",
+                "Create a collection to add this book to it."));
+        picker.show();
     }
     private void pickBooks() { pickBooks(null); }
     private void pickBooks(String bookId) {
@@ -1733,7 +1848,17 @@ public class MainActivity extends Activity {
                 .setNeutralButton(tr("Оглавление", "Contents"), (d, which) -> contents())
                 .setNegativeButton(android.R.string.cancel, null).show();
     }
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            updateTouchHeld = action == MotionEvent.ACTION_DOWN;
+            queueUpdateOffer();
+        }
+        return super.dispatchTouchEvent(event);
+    }
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        updateKeyHeld = event.getAction() == KeyEvent.ACTION_DOWN;
+        queueUpdateOffer();
         if (current != null && !settingsOpen && !(getCurrentFocus() instanceof EditText)
                 && event.hasNoModifiers() && (event.getKeyCode() == KeyEvent.KEYCODE_PAGE_DOWN || event.getKeyCode() == KeyEvent.KEYCODE_PAGE_UP)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -2344,7 +2469,10 @@ public class MainActivity extends Activity {
         group.addView(row, matchWrap());
     }
     private View updateSettingsAction() {
-        View row = settingsAction("update", tr("Обновления", "Updates"), tr("Версия ", "Version ") + AppUpdates.version(this),
+        AppUpdates.Release update = AppUpdates.available(this);
+        String version = update == null ? tr("Версия ", "Version ") + updateBuild(AppUpdates.version(this), AppUpdates.installedCode(this))
+                : updateBuild(update.version() + tr(" доступна", " available"), update.versionCode());
+        View row = settingsAction("update", tr("Обновления", "Updates"), version,
                 () -> startActivity(new Intent(this, UpdateActivity.class)));
         row.setTag("updates-entry");
         return row;

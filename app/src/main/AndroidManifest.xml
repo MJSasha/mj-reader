@@ -5,15 +5,23 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:roundIcon="@drawable/ic_launcher"
         android:label="MJReader"
         android:theme="@style/AppTheme">
-        <activity android:name=".UpdateActivity" android:exported="false" />
+        <activity android:name=".UpdateActivity" android:exported="false" android:theme="@style/AppTheme.Update" />
         <activity android:name=".CatalogActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service android:name=".BookDownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".UpdateBackground$CheckJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".UpdateBackground$DownloadComplete" android:exported="true"
+            android:permission="android.permission.SEND_DOWNLOAD_COMPLETED_INTENTS">
+            <intent-filter>
+                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
+            </intent-filter>
+        </receiver>
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:theme="@style/AppTheme.Launch">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

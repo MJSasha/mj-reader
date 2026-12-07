@@ -13,16 +13,23 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** GitHub release discovery and verified, user-requested Android updates. */
+/** GitHub release discovery and verified Android updates. */
 final class AppUpdates {
     static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     static final long MAX_APK = 32L * 1024 * 1024;
     static final String API = "https://api.github.com/repos/MJSasha/mj-reader/releases?per_page=20";
     static final String DOWNLOADS = "https://github.com/MJSasha/mj-reader/releases/download/";
     static final String RELEASES = "https://github.com/MJSasha/mj-reader/releases";
-    record Release(String version, String notes, String url, String sha256, long size) {
+    record Release(String version, String notes, String url, String sha256, long size, long versionCode) {
+        Release(String version, String notes, String url, String sha256, long size) {
+            this(version, notes, url, sha256, size, 0);
+        }
         JSONObject json() throws JSONException {
-            return new JSONObject().put("version", version).put("notes", notes).put("url", url).put("sha256", sha256).put("size", size);
+            return new JSONObject().put("version", version).put("notes", notes).put("url", url).put("sha256", sha256)
+                    .put("size", size).put("versionCode", versionCode);
+        }
+        boolean sameAsset(Release other) {
+            return other != null && version.equals(other.version) && sha256.equals(other.sha256) && size == other.size;
         }
     }
     static final class DownloadEta {
@@ -63,6 +70,9 @@ final class AppUpdates {
     static String version(Context context) {
         try { return installed(context).versionName; } catch (Exception e) { return "0.0.0"; }
     }
+    static long installedCode(Context context) {
+        try { return code(installed(context)); } catch (PackageManager.NameNotFoundException e) { return 0; }
+    }
     static int compare(String left, String right) {
         if (!validVersion(left) || !validVersion(right)) throw new IllegalArgumentException("Invalid version");
         String[] a = left.split("\\."), b = right.split("\\.");
@@ -73,10 +83,10 @@ final class AppUpdates {
         return 0;
     }
     private static boolean validVersion(String value) { return value != null && value.matches("[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}"); }
-    private static Release validated(String version, String notes, String url, String digest, long size) throws IOException {
+    private static Release validated(String version, String notes, String url, String digest, long size, long code) throws IOException {
         if (!validVersion(version) || !url.equals(DOWNLOADS + "v" + version + "/MJReader-" + version + ".apk")
-                || !digest.matches("[a-fA-F0-9]{64}") || size <= 0 || size > MAX_APK) throw new IOException("Invalid release asset");
-        return new Release(version, notes.substring(0, Math.min(notes.length(), 12000)), url, digest.toLowerCase(Locale.ROOT), size);
+                || !digest.matches("[a-fA-F0-9]{64}") || size <= 0 || size > MAX_APK || code < 0) throw new IOException("Invalid release asset");
+        return new Release(version, notes.substring(0, Math.min(notes.length(), 12000)), url, digest.toLowerCase(Locale.ROOT), size, code);
     }
     static Release select(JSONArray releases, String current) throws JSONException {
         Release best = null;
@@ -91,7 +101,7 @@ final class AppUpdates {
                 JSONObject asset = assets.getJSONObject(j);
                 String digest = asset.optString("digest");
                 if (!asset.optString("name").equals("MJReader-" + version + ".apk") || !asset.optString("state").equals("uploaded") || !digest.startsWith("sha256:")) continue;
-                best = validated(version, item.optString("body"), asset.optString("browser_download_url"), digest.substring(7), asset.optLong("size"));
+                best = validated(version, item.optString("body"), asset.optString("browser_download_url"), digest.substring(7), asset.optLong("size"), 0);
                 break;
             }
         } catch (IOException | JSONException | IllegalArgumentException ignored) { /* Incomplete releases are not installable. */ }
@@ -100,9 +110,14 @@ final class AppUpdates {
     static Release cached(Context context) {
         try { return decode(prefs(context).getString("release", "")); } catch (Exception e) { return null; }
     }
+    static Release available(Context context) {
+        Release release = cached(context);
+        return release != null && compare(release.version(), version(context)) > 0 ? release : null;
+    }
     static Release decode(String json) throws Exception {
         JSONObject item = new JSONObject(json);
-        return validated(item.getString("version"), item.optString("notes"), item.getString("url"), item.getString("sha256"), item.getLong("size"));
+        return validated(item.getString("version"), item.optString("notes"), item.getString("url"), item.getString("sha256"),
+                item.getLong("size"), item.optLong("versionCode", 0));
     }
     static Release selectManifest(String json, String current) throws Exception {
         if (new JSONObject(json).getInt("schemaVersion") != 1) throw new IOException("Unknown update manifest schema");
@@ -173,24 +188,45 @@ final class AppUpdates {
         return new File(directory, "MJReader-" + release.version() + ".apk");
     }
     static synchronized long download(Context context, Release release) throws Exception {
-        cancel(context);
+        return download(context, release, false);
+    }
+    static synchronized long download(Context context, Release release, boolean background) throws Exception {
+        clearDownload(context);
         File destination = file(context, release);
         if (destination.exists() && !destination.delete()) throw new IOException("Cannot replace download");
         DownloadManager manager = context.getSystemService(DownloadManager.class);
         DownloadManager.Request request = new DownloadManager.Request(Uri.parse(release.url()))
                 .setTitle("MJReader " + release.version()).setMimeType("application/vnd.android.package-archive")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setAllowedOverMetered(!background)
                 .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, destination.getName());
         long id = manager.enqueue(request);
-        if (!prefs(context).edit().putLong("download", id).putString("pending", release.json().toString()).commit()) {
+        if (!prefs(context).edit().putLong("download", id).putString("pending", release.json().toString())
+                .putBoolean("backgroundTransfer", background).commit()) {
             manager.remove(id); throw new IOException("Cannot save download");
         }
         return id;
     }
     static synchronized void cancel(Context context) {
+        clearDownload(context);
+        prefs(context).edit().putLong("autoDownloadAfter", System.currentTimeMillis() + 24L * 60 * 60 * 1000).apply();
+    }
+    static synchronized void clearDownload(Context context) {
         long id = prefs(context).getLong("download", -1);
         if (id >= 0) context.getSystemService(DownloadManager.class).remove(id);
-        prefs(context).edit().remove("download").remove("pending").commit();
+        prefs(context).edit().remove("download").remove("pending").remove("verified").remove("backgroundTransfer").commit();
+        UpdateBackground.dismissNotification(context);
+    }
+    static Release pending(Context context) {
+        try { return decode(prefs(context).getString("pending", "")); } catch (Exception e) { return null; }
+    }
+    static int downloadStatus(Context context, long id) {
+        if (id < 0) return 0;
+        DownloadManager manager = context.getSystemService(DownloadManager.class);
+        try (android.database.Cursor cursor = manager.query(new DownloadManager.Query().setFilterById(id))) {
+            return cursor != null && cursor.moveToFirst()
+                    ? cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) : 0;
+        }
     }
     static void verifyDigest(File file, Release release) throws Exception {
         if (file.length() != release.size() || file.length() > MAX_APK) throw new IOException("APK size mismatch");
@@ -209,6 +245,7 @@ final class AppUpdates {
     static void verifyPackage(PackageInfo current, PackageInfo candidate, Release release) throws IOException {
         if (candidate == null || !"com.mjreader".equals(candidate.packageName) || !candidate.packageName.equals(current.packageName)
                 || !release.version().equals(candidate.versionName) || code(candidate) <= code(current)
+                || release.versionCode() > 0 && code(candidate) != release.versionCode()
                 || candidate.applicationInfo == null || (candidate.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
                 || current.signatures == null || candidate.signatures == null || current.signatures.length == 0
                 || !new HashSet<>(Arrays.asList(current.signatures)).equals(new HashSet<>(Arrays.asList(candidate.signatures))))

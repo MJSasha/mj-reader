@@ -56,6 +56,9 @@ final class UpdateCheck {
             if (!update.equals(AppUpdates.selectManifest(manifest.toString(), "0.8.8"))
                     || AppUpdates.selectManifest(manifest.toString(), update.version()) != null)
                 throw new AssertionError("Update manifest selection / installed version");
+            AppUpdates.Release numbered = AppUpdates.selectManifest(manifest.put("versionCode", 9900).toString(), "0.8.8");
+            if (numbered.versionCode() != 9900 || !numbered.sameAsset(update))
+                throw new AssertionError("Release build number did not survive manifest parsing");
             rejects(() -> AppUpdates.selectManifest(manifest.put("schemaVersion", 2).toString(), "0.8.8"));
             rejects(() -> AppUpdates.selectManifest(manifest.put("schemaVersion", 1).put("url", "https://example.test/update.apk").toString(), "0.8.8"));
             java.net.URL source = new java.net.URL(AppUpdates.RELEASES + "/latest/download/update.json");
@@ -70,6 +73,7 @@ final class UpdateCheck {
             candidate.versionCode = (int) AppUpdates.code(current) + 1; candidate.signatures = current.signatures;
             candidate.applicationInfo = new ApplicationInfo();
             AppUpdates.verifyPackage(current, candidate, update);
+            rejects(() -> AppUpdates.verifyPackage(current, candidate, numbered));
             candidate.packageName = "com.example.other"; rejects(() -> AppUpdates.verifyPackage(current, candidate, update)); candidate.packageName = current.packageName;
             candidate.signatures = new Signature[]{new Signature(new byte[]{1,2,3})}; rejects(() -> AppUpdates.verifyPackage(current, candidate, update)); candidate.signatures = current.signatures;
             candidate.versionCode = (int) AppUpdates.code(current); rejects(() -> AppUpdates.verifyPackage(current, candidate, update)); candidate.versionCode++;
@@ -89,6 +93,18 @@ final class UpdateCheck {
                 if (!loaded[0]) Thread.sleep(50);
             }
             if (!loaded[0]) throw new AssertionError("Library did not load for update offer");
+            test.runOnMainSync(() -> {
+                prefs.edit().putBoolean("automatic", true).putLong("attempt", System.currentTimeMillis()).apply();
+                main.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT));
+            });
+            Thread.sleep(3200);
+            if (prefs.contains("lastDailyOffer")) throw new AssertionError("Update offer interrupted input");
+            test.runOnMainSync(() -> main.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT)));
+            for (int i = 0; i < 100 && !prefs.contains("lastDailyOffer"); i++) Thread.sleep(50);
+            if (!prefs.contains("lastDailyOffer")) throw new AssertionError("Update offer did not appear on the idle library");
+            test.waitForIdleSync();
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            prefs.edit().putBoolean("automatic", false).commit();
             Intent offer = UpdateActivity.offer(main, update);
             AlertDialog[] dialog = {null};
             test.runOnMainSync(() -> dialog[0] = main.showUpdateOffer(update.version(), offer));
@@ -111,15 +127,9 @@ final class UpdateCheck {
                 test.runOnMainSync(() -> {
                     Button download = button(active.getWindow().getDecorView(), "Download update");
                     if (download == null || !download.isEnabled() || download.getHeight() < 48 * context.getResources().getDisplayMetrics().density) throw new AssertionError("Update action / target size");
-                    Button notes = button(active.getWindow().getDecorView(), "What’s new");
-                    TextView description = active.getWindow().getDecorView().findViewWithTag("release-notes");
-                    if (notes == null || description == null || description.getVisibility() != View.GONE)
-                        throw new AssertionError("Release notes must start collapsed");
-                    notes.performClick();
-                    if (description.getVisibility() != View.VISIBLE || !update.notes().contentEquals(description.getText()))
-                        throw new AssertionError("Expanded release notes must display the original text");
-                    notes.performClick();
-                    if (description.getVisibility() != View.GONE) throw new AssertionError("Release notes could not collapse");
+                    Button checkNow = button(active.getWindow().getDecorView(), "Check now");
+                    if (checkNow == null || !checkNow.isEnabled() || !checkNow.isLaidOut())
+                        throw new AssertionError("The update screen must expose a manual check");
                 });
                 test.runOnMainSync(() -> {
                     ScrollView page = active.findViewById(android.R.id.list);
@@ -164,15 +174,21 @@ final class UpdateCheck {
             if (prefs.contains("download")) throw new AssertionError("Update cancellation did not clear persisted transfer");
             test.runOnMainSync(active::finish); screen = null; test.waitForIdleSync();
             if (fixture != null) {
-                screen = openUpdate(() -> main.showUpdateOffer(update.version(), offer).getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+                test.runOnMainSync(main::finish);
+                library = (MainActivity) test.startActivitySync(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                MainActivity offerHost = library;
+                screen = openUpdate(() -> offerHost.showUpdateOffer(update.version(), offer).getButton(AlertDialog.BUTTON_POSITIVE).performClick());
                 for (int i = 0; i < 100 && !prefs.contains("download"); i++) Thread.sleep(50);
                 long enqueued = prefs.getLong("download", -1);
                 if (enqueued < 0 || !AppUpdates.decode(prefs.getString("pending", "")).equals(update))
                     throw new AssertionError("Accepted offer did not enqueue the proposed release");
                 test.runOnMainSync(screen::finish); screen = null;
-                screen = openUpdate(() -> main.showUpdateOffer(update.version(), offer).getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+                screen = openUpdate(() -> offerHost.showUpdateOffer(update.version(), offer).getButton(AlertDialog.BUTTON_POSITIVE).performClick());
                 Thread.sleep(1200);
                 if (prefs.getLong("download", -1) != enqueued) throw new AssertionError("Accepting the same offer replaced its download");
+                var transferWindow = test.getUiAutomation().getRootInActiveWindow();
+                if (transferWindow == null || transferWindow.findAccessibilityNodeInfosByText("Cancel download").isEmpty())
+                    throw new AssertionError("Accepting an offer must present a cancellable progress dialog");
                 screenshot(context, "updates-offer-transfer");
                 test.runOnMainSync(screen::finish); screen = null;
                 AppUpdates.cancel(context);
@@ -185,8 +201,8 @@ final class UpdateCheck {
                 long completeId = manager.addCompletedDownload("MJReader test", "Signed local update fixture", false,
                         "application/vnd.android.package-archive", apk.getAbsolutePath(), apk.length(), true);
                 prefs.edit().putLong("download", completeId).putString("pending", valid.json().toString()).commit();
-                Intent readyOffer = UpdateActivity.offer(main, valid);
-                screen = openUpdate(() -> main.showUpdateOffer(valid.version(), readyOffer).getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+                Intent readyOffer = UpdateActivity.offer(offerHost, valid);
+                screen = openUpdate(() -> offerHost.showUpdateOffer(valid.version(), readyOffer).getButton(AlertDialog.BUTTON_POSITIVE).performClick());
                 boolean allowed = context.getPackageManager().canRequestPackageInstalls();
                 boolean permission = false;
                 for (int i = 0; i < 100 && !permission; i++) {
@@ -194,13 +210,13 @@ final class UpdateCheck {
                     permission = window != null && (allowed
                             ? window.getPackageName() != null && window.getPackageName().toString().contains("packageinstaller")
                                     && window.findAccessibilityNodeInfosByText("Update").stream().anyMatch(node -> node.getText() != null && node.getText().toString().equalsIgnoreCase("Update") && node.isEnabled())
-                            : !window.findAccessibilityNodeInfosByText("Allow updates").isEmpty());
+                            : window.getPackageName() != null && window.getPackageName().toString().equals("com.android.settings"));
                     if (!permission) Thread.sleep(50);
                 }
-                if (!permission) throw new AssertionError("Install permission explanation missing");
+                if (!permission) throw new AssertionError("Android installation settings or installer did not open");
                 if (prefs.getLong("download", -1) != completeId) throw new AssertionError("Verified APK was downloaded again");
                 screenshot(context, allowed ? "updates-installer" : "updates-permission");
-                if (allowed) test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             }
         } finally {
             if (screen != null) { UpdateActivity end = screen; test.runOnMainSync(end::finish); }

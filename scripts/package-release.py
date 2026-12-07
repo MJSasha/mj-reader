@@ -35,6 +35,7 @@ notes = subprocess.check_output([sys.executable, str(ROOT / 'scripts/release-not
 (destination / 'update.json').write_text(json.dumps({
     'schemaVersion': 1,
     'version': name,
+    'versionCode': code,
     'notes': notes[:12000],
     'url': f'https://github.com/MJSasha/mj-reader/releases/download/v{name}/{target.name}',
     'sha256': digest,

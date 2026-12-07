@@ -22,6 +22,9 @@ final class ReaderDialogs {
     private boolean[] checked;
     private DialogInterface.OnClickListener itemClick;
     private int selectedItem = -1;
+    private int sectionStart = -1;
+    private String sectionTitle;
+    private boolean dismissible = true, prominentAction, pinnedActions;
     private DialogInterface.OnMultiChoiceClickListener multiClick;
     private final Map<Integer, String> labels = new LinkedHashMap<>();
     private final Map<Integer, DialogInterface.OnClickListener> actions = new LinkedHashMap<>();
@@ -41,6 +44,12 @@ final class ReaderDialogs {
     ReaderDialogs setMultiChoiceItems(CharSequence[] values, boolean[] states, DialogInterface.OnMultiChoiceClickListener click) {
         items = values; checked = states.clone(); multiClick = click; return this;
     }
+    ReaderDialogs setItemSection(int start, String title) {
+        sectionStart = start; sectionTitle = title; return this;
+    }
+    ReaderDialogs setDismissible(boolean value) { dismissible = value; return this; }
+    ReaderDialogs setProminentAction() { prominentAction = true; return this; }
+    ReaderDialogs pinActions() { pinnedActions = true; return this; }
     ReaderDialogs setPositiveButton(String text, DialogInterface.OnClickListener action) { return action(-1, text, action); }
     ReaderDialogs setNegativeButton(String text, DialogInterface.OnClickListener action) { return action(-2, text, action); }
     ReaderDialogs setNeutralButton(String text, DialogInterface.OnClickListener action) { return action(-3, text, action); }
@@ -49,7 +58,12 @@ final class ReaderDialogs {
     private ReaderDialogs action(int id, String text, DialogInterface.OnClickListener action) {
         labels.put(id, text); actions.put(id, action); return this;
     }
-    AlertDialog show() { AlertDialog dialog = create(); dialog.show(); return dialog; }
+    AlertDialog show() {
+        AlertDialog dialog = create();
+        dialog.setCancelable(dismissible);
+        dialog.show();
+        return dialog;
+    }
     AlertDialog create() {
         return new AlertDialog(context) {
             private final Map<Integer, Button> buttons = new LinkedHashMap<>();
@@ -96,6 +110,7 @@ final class ReaderDialogs {
                 close.setBackground(background); close.setOnClickListener(v -> cancel());
                 if (closeAction != 0) buttons.put(closeAction, close);
                 header.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                if (!dismissible) close.setVisibility(View.GONE);
                 page.addView(header, new LinearLayout.LayoutParams(-1, -2));
                 gap(page, 8);
                 LinearLayout body = column();
@@ -114,6 +129,14 @@ final class ReaderDialogs {
                     choices.setClipToOutline(true);
                     body.addView(choices, new LinearLayout.LayoutParams(-1, -2));
                     for (int i = 0; i < items.length; i++) {
+                        if (i == sectionStart) {
+                            TextView section = text(sectionTitle, 13);
+                            section.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                            section.setTextColor(theme.muted());
+                            section.setPaddingRelative(dp(12), dp(12), dp(12), dp(4));
+                            if (android.os.Build.VERSION.SDK_INT >= 28) section.setAccessibilityHeading(true);
+                            choices.addView(section);
+                        }
                         int index = i;
                         Button item = control(items[i].toString());
                         item.setTag("dialog-item-" + i);
@@ -150,22 +173,28 @@ final class ReaderDialogs {
                     }
                 }
                 int actionCount = labels.size() - (closeAction == 0 ? 0 : 1);
-                if (actionCount > 0) gap(body, 16);
+                LinearLayout actionsHost = pinnedActions ? page : body;
+                if (actionCount > 0) gap(actionsHost, pinnedActions ? 8 : 16);
                 boolean horizontal = actionCount <= 2 && configuration.screenWidthDp >= 400 && configuration.fontScale < 1.6f;
                 LinearLayout footer = column();
                 if (horizontal) {
                     footer.setOrientation(LinearLayout.HORIZONTAL);
                     footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
                 }
-                body.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+                actionsHost.addView(footer, new LinearLayout.LayoutParams(-1, -2));
                 for (int id : new int[]{-2, -3, -1}) if (labels.containsKey(id) && id != closeAction) {
                     Button button = control(labels.get(id));
                     button.setTextSize(14);
                     button.setGravity(Gravity.CENTER);
                     button.setCompoundDrawablesRelative(null, null, null, null);
-                    button.setTextColor(isDestructive(labels.get(id)) ? theme.error() : theme.accent());
-                    button.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 12),
-                            context.getResources().getDisplayMetrics().density));
+                    float density = context.getResources().getDisplayMetrics().density;
+                    if (id == -1 && prominentAction) {
+                        button.setTextColor(theme.onAccent());
+                        button.setBackground(theme.feedback(shape(theme.accent(), 24), density));
+                    } else {
+                        button.setTextColor(isDestructive(labels.get(id)) ? theme.error() : theme.accent());
+                        button.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 12), density));
+                    }
                     buttons.put(id, button);
                     button.setOnClickListener(v -> {
                         DialogInterface.OnClickListener listener = actions.get(id);

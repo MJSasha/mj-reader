@@ -137,6 +137,7 @@ public class ReaderSmokeTest extends Instrumentation {
                         new ActivityResult(Activity.RESULT_OK, new Intent().setData(repairSource)), true);
                 try {
                     runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, epub));
+                    clickSystem("Manage book");
                     capture("book-reimport-menu");
                     clickSystem("Reimport");
                     for (int i = 0; i < 100; i++) {
@@ -155,6 +156,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 ActivityMonitor canceled = addMonitor(documentPicker, new ActivityResult(Activity.RESULT_CANCELED, null), true);
                 try {
                     runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, epub));
+                    clickSystem("Manage book");
                     clickSystem("Reimport"); waitForIdleSync();
                     if (field(activity, "reimportId") != null || (boolean) field(activity, "importing"))
                         throw new AssertionError("Canceled reimport left pending state");
@@ -258,12 +260,21 @@ public class ReaderSmokeTest extends Instrumentation {
             if (!prefs.getString("title.demo-en", "").contains("Проверка")) throw new AssertionError("Rename failed");
             prefs.edit().remove("title.demo-en").remove("author.demo-en").apply();
             runOnMainSync(() -> invoke(activity, "assignCollections", new Class[]{Books.Book.class}, english));
-            clickSystem("New");
+            clickSystem("New collection");
             String collection = "Test collection " + System.currentTimeMillis();
             typeSystem(0, collection);
             clickSystem("Create");
             if (!prefs.getStringSet("collections.demo-en", java.util.Collections.emptySet()).contains(collection))
                 throw new AssertionError("Collection assignment failed");
+            runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, english));
+            clickSystem("Collections");
+            clickSystem(collection);
+            if (prefs.getStringSet("collections.demo-en", java.util.Collections.emptySet()).contains(collection))
+                throw new AssertionError("Removing a collection must save without a confirmation step");
+            clickSystem(collection);
+            if (!prefs.getStringSet("collections.demo-en", java.util.Collections.emptySet()).contains(collection))
+                throw new AssertionError("Adding an existing collection must save without a confirmation step");
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, english));
             clickSystem("Add to favorites");
             if (!prefs.getBoolean("favorite.demo-en", false)) throw new AssertionError("Favorite not saved");
@@ -369,7 +380,6 @@ public class ReaderSmokeTest extends Instrumentation {
         try {
             runOnMainSync(() -> ((EditText) field(screen, "librarySearch")).setText(book.title()));
             click(screen, "All books");
-            clickSystem("Collections");
             clickSystem("Trash check collection");
             if (!field(screen, "filter").equals("collection")) throw new AssertionError("Collection shelf did not open");
             click(screen, "Favorites");
