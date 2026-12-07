@@ -1490,8 +1490,19 @@ public class ReaderSmokeTest extends Instrumentation {
                     runOnMainSync(() -> {
                         View poster = activity.getWindow().getDecorView().findViewWithTag("book-poster");
                         if (poster == null || !poster.performClick()) throw new AssertionError("Book poster is not ready to open");
-                        if ((field(activity, "bookOpening") != null) != (scale != 0))
+                        BookOpening opening = (BookOpening) field(activity, "bookOpening");
+                        if ((opening != null) != (scale != 0))
                             throw new AssertionError("Book opening did not follow Android's animation setting");
+                        if (opening != null) {
+                            View decor = activity.getWindow().getDecorView();
+                            var pixel = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+                            var frame = new android.graphics.Canvas(pixel);
+                            frame.translate(-decor.getWidth() / 2f, -decor.getHeight() * .7f);
+                            opening.draw(frame);
+                            int alpha = android.graphics.Color.alpha(pixel.getPixel(0, 0));
+                            pixel.recycle();
+                            if (alpha != 255) throw new AssertionError("The library must remain visible outside the selected cover");
+                        }
                     });
                     awaitField(activity, "reading");
                     boolean done = false;

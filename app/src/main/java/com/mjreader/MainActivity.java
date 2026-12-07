@@ -884,7 +884,7 @@ public class MainActivity extends Activity {
         if (prefs.getBoolean(key(book, "favorite"), false)) progressText += tr(" · Избранное", " · Favorite");
         if (tile) {
             View poster = posterCard(book, progressText, state.equals("reading") ? percent : -1);
-            bindBookCard(poster, book, progressText);
+            bindBookCard(poster, poster, book, progressText);
             return poster;
         }
         LinearLayout card = column();
@@ -923,7 +923,7 @@ public class MainActivity extends Activity {
         detail.addView(meta);
         info.addView(detail, weight());
         card.addView(info);
-        bindBookCard(card, book, progressText);
+        bindBookCard(card, cover, book, progressText);
         for (TextView label : new TextView[]{titleView, authorView, progressLabel})
             label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         if (state.equals("reading")) {
@@ -995,7 +995,7 @@ public class MainActivity extends Activity {
         card.addView(more, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END));
         return card;
     }
-    private void bindBookCard(View card, Books.Book book, String status) {
+    private void bindBookCard(View card, View cover, Books.Book book, String status) {
         String author = author(book);
         card.setContentDescription(title(book) + (author.isEmpty() ? "" : ", " + author) + ", " + status);
         card.setTooltipText(title(book) + (author.isEmpty() ? "" : "\n" + author));
@@ -1003,7 +1003,7 @@ public class MainActivity extends Activity {
         card.setOnLongClickListener(view -> { bookMenu(book); return true; });
         card.setOnClickListener(v -> {
             libraryRow = libraryList.getFirstVisiblePosition();
-            openFromCover(book, card.findViewWithTag("book-artwork"));
+            openFromCover(book, cover);
         });
     }
     private void trashBookActions(LinearLayout card, Books.Book book) {
@@ -1262,7 +1262,7 @@ public class MainActivity extends Activity {
         reading = null;
         options = ReaderOptions.load(prefs, book.id());
         if (cover != null && startup == null) {
-            bookOpening = BookOpening.start((ViewGroup) getWindow().getDecorView(), cover, opening -> {
+            bookOpening = BookOpening.start((ViewGroup) getWindow().getDecorView(), root, cover, opening -> {
                 if (bookOpening == opening) bookOpening = null;
             });
         }
@@ -1292,7 +1292,7 @@ public class MainActivity extends Activity {
         if (bookOpening != null) bookOpening.cancel();
     }
     private void revealBookOpening(View viewport) {
-        if (bookOpening != null) bookOpening.reveal(viewport, options);
+        if (bookOpening != null && viewport.isLaidOut()) bookOpening.reveal(root, options);
     }
     private void reader() { reader(false); }
     private void reader(boolean enteringBook) {
