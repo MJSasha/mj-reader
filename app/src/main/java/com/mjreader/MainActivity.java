@@ -1689,6 +1689,7 @@ public class MainActivity extends Activity {
     }
     @android.annotation.SuppressLint({"NewApi", "ClickableViewAccessibility"})
     private void scrollScreen() {
+        int version = renderVersion;
         textScroll = new ScrollView(this);
         body = label("", options.number("size", prefs.getInt("typeSize", 21)), options.ink());
         body.setTypeface(options.typeface(this));
@@ -1707,25 +1708,28 @@ public class MainActivity extends Activity {
         textScroll.addView(body);
         root.addView(textScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         textScroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (version != renderVersion) return;
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)
                 rebaseReadingPace(!restoring && controlsAnimation == null);
             if (fullscreen && controlsAnimation == null && !restoring) loadVisiblePictures();
         });
-        body.setOnClickListener(v -> setFullscreen(!fullscreen));
+        body.setOnClickListener(v -> { if (version == renderVersion) setFullscreen(!fullscreen); });
         body.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
-                ReaderText.noteActions(current, info, textStart, textEnd);
+                if (version == renderVersion) ReaderText.noteActions(current, info, textStart, textEnd);
             }
             @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
                 int index = action - ReaderText.NOTE_ACTION;
-                if (index >= 0 && index < current.notes().size()) return showNote(current.notes().get(index).start());
+                if (version == renderVersion && index >= 0 && index < current.notes().size())
+                    return showNote(current.notes().get(index).start());
                 return super.performAccessibilityAction(host, action, args);
             }
         });
         GestureDetector gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(android.view.MotionEvent event) { return true; }
             @Override public boolean onSingleTapUp(android.view.MotionEvent event) {
+                if (version != renderVersion) return false;
                 int offset = ReaderText.noteHit(current, body.getLayout(), textStart, textStart, textEnd,
                         event.getX() - body.getPaddingLeft(), event.getY() - body.getPaddingTop(), getResources().getDisplayMetrics().density);
                 if (offset >= 0 && showNote(offset)) return true;
@@ -1733,13 +1737,16 @@ public class MainActivity extends Activity {
                 return true;
             }
             @Override public void onLongPress(android.view.MotionEvent event) {
-                paragraphActions(textStart + body.getOffsetForPosition(event.getX(), event.getY()));
+                if (version == renderVersion) paragraphActions(textStart + body.getOffsetForPosition(event.getX(), event.getY()));
             }
         });
         // Taps toggle controls; vertical gestures remain native scrolling.
         body.setOnTouchListener((view, event) -> gestures.onTouchEvent(event));
-        body.setOnLongClickListener(view -> { paragraphActions(anchor); return true; });
-        int version = renderVersion;
+        body.setOnLongClickListener(view -> {
+            if (version != renderVersion) return false;
+            paragraphActions(anchor);
+            return true;
+        });
         restoring = true;
         textScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
             if (restoring || version != renderVersion || body.getLayout() == null || y == oldY) return;
@@ -1782,7 +1789,6 @@ public class MainActivity extends Activity {
                     "back", () -> turnPage(-1));
             previousPageButton = previous;
             navigation.addView(previous, new LinearLayout.LayoutParams(dp(48), compact ? dp(48) : -2));
-            space(navigation);
         }
         counter = label("", compact ? 13 : 14, options.muted());
         counter.setGravity((pages ? Gravity.CENTER_HORIZONTAL : Gravity.START) | Gravity.CENTER_VERTICAL);
@@ -1791,27 +1797,23 @@ public class MainActivity extends Activity {
         counter.setPaddingRelative(dp(8), 0, dp(8), 0);
         navigation.addView(counter, new LinearLayout.LayoutParams(0, -2, 1));
         if (pages) {
-            space(navigation);
             Button next = ReaderNavigation.readingItem(this, options, getString(R.string.next_page),
                     "forward", () -> turnPage(1));
             nextPageButton = next;
             navigation.addView(next, new LinearLayout.LayoutParams(dp(48), compact ? dp(48) : -2));
         }
-        footer.addView(navigation);
         if (!compact) {
-            boolean separate = pages || getResources().getConfiguration().fontScale >= 1.6f;
-            LinearLayout tools = separate ? row() : navigation;
-            if (!separate) space(tools);
+            space(navigation);
             Button bookmark = ReaderNavigation.readingItem(this, options, tr("Добавить закладку", "Add bookmark"), "bookmark", this::addBookmark);
-            tools.addView(bookmark, separate ? weight() : new LinearLayout.LayoutParams(dp(48), dp(48)));
+            navigation.addView(bookmark, new LinearLayout.LayoutParams(dp(48), dp(48)));
             if (!reading.words.isEmpty()) {
-                space(tools);
+                space(navigation);
                 Button rsvp = ReaderNavigation.readingItem(this, options, getString(R.string.rsvp_action),
                         "rsvp", () -> { focus = true; reader(); });
-                tools.addView(rsvp, separate ? weight() : new LinearLayout.LayoutParams(dp(48), dp(48)));
+                navigation.addView(rsvp, new LinearLayout.LayoutParams(dp(48), dp(48)));
             }
-            if (separate) footer.addView(tools);
         }
+        footer.addView(navigation);
         LinearLayout.LayoutParams dock = new LinearLayout.LayoutParams(-1, -2);
         dock.topMargin = dp(8);
         root.addView(footer, dock);
@@ -2241,7 +2243,7 @@ public class MainActivity extends Activity {
         String progress = percent + "%  ·  " + tr("≈ " + minutes + " мин до конца главы", "≈ " + minutes + " min left in chapter");
         var configuration = getResources().getConfiguration();
         counter.setText(!options.flag("pages", false) || configuration.screenHeightDp < 400
-                || configuration.screenWidthDp < 380 || configuration.fontScale >= 1.6f
+                || configuration.screenWidthDp < 600 || configuration.fontScale >= 1.6f
                 ? percent + "%  ·  " + tr("≈ " + minutes + " мин", "≈ " + minutes + " min") : progress);
         counter.setContentDescription(progress);
         if (chapterLabel != null) updateChapterLabel();

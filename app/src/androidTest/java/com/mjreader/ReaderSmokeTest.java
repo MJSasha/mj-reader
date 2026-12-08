@@ -1211,8 +1211,7 @@ public class ReaderSmokeTest extends Instrumentation {
     }
     private void readerPanelStates(MainActivity screen, String theme) throws Exception {
         LinearLayout footer = (LinearLayout) field(screen, "footer");
-        boolean separate = footer.getChildCount() > 1;
-        panelStates((LinearLayout) footer.getChildAt(separate ? 1 : 0), separate ? 0 : 2, 2, "reader-panel-" + theme,
+        panelStates((LinearLayout) footer.getChildAt(0), 2, 2, "reader-panel-" + theme,
                 "bookmark", "rsvp");
     }
     private void panelStates(LinearLayout tools, int first, int stride, String prefix, String... actions) throws Exception {
@@ -1614,6 +1613,9 @@ public class ReaderSmokeTest extends Instrumentation {
                     Button rsvp = (Button) find(footer, context.getString(R.string.rsvp_action));
                     if (rsvp == null) throw new AssertionError("Missing RSVP action");
                     runOnMainSync(() -> {
+                        ViewGroup row = (ViewGroup) rsvp.getParent();
+                        if (footer.getChildCount() != 1 || row.getChildAt(row.getChildCount() - 3) != find(footer, "Add bookmark"))
+                            throw new AssertionError("RSVP must sit directly beside the bookmark in the only footer row");
                         assertIconButton(rsvp);
                         rsvp.performClick();
                     });
@@ -1631,6 +1633,7 @@ public class ReaderSmokeTest extends Instrumentation {
                         View reader = (View) field(activity, "root");
                         if (reader == initialReader || (boolean) field(activity, "focus"))
                             throw new AssertionError("RSVP back must return to the book");
+                        View outgoingText = (View) field(activity, "body");
                         if (scale == 0) activity.onBackPressed();
                         else {
                             View back = find(reader, context.getString(R.string.back));
@@ -1641,6 +1644,13 @@ public class ReaderSmokeTest extends Instrumentation {
                         if ((closing != null) != (scale != 0) || reader.isAttachedToWindow() != (scale != 0)
                                 || next.getTranslationX() != 0f || next.getAlpha() != 1f)
                             throw new AssertionError("Closing must reveal a stationary library and respect reduced motion");
+                        if (outgoingText != null && closing != null) {
+                            // Accessibility prefetch can still reach the outgoing text before the slide ends.
+                            var node = outgoingText.createAccessibilityNodeInfo();
+                            if (node != null) node.recycle();
+                            if (outgoingText.performAccessibilityAction(ReaderText.NOTE_ACTION, null))
+                                throw new AssertionError("Outgoing text must not open a note after leaving");
+                        }
                     });
                     awaitBookTransition(activity);
                     runOnMainSync(() -> {
@@ -1871,8 +1881,9 @@ public class ReaderSmokeTest extends Instrumentation {
                 }); awaitPages(screen);
                 runOnMainSync(() -> {
                     ViewGroup dock = (ViewGroup) field(opened, "footer");
-                    ViewGroup actions = (ViewGroup) dock.getChildAt(dock.getChildCount() - 1);
-                    assertIconActions(actions, 2);
+                    if (dock.getChildCount() != 1) throw new AssertionError("Reading footer must stay on one row");
+                    ViewGroup actions = (ViewGroup) dock.getChildAt(0);
+                    assertIconActions(actions, 4);
                     if (find(actions, opened.getString(R.string.rsvp_action)) == null)
                         throw new AssertionError("Reading footer lost its labeled RSVP action");
                     assertTouchTargets(actions);
