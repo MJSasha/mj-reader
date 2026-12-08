@@ -62,7 +62,7 @@ public class MainActivity extends Activity {
     private ReaderOptions options;
     private LinearLayout root, header, footer;
     private StartupBanner startup;
-    private BookOpening bookOpening;
+    private BookTransition bookTransition;
     private android.animation.ValueAnimator controlsAnimation;
     private ListView libraryList;
     private ScrollView homeScroll;
@@ -315,7 +315,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         handler.removeCallbacks(dailyUpdateOffer);
         rebaseReadingPace(false);
-        stopBookOpening();
+        stopBookTransition();
         if (notePopup != null) notePopup.dismiss();
         pause();
         super.onPause();
@@ -360,7 +360,7 @@ public class MainActivity extends Activity {
         }
         if (current != null && reading != null && focus) { returnToText(); return; }
         if (fullscreen) { setFullscreen(false); return; }
-        if (current != null) library();
+        if (current != null) leaveBook();
         else if (libraryLoaded && !homeSelected) {
             if (!filter.equals("all")) showShelf("all");
             else navigate(ReaderNavigation.Tab.HOME, null);
@@ -398,9 +398,9 @@ public class MainActivity extends Activity {
         getWindow().setAttributes(attributes);
     }
     private void shell() { shell(false); }
-    private void shell(boolean enteringBook) {
+    private void shell(boolean movingBook) {
         rebaseReadingPace(false);
-        if (!enteringBook) stopBookOpening();
+        if (!movingBook) stopBookTransition();
         if (notePopup != null) notePopup.dismiss();
         renderVersion++;
         if (root != null) {
@@ -410,8 +410,9 @@ public class MainActivity extends Activity {
         getWindow().setBackgroundDrawable(new ColorDrawable(options.background()));
         LinearLayout previous = root;
         root = column();
+        View observed = root;
         ReaderOptions.observeWindow(root, () -> {
-            if (isDestroyed()) return;
+            if (isDestroyed() || root != observed) return;
             if (settingsOpen) {
                 settingsY = settingsScroll == null ? 0 : settingsScroll.getScrollY();
                 restoreSettingsPage();
@@ -421,6 +422,7 @@ public class MainActivity extends Activity {
         });
         root.setBackgroundColor(options.background());
         root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (view != root) return insets;
             int width = getResources().getConfiguration().screenWidthDp;
             boolean navigationDock = view.findViewWithTag(ReaderNavigation.TAG) != null;
             int limit = navigationDock ? ReaderNavigation.MAX_WIDTH
@@ -438,7 +440,7 @@ public class MainActivity extends Activity {
             return insets;
         });
         if (startup == null) {
-            if (enteringBook && bookOpening != null) bookOpening.attach(root);
+            if (movingBook && bookTransition != null) bookTransition.attach(root);
             else setContentView(root);
             applySystemBarAppearance();
         } else {
@@ -542,7 +544,14 @@ public class MainActivity extends Activity {
                 .setProminentAction()
                 .setPositiveButton(tr("Обновить", "Update"), (d, w) -> startActivity(offer)).show();
     }
-    private void library() {
+    private void leaveBook() {
+        stopBookTransition();
+        if (reading != null && startup == null)
+            bookTransition = BookTransition.start(root, false, () -> bookTransition = null);
+        library(bookTransition != null);
+    }
+    private void library() { library(false); }
+    private void library(boolean closingBook) {
         settingsOpen = false;
         settingsOverview = settingsFromOverview = false;
         pause();
@@ -554,7 +563,7 @@ public class MainActivity extends Activity {
         textScroll = null;
         pageReader = null;
         body = null;
-        shell();
+        shell(closingBook);
         homeScroll = null;
         LinearLayout mast = row();
         TextView brand = label("", 26, options.ink());
@@ -923,7 +932,7 @@ public class MainActivity extends Activity {
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         card.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
         card.setContentDescription(tr("Продолжить чтение: ", "Continue reading: ") + title(book) + ", " + percent + "%");
-        card.setTag("continue-reading"); card.setFocusable(true); card.setOnClickListener(v -> openFromCover(book, image));
+        card.setTag("continue-reading"); card.setFocusable(true); card.setOnClickListener(v -> open(book, false, true));
         return card;
     }
     private String filterLabel() {
@@ -1162,7 +1171,7 @@ public class MainActivity extends Activity {
         if (prefs.getBoolean(key(book, "favorite"), false)) progressText += tr(" · Избранное", " · Favorite");
         if (tile) {
             View poster = posterCard(book, progressText, state.equals("reading") ? percent : -1);
-            bindBookCard(poster, poster, book, progressText);
+            bindBookCard(poster, book, progressText);
             return poster;
         }
         LinearLayout card = column();
@@ -1201,7 +1210,7 @@ public class MainActivity extends Activity {
         detail.addView(meta);
         info.addView(detail, weight());
         card.addView(info);
-        bindBookCard(card, cover, book, progressText);
+        bindBookCard(card, book, progressText);
         for (TextView label : new TextView[]{titleView, authorView, progressLabel})
             label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         if (state.equals("reading")) {
@@ -1273,7 +1282,7 @@ public class MainActivity extends Activity {
         card.addView(more, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END));
         return card;
     }
-    private void bindBookCard(View card, View cover, Books.Book book, String status) {
+    private void bindBookCard(View card, Books.Book book, String status) {
         String author = author(book);
         card.setContentDescription(title(book) + (author.isEmpty() ? "" : ", " + author) + ", " + status);
         card.setTooltipText(title(book) + (author.isEmpty() ? "" : "\n" + author));
@@ -1281,7 +1290,7 @@ public class MainActivity extends Activity {
         card.setOnLongClickListener(view -> { bookMenu(book); return true; });
         card.setOnClickListener(v -> {
             if (libraryList != null) libraryRow = libraryList.getFirstVisiblePosition();
-            openFromCover(book, cover);
+            open(book, false, true);
         });
     }
     private void trashBookActions(LinearLayout card, Books.Book book) {
@@ -1548,23 +1557,19 @@ public class MainActivity extends Activity {
             });
         });
     }
-    private void openFromCover(Books.Book book, View cover) { open(book, false, cover); }
-    private void open(Books.Book book, boolean mode) { open(book, mode, null); }
-    private void open(Books.Book book, boolean mode, View cover) {
-        stopBookOpening();
+    private void open(Books.Book book, boolean mode) { open(book, mode, false); }
+    private void open(Books.Book book, boolean mode, boolean fromLibrary) {
+        stopBookTransition();
         if (prefs.getBoolean(key(book, "deleted"), false)) { showShelf("trash"); return; }
         pause();
         current = book;
         reading = null;
         focus = mode;
         options = ReaderOptions.load(prefs, book.id());
-        if (cover != null && startup == null) {
-            bookOpening = BookOpening.start(root, cover, opening -> {
-                if (bookOpening == opening) bookOpening = null;
-            });
-        }
+        if (fromLibrary && startup == null)
+            bookTransition = BookTransition.start(root, true, () -> bookTransition = null);
         // Build token offsets away from the UI thread, including older imported books.
-        shell(bookOpening != null);
+        shell(bookTransition != null);
         loadingScreen(title(book), getString(R.string.importing));
         worker.execute(() -> {
             ReadingText loaded = ReadingText.forReader(book.text());
@@ -1581,16 +1586,16 @@ public class MainActivity extends Activity {
                 speed = options.number("speed", prefs.getInt("speed", 300));
                 prefs.edit().putLong(key(book, "opened"), System.currentTimeMillis())
                         .putString(key(book, "status"), prefs.getString(key(book, "status"), "want").equals("done") ? "done" : "reading").apply();
-                reader(bookOpening != null);
+                reader(bookTransition != null);
                 if (restoreSettings) restoreSettingsPage();
             });
         });
     }
-    private void stopBookOpening() {
-        if (bookOpening != null) bookOpening.cancel();
+    private void stopBookTransition() {
+        if (bookTransition != null) bookTransition.cancel();
     }
-    private void revealBookOpening(View viewport) {
-        if (bookOpening != null && viewport.isLaidOut()) bookOpening.reveal();
+    private void revealBookTransition(View viewport) {
+        if (bookTransition != null && viewport.isLaidOut()) bookTransition.reveal();
     }
     private void reader() { reader(false); }
     private void returnToText() {
@@ -1598,23 +1603,23 @@ public class MainActivity extends Activity {
         fullscreen = false;
         reader();
     }
-    private void reader(boolean enteringBook) {
+    private void reader(boolean movingBook) {
         pause();
         focusView = null;
         play = null;
         textScroll = null;
         pageReader = null;
         body = null;
-        shell(enteringBook);
+        shell(movingBook);
         header = column();
         boolean compact = !focus && getResources().getConfiguration().screenHeightDp < 400;
         int controlHeight = compact ? dp(48) : -2;
         LinearLayout top = row();
-        if (!focus) {
-            Button back = ReaderNavigation.readingItem(this, options, getString(R.string.back), "back", this::library);
-            top.addView(back, new LinearLayout.LayoutParams(dp(48), controlHeight));
-            space(top);
-        }
+        Button back = ReaderNavigation.readingItem(this, options,
+                getString(focus ? R.string.back_to_text : R.string.back), "back",
+                focus ? this::returnToText : this::leaveBook);
+        top.addView(back, new LinearLayout.LayoutParams(dp(48), controlHeight));
+        space(top);
         LinearLayout identity = column();
         TextView title = label(title(current), 16, options.ink());
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1655,13 +1660,6 @@ public class MainActivity extends Activity {
         Button menu = ReaderNavigation.readingItem(this, options, tr("Меню чтения", "Reading menu"), "more", this::readerMenu);
         top.addView(menu, new LinearLayout.LayoutParams(dp(48), controlHeight));
         header.addView(top);
-        if (focus) {
-            gap(header, 8);
-            Button text = button(getString(R.string.back_to_text), false, this::returnToText);
-            text.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            text.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "back", options.ink()), null, null, null);
-            header.addView(text, matchWrap());
-        }
         if (!compact) gap(header, 8);
         updateChapterLabel();
         root.addView(header);
@@ -1683,7 +1681,7 @@ public class MainActivity extends Activity {
                         anchor = offset; position = reading.wordAt(anchor);
                         if (direction > 0) measureReadingAdvance(true); else rebaseReadingPace(true);
                         updateTextProgress(); save();
-                        revealBookOpening(pageReader);
+                        revealBookTransition(pageReader);
                     }, this::paragraphActions, this::showNote, () -> setFullscreen(!fullscreen));
             root.addView(pageReader, new LinearLayout.LayoutParams(-1, 0, 1));
         } else scrollScreen();
@@ -1808,11 +1806,9 @@ public class MainActivity extends Activity {
             tools.addView(bookmark, separate ? weight() : new LinearLayout.LayoutParams(dp(48), dp(48)));
             if (!reading.words.isEmpty()) {
                 space(tools);
-                Button rsvp = button(tr("По слову", "One word"), false, () -> { focus = true; reader(); });
-                rsvp.setTextSize(14);
-                rsvp.setPaddingRelative(dp(8), dp(8), dp(8), dp(8));
-                rsvp.setContentDescription(getString(R.string.rsvp_action));
-                tools.addView(rsvp, separate ? weight() : new LinearLayout.LayoutParams(-2, -2));
+                Button rsvp = ReaderNavigation.readingItem(this, options, getString(R.string.rsvp_action),
+                        "rsvp", () -> { focus = true; reader(); });
+                tools.addView(rsvp, separate ? weight() : new LinearLayout.LayoutParams(dp(48), dp(48)));
             }
             if (separate) footer.addView(tools);
         }
@@ -2159,7 +2155,7 @@ public class MainActivity extends Activity {
                 text.getViewTreeObserver().removeOnPreDrawListener(this);
                 restoreAnchor();
                 if (!sizePreview) {
-                    revealBookOpening(textScroll);
+                    revealBookTransition(textScroll);
                     loadVisiblePictures();
                 }
                 text.postOnAnimation(() -> {
@@ -2204,7 +2200,7 @@ public class MainActivity extends Activity {
         return reading != null && !focus && !settingsOpen && controlsAnimation == null && hasWindowFocus();
     }
     private boolean measureReadingAdvance(boolean pageTurn) {
-        if (!canMeasureReading() || bookOpening != null || !readingPace.advance(position, SystemClock.elapsedRealtime(), pageTurn)) return false;
+        if (!canMeasureReading() || bookTransition != null || !readingPace.advance(position, SystemClock.elapsedRealtime(), pageTurn)) return false;
         prefs.edit().putInt("pace.words", readingPace.words()).putInt("pace.millis", readingPace.millis()).apply();
         return true;
     }

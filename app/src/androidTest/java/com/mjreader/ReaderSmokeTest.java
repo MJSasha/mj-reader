@@ -45,7 +45,7 @@ public class ReaderSmokeTest extends Instrumentation {
             AppUpdates.prefs(context).edit().putBoolean("automatic", false).commit();
             if (updatesOnly) { new UpdateCheck(this).run(updateFixture); result.putString("stream", "PASS: OTA release selection, checksum/signature/version rejection, daily check limit, themed UI and persisted download cancellation\n"); finish(Activity.RESULT_OK, result); return; }
             if (showcaseOnly) { showcase(); result.putString("stream", "PASS: original demonstration screenshots\n"); finish(Activity.RESULT_OK, result); return; }
-            if (motionOnly) { startupCheck(context); bookOpeningCheck(context); navigationMotionCheck(context); pagesCheck(); result.putString("stream", "PASS: startup reveal, book opening, tab motion, reader controls motion, rapid reversals, anchors, page swipes, edge taps, page slides, phone/spread, light/dark, large fonts and reduced motion\n"); finish(Activity.RESULT_OK, result); return; }
+            if (motionOnly) { startupCheck(context); bookTransitionCheck(context); navigationMotionCheck(context); pagesCheck(); result.putString("stream", "PASS: startup reveal, book opening and closing, tab motion, reader controls motion, rapid reversals, anchors, page swipes, edge taps, page slides, phone/spread, light/dark, large fonts and reduced motion\n"); finish(Activity.RESULT_OK, result); return; }
             if (adaptiveOnly) { narrowScreenCheck(); adaptiveCheck(); pagesCheck(); result.putString("stream", "PASS: narrow 320/360 dp and Flip 7 proportions, RU/EN labels, phone/Fold/tablet resize, grid, reader position/fullscreen, EPUB illustration repair, exact page seams, one/two-page reflow, catalog retention, hover/focus and touch targets\n"); finish(Activity.RESULT_OK, result); return; }
             if (catalogOnly) { new CatalogCheck(this).run(liveCatalog); result.putString("stream", "PASS: OPDS failover, HTTPS EPUB download, cover/chapters import, cancellation/retry, background import, themed UI and recreation\n"); finish(Activity.RESULT_OK, result); return; }
             if (benchmarkOnly) {
@@ -1578,7 +1578,7 @@ public class ReaderSmokeTest extends Instrumentation {
             awaitField(slow, "homeScroll");
         } finally { gate.countDown(); runOnMainSync(slow::finish); }
     }
-    private void bookOpeningCheck(Context context) throws Exception {
+    private void bookTransitionCheck(Context context) throws Exception {
         var prefs = context.getSharedPreferences("reader", 0);
         boolean grid = prefs.getBoolean("grid", true);
         prefs.edit().putBoolean("grid", true).commit();
@@ -1591,7 +1591,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     runOnMainSync(() -> {
                         View poster = activity.getWindow().getDecorView().findViewWithTag("book-poster");
                         if (poster == null || !poster.performClick()) throw new AssertionError("Book poster is not ready to open");
-                        BookOpening opening = (BookOpening) field(activity, "bookOpening");
+                        BookTransition opening = (BookTransition) field(activity, "bookTransition");
                         if ((opening != null) != (scale != 0))
                             throw new AssertionError("Book opening did not follow Android's animation setting");
                         if (opening != null) {
@@ -1602,19 +1602,52 @@ public class ReaderSmokeTest extends Instrumentation {
                         }
                     });
                     awaitField(activity, "reading");
-                    boolean done = false;
-                    for (int retry = 0; retry < 100 && !done; retry++) {
-                        boolean[] cleared = {false};
-                        runOnMainSync(() -> cleared[0] = field(activity, "bookOpening") == null);
-                        done = cleared[0];
-                        if (!done) Thread.sleep(20);
-                    }
-                    if (!done) throw new AssertionError("Book opening overlay outlived the reader entrance");
+                    awaitBookTransition(activity);
                     runOnMainSync(() -> {
                         View next = (View) field(activity, "root");
                         if (library.isAttachedToWindow() || !next.isAttachedToWindow()
-                                || next.getAlpha() != 1f || next.getClipBounds() != null)
+                                || next.getAlpha() != 1f || next.getTranslationX() != 0f)
                             throw new AssertionError("The completed opening must leave the reader fully visible");
+                    });
+                    View initialReader = (View) field(activity, "root");
+                    ViewGroup footer = (ViewGroup) field(activity, "footer");
+                    Button rsvp = (Button) find(footer, context.getString(R.string.rsvp_action));
+                    if (rsvp == null) throw new AssertionError("Missing RSVP action");
+                    runOnMainSync(() -> {
+                        assertIconButton(rsvp);
+                        rsvp.performClick();
+                    });
+                    waitForIdleSync();
+                    runOnMainSync(() -> {
+                        ViewGroup header = (ViewGroup) field(activity, "header");
+                        Button back = (Button) ((ViewGroup) header.getChildAt(0)).getChildAt(0);
+                        if (!context.getString(R.string.back_to_text).equals(back.getContentDescription()))
+                            throw new AssertionError("RSVP must return to text from the standard header position");
+                        assertIconButton(back);
+                        back.performClick();
+                    });
+                    waitForIdleSync();
+                    runOnMainSync(() -> {
+                        View reader = (View) field(activity, "root");
+                        if (reader == initialReader || (boolean) field(activity, "focus"))
+                            throw new AssertionError("RSVP back must return to the book");
+                        if (scale == 0) activity.onBackPressed();
+                        else {
+                            View back = find(reader, context.getString(R.string.back));
+                            if (back == null || !back.performClick()) throw new AssertionError("Missing reader back action");
+                        }
+                        BookTransition closing = (BookTransition) field(activity, "bookTransition");
+                        View next = (View) field(activity, "root");
+                        if ((closing != null) != (scale != 0) || reader.isAttachedToWindow() != (scale != 0)
+                                || next.getTranslationX() != 0f || next.getAlpha() != 1f)
+                            throw new AssertionError("Closing must reveal a stationary library and respect reduced motion");
+                    });
+                    awaitBookTransition(activity);
+                    runOnMainSync(() -> {
+                        View next = (View) field(activity, "root");
+                        if (field(activity, "current") != null || !next.isAttachedToWindow()
+                                || next.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+                            throw new AssertionError("Closing must leave the library accessible");
                     });
                 } finally { runOnMainSync(activity::finish); }
             }
@@ -1622,6 +1655,15 @@ public class ReaderSmokeTest extends Instrumentation {
             prefs.edit().putBoolean("grid", grid).commit();
             shell("settings put global animator_duration_scale 1");
         }
+    }
+    private void awaitBookTransition(MainActivity activity) throws Exception {
+        for (int retry = 0; retry < 100; retry++) {
+            boolean[] cleared = {false};
+            runOnMainSync(() -> cleared[0] = field(activity, "bookTransition") == null);
+            if (cleared[0]) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Book transition outlived navigation");
     }
     private void navigationMotionCheck(Context context) throws Exception {
         MainActivity activity = startStableMain(context);
@@ -1830,7 +1872,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 runOnMainSync(() -> {
                     ViewGroup dock = (ViewGroup) field(opened, "footer");
                     ViewGroup actions = (ViewGroup) dock.getChildAt(dock.getChildCount() - 1);
-                    assertIconActions(actions, 1);
+                    assertIconActions(actions, 2);
                     if (find(actions, opened.getString(R.string.rsvp_action)) == null)
                         throw new AssertionError("Reading footer lost its labeled RSVP action");
                     assertTouchTargets(actions);
@@ -1968,20 +2010,22 @@ public class ReaderSmokeTest extends Instrumentation {
     }
 
     private void assertIconActions(ViewGroup actions, int expected) {
-        int target = Math.round(48 * actions.getResources().getDisplayMetrics().density);
         int buttons = 0;
         for (int i = 0; i < actions.getChildCount(); i++) if (actions.getChildAt(i) instanceof Button button) {
-            if (actions.getContext().getString(R.string.rsvp_action).equals(button.getContentDescription())) continue;
             buttons++;
-            if (button.getText().length() != 0 || TextUtils.isEmpty(button.getContentDescription())
-                    || button.getWidth() < target || button.getHeight() < target
-                    || !(button.getBackground() instanceof android.graphics.drawable.LayerDrawable indicator))
-                throw new AssertionError("Expected an icon-only control with an accessible name and 48 dp target");
-            android.graphics.Rect icon = indicator.getDrawable(1).getBounds(), bounds = indicator.getBounds();
-            if (Math.abs(icon.centerX() - bounds.centerX()) > 1 || Math.abs(icon.centerY() - bounds.centerY()) > 1)
-                throw new AssertionError("Action icon is outside the center of its target");
+            assertIconButton(button);
         }
         if (buttons != expected) throw new AssertionError("Expected " + expected + " icon actions, found " + buttons);
+    }
+    private void assertIconButton(Button button) {
+        int target = Math.round(48 * button.getResources().getDisplayMetrics().density);
+        if (button.getText().length() != 0 || TextUtils.isEmpty(button.getContentDescription())
+                || button.getWidth() < target || button.getHeight() < target
+                || !(button.getBackground() instanceof android.graphics.drawable.LayerDrawable indicator))
+            throw new AssertionError("Expected an icon-only control with an accessible name and 48 dp target");
+        android.graphics.Rect icon = indicator.getDrawable(1).getBounds(), bounds = indicator.getBounds();
+        if (Math.abs(icon.centerX() - bounds.centerX()) > 1 || Math.abs(icon.centerY() - bounds.centerY()) > 1)
+            throw new AssertionError("Action icon is outside the center of its target");
     }
     private void awaitSpreadOnDisplay(MainActivity activity) {
         int background = ((ReaderOptions) field(activity, "options")).background();

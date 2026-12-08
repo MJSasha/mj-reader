@@ -121,6 +121,12 @@ final class ReaderIcon extends Drawable {
             case "location" -> { canvas.drawCircle(12, 12, 7, paint); canvas.drawCircle(12, 12, 2, paint); line(canvas, 12, 1, 12, 5); line(canvas, 12, 19, 12, 23); line(canvas, 1, 12, 5, 12); line(canvas, 19, 12, 23, 12); }
             case "expand" -> { path(canvas, 3, 9, 3, 3, 9, 3); path(canvas, 15, 3, 21, 3, 21, 9); path(canvas, 3, 15, 3, 21, 9, 21); path(canvas, 15, 21, 21, 21, 21, 15); }
             case "plus" -> { line(canvas, 4, 12, 20, 12); line(canvas, 12, 4, 12, 20); }
+            case "rsvp" -> {
+                path(canvas, 7, 5, 3, 5, 3, 19, 7, 19);
+                path(canvas, 17, 5, 21, 5, 21, 19, 17, 19);
+                path(canvas, 8, 16, 12, 8, 16, 16);
+                line(canvas, 9.5f, 13, 14.5f, 13);
+            }
             case "play" -> path(canvas, 7, 3, 21, 12, 7, 21, 7, 3);
             case "pause" -> { line(canvas, 8, 4, 8, 20); line(canvas, 16, 4, 16, 20); }
             case "close" -> { line(canvas, 5, 5, 19, 19); line(canvas, 5, 19, 19, 5); }
