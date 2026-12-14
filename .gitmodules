@@ -1,0 +1,3 @@
+[submodule "vendor/mj-base"]
+	path = vendor/mj-base
+	url = https://github.com/MJSasha/mj-base.git

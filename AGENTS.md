@@ -17,6 +17,7 @@ Read this file first, then only the docs and classes relevant to the task.
 
 - Java 17, Android Views, minSdk 26, compile/targetSdk 36, Build Tools 35.0.0.
 - Gradle Wrapper 8.13, AGP 8.13.2. No runtime third-party dependencies.
+- Run `git submodule update --init` before Gradle. MJ Base's `mj-foundation` provides shared dimensions to the existing Java Views.
 - `bash scripts/checks.sh`: Python/JVM checks, debug app + test APK, Android lint.
 - `./gradlew assembleDebug`: app build only; APK under `app/build/outputs/apk/debug/`.
 - `python3 scripts/android-checks.py --device emulator-5554 --suites smoke,catalog,visual,adaptive`:

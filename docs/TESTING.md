@@ -6,6 +6,7 @@ JDK 17, Python 3.10+, Android SDK Platform 36, Build Tools 35.0.0, platform-tool
 Use the committed Gradle Wrapper. Set `ANDROID_HOME` (or an untracked `local.properties`).
 
 ```sh
+git submodule update --init
 bash scripts/checks.sh
 ```
 

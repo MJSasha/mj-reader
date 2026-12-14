@@ -16,6 +16,7 @@ import android.provider.Settings;
 import android.text.format.Formatter;
 import android.view.*;
 import android.widget.*;
+import dev.mjbase.foundation.MjDimensions;
 
 /** Update settings and the download/installation flow. Transfers belong to DownloadManager. */
 public class UpdateActivity extends Activity {
@@ -127,7 +128,8 @@ public class UpdateActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(theme.light()
                 ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            int gutter = Math.max(20, (getResources().getConfiguration().screenWidthDp - 640) / 2);
+            int gutter = Math.max(20,
+                    (getResources().getConfiguration().screenWidthDp - MjDimensions.CONTENT_MAX_WIDTH_DP) / 2);
             view.setPadding(dp(gutter) + insets.getSystemWindowInsetLeft(), dp(8) + insets.getSystemWindowInsetTop(),
                     dp(gutter) + insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
@@ -141,7 +143,8 @@ public class UpdateActivity extends Activity {
         backShape.setLayerSize(1, dp(24), dp(24));
         backShape.setLayerGravity(1, Gravity.CENTER);
         back.setBackground(backShape);
-        header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        int minTarget = dp(MjDimensions.MIN_TOUCH_TARGET_DP);
+        header.addView(back, new LinearLayout.LayoutParams(minTarget, minTarget));
         TextView title = heading(tr("Обновление MJReader", "MJReader update"), 22);
         title.setPaddingRelative(dp(12), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -160,7 +163,7 @@ public class UpdateActivity extends Activity {
         LinearLayout identity = row();
         ImageView icon = icon("update", theme.accent());
         icon.setScaleType(ImageView.ScaleType.CENTER);
-        icon.setBackground(shape(theme.selection(), 16));
+        icon.setBackground(shape(theme.selection(), MjDimensions.MEDIUM_CORNER_RADIUS_DP));
         identity.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
         LinearLayout version = column();
         version.setPaddingRelative(dp(16), 0, 0, 0);
@@ -189,7 +192,7 @@ public class UpdateActivity extends Activity {
         toggle.addView(toggleText, new LinearLayout.LayoutParams(0, -2, 1));
         Button automatic = button("", false, () -> {});
         automatic.setPadding(0, 0, 0, 0);
-        automatic.setMinimumWidth(dp(52));
+        automatic.setMinimumWidth(dp(MjDimensions.PRIMARY_ACTION_HEIGHT_DP));
         automatic.setContentDescription(automaticLabel.getText() + ". " + automaticDescription.getText());
         automaticLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         automaticDescription.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -212,7 +215,7 @@ public class UpdateActivity extends Activity {
         });
         toggle.setOnClickListener(v -> automatic.performClick());
         toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        toggle.addView(automatic, new LinearLayout.LayoutParams(dp(52), dp(48)));
+        toggle.addView(automatic, new LinearLayout.LayoutParams(dp(MjDimensions.PRIMARY_ACTION_HEIGHT_DP), minTarget));
         checks.addView(toggle);
         gap(checks, 12);
         LinearLayout hint = row();
@@ -234,7 +237,8 @@ public class UpdateActivity extends Activity {
         LinearLayout releases = row();
         releases.setMinimumHeight(dp(64));
         releases.setPaddingRelative(dp(16), dp(8), dp(16), dp(8));
-        releases.setBackground(theme.tonalFeedback(shape(theme.surface(), 16), getResources().getDisplayMetrics().density));
+        releases.setBackground(theme.tonalFeedback(shape(theme.surface(), MjDimensions.MEDIUM_CORNER_RADIUS_DP),
+                getResources().getDisplayMetrics().density));
         releases.setFocusable(true);
         releases.addView(icon("external", theme.accent()), new LinearLayout.LayoutParams(dp(24), dp(24)));
         LinearLayout linkLabel = column();
@@ -314,7 +318,7 @@ public class UpdateActivity extends Activity {
     private LinearLayout card(LinearLayout parent, int padding) {
         LinearLayout group = column();
         group.setPadding(dp(padding), dp(padding), dp(padding), dp(padding));
-        group.setBackground(shape(theme.surface(), 16));
+        group.setBackground(shape(theme.surface(), MjDimensions.MEDIUM_CORNER_RADIUS_DP));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = dp(12);
         parent.addView(group, params); return group;
     }
@@ -337,12 +341,15 @@ public class UpdateActivity extends Activity {
     private Button button(String label, boolean primary, Runnable click) {
         Button button = new Button(this);
         button.setText(label); button.setTextSize(16); button.setAllCaps(false);
-        button.setMinHeight(dp(primary ? 52 : 48)); button.setGravity(Gravity.CENTER);
+        button.setMinHeight(dp(primary ? MjDimensions.PRIMARY_ACTION_HEIGHT_DP : MjDimensions.MIN_TOUCH_TARGET_DP));
+        button.setGravity(Gravity.CENTER);
         button.setTextColor(primary ? theme.onAccent() : theme.ink());
         button.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
         button.setStateListAnimator(null); button.setElevation(0);
-        button.setBackground(primary ? theme.feedback(shape(theme.accent(), 16), getResources().getDisplayMetrics().density)
-                : theme.tonalFeedback(shape(Color.TRANSPARENT, 16), getResources().getDisplayMetrics().density));
+        GradientDrawable surface = shape(primary ? theme.accent() : Color.TRANSPARENT,
+                MjDimensions.MEDIUM_CORNER_RADIUS_DP);
+        float density = getResources().getDisplayMetrics().density;
+        button.setBackground(primary ? theme.feedback(surface, density) : theme.tonalFeedback(surface, density));
         button.setOnClickListener(v -> click.run()); return button;
     }
     private void addAction(LinearLayout parent, Button button, int spacing) {

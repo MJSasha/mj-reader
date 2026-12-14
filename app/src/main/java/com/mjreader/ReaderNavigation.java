@@ -29,14 +29,13 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import dev.mjbase.foundation.MjDimensions;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** Shared destination dock and tablet rail. */
 final class ReaderNavigation {
     static final String TAG = "main-navigation";
-    private static final int ITEM_HEIGHT = 48;
-    private static final int DOCK_HEIGHT = 52;
     private static final int GAP = 8;
     private static final int CONTENT_INSET = 12;
     private static final PathInterpolator ARRIVAL = new PathInterpolator(0f, 0f, .2f, 1f);
@@ -106,11 +105,12 @@ final class ReaderNavigation {
         dock.setPadding(dp(context, GAP / 2), 0, dp(context, GAP / 2), 0);
         dock.setBackground(panel(context, theme, 22));
         for (Tab tab : Tab.values()) {
-            var params = new LinearLayout.LayoutParams(0, dp(context, DOCK_HEIGHT), 1);
+            var params = new LinearLayout.LayoutParams(0, dp(context, MjDimensions.BOTTOM_NAVIGATION_HEIGHT_DP), 1);
             if (tab != Tab.HOME) params.setMarginStart(dp(context, GAP));
             dock.addView(destination(context, theme, tab, selected, stage::select, false), params);
         }
-        stage.addView(dock, new FrameLayout.LayoutParams(-1, dp(context, DOCK_HEIGHT), Gravity.BOTTOM));
+        stage.addView(dock, new FrameLayout.LayoutParams(
+                -1, dp(context, MjDimensions.BOTTOM_NAVIGATION_HEIGHT_DP), Gravity.BOTTOM));
         dock.applyInsets(parent.getRootWindowInsets());
         parent.requestApplyInsets();
     }
@@ -161,7 +161,8 @@ final class ReaderNavigation {
         }
         for (Tab tab : Tab.values()) {
             if (tab == Tab.SETTINGS) rail.addView(new View(context), new LinearLayout.LayoutParams(1, 0, 1));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(context, ITEM_HEIGHT), dp(context, ITEM_HEIGHT));
+            int target = dp(context, MjDimensions.MIN_TOUCH_TARGET_DP);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(target, target);
             params.bottomMargin = dp(context, compact ? 8 : 12);
             rail.addView(destination(context, theme, tab, selected, navigate, true), params);
         }
@@ -183,8 +184,9 @@ final class ReaderNavigation {
         LayerDrawable indicator = (LayerDrawable) button.getBackground();
         indicator.setLayerInset(0, 0, 0, 0, 0);
         int slotWidth = (context.getResources().getConfiguration().screenWidthDp - 16) / Tab.values().length - GAP;
-        indicator.setLayerSize(0, dp(context, rail ? ITEM_HEIGHT : Math.min(60, slotWidth)),
-                dp(context, rail ? ITEM_HEIGHT : 32));
+        int target = MjDimensions.MIN_TOUCH_TARGET_DP;
+        indicator.setLayerSize(0, dp(context, rail ? target : Math.min(60, slotWidth)),
+                dp(context, rail ? target : 32));
         indicator.setLayerGravity(0, Gravity.CENTER);
         indicator.setDrawable(0, theme.tonalFeedback(shape(context,
                 rail && tab == selected ? theme.selection() : Color.TRANSPARENT, rail ? 12 : 16),
@@ -236,8 +238,9 @@ final class ReaderNavigation {
         Button button = new Button(context);
         button.setContentDescription(title);
         button.setTooltipText(title);
-        button.setMinWidth(dp(context, 48)); button.setMinimumWidth(dp(context, 48));
-        button.setMinHeight(dp(context, 48)); button.setMinimumHeight(dp(context, 48));
+        int target = dp(context, MjDimensions.MIN_TOUCH_TARGET_DP);
+        button.setMinWidth(target); button.setMinimumWidth(target);
+        button.setMinHeight(target); button.setMinimumHeight(target);
         button.setStateListAnimator(null);
         boolean localFeedback = reading || theme.light();
         if (localFeedback) button.setDefaultFocusHighlightEnabled(false);
@@ -547,7 +550,7 @@ final class ReaderNavigation {
                 setLayoutParams(params);
             }
             setVisibility(keyboard ? GONE : VISIBLE);
-            int reserve = keyboard ? 0 : bottom + dp(getContext(), DOCK_HEIGHT + GAP);
+            int reserve = keyboard ? 0 : bottom + dp(getContext(), MjDimensions.BOTTOM_NAVIGATION_HEIGHT_DP + GAP);
             if (scrolling.getPaddingBottom() != initialPadding + reserve)
                 scrolling.setPadding(scrolling.getPaddingLeft(), scrolling.getPaddingTop(), scrolling.getPaddingRight(), initialPadding + reserve);
         }

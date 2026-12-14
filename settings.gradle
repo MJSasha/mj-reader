@@ -14,3 +14,13 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'MJReader'
 include ':app'
+
+def mjBase = file('vendor/mj-base')
+if (!new File(mjBase, 'settings.gradle.kts').isFile()) {
+    throw new GradleException('Initialize MJ Base with: git submodule update --init')
+}
+includeBuild(mjBase) {
+    dependencySubstitution {
+        substitute module('dev.mjbase:mj-foundation') using project(':mj-foundation')
+    }
+}

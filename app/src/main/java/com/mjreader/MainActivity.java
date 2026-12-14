@@ -12,6 +12,9 @@ import android.text.*;
 import android.view.*;
 import android.widget.*;
 import org.json.*;
+import dev.mjbase.foundation.MjDimensions;
+import dev.mjbase.foundation.MjSettingsDimensions;
+import dev.mjbase.foundation.MjSettingsViews;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
@@ -2691,7 +2694,7 @@ public class MainActivity extends Activity {
         settingsScroll.setVerticalScrollBarEnabled(false);
         LinearLayout page = new LinearLayout(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int width = Math.min(MeasureSpec.getSize(widthSpec), dp(640));
+                int width = Math.min(MeasureSpec.getSize(widthSpec), dp(MjDimensions.CONTENT_MAX_WIDTH_DP));
                 super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
             }
         };
@@ -2706,38 +2709,16 @@ public class MainActivity extends Activity {
         ScrollView scroll = settingsScroll;
         scroll.post(() -> scroll.scrollTo(0, y));
     }
-    private LinearLayout settingsAction(String icon, String title, String value, Runnable click) {
+    private MjSettingsViews.Link settingsAction(String icon, String title, String value, Runnable click) {
         return settingsAction(icon, title, value, "next", click);
     }
-    private LinearLayout settingsAction(String icon, String title, String value, String trailingIcon, Runnable click) {
-        LinearLayout action = row();
-        action.setMinimumHeight(dp(64));
-        action.setPadding(dp(4), dp(8), dp(4), dp(8));
-        action.setBackground(options.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
-        settingsIcon(action, icon, options.ink());
-        LinearLayout labels = column();
-        labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        TextView caption = label(title, 16, options.ink());
-        caption.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        labels.addView(caption);
-        gap(labels, 4);
-        TextView detail = label(value, 13, options.muted()); detail.setTag("setting-value");
-        labels.addView(detail);
-        action.addView(labels, weight()); space(action);
-        ImageView next = new ImageView(this);
-        next.setImageDrawable(new ReaderIcon(this, trailingIcon, options.muted()));
-        next.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        action.addView(next, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        action.setContentDescription(title + ". " + value);
-        action.setFocusable(true);
-        action.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(view, info);
-                info.setClassName(Button.class.getName());
-            }
-        });
-        action.setOnClickListener(v -> click.run());
-        return action;
+    private MjSettingsViews.Link settingsAction(String icon, String title, String value, String trailingIcon, Runnable click) {
+        return new MjSettingsViews.Link(this, title, value,
+                new ReaderIcon(this, icon, options.ink()), new ReaderIcon(this, trailingIcon, options.muted()),
+                options.ink(), options.muted(),
+                options.tonalFeedback(shape(Color.TRANSPARENT, MjSettingsDimensions.LINK_RADIUS_DP),
+                        getResources().getDisplayMetrics().density),
+                view -> click.run());
     }
     private void settingsIcon(LinearLayout row, String icon, int color) {
         ImageView symbol = new ImageView(this);
@@ -2748,12 +2729,7 @@ public class MainActivity extends Activity {
         row.addView(symbol, iconSpace);
     }
     private void settingsDivider(LinearLayout group) {
-        View divider = new View(this);
-        divider.setBackgroundColor((options.outline() & 0x00ffffff) | 0x2e000000);
-        LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(-1, dp(1));
-        line.setMarginStart(dp(4));
-        line.setMarginEnd(dp(4));
-        group.addView(divider, line);
+        MjSettingsViews.addDivider(group, options.outline());
     }
     private void addSettingRow(LinearLayout group, View row) {
         int count = group.getChildCount();
@@ -2771,26 +2747,11 @@ public class MainActivity extends Activity {
     }
     private LinearLayout settingsGroup(LinearLayout parent, String title, String icon) {
         LinearLayout card = settingsCard(parent);
-        LinearLayout header = row();
-        settingsIcon(header, icon, options.accent());
-        TextView heading = label(title, 18, options.ink());
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        heading.setMaxLines(2);
-        heading.setEllipsize(TextUtils.TruncateAt.END);
-        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-        header.addView(heading, weight());
-        card.addView(header, matchWrap());
-        gap(card, 12);
+        MjSettingsViews.addHeading(card, title, new ReaderIcon(this, icon, options.accent()), options.ink());
         return card;
     }
     private LinearLayout settingsCard(LinearLayout parent) {
-        LinearLayout group = column();
-        group.setPadding(dp(16), dp(12), dp(16), dp(12));
-        group.setBackground(shape(options.surface(), 20));
-        LinearLayout.LayoutParams placement = matchWrap();
-        if (parent.getChildCount() > 0) placement.topMargin = dp(20);
-        parent.addView(group, placement);
-        return group;
+        return MjSettingsViews.addCard(parent, options.surface());
     }
     private String bookSettingsStatus(boolean local) {
         return local ? tr("Свои настройки для этой книги", "Custom settings for this book")
@@ -3233,12 +3194,11 @@ public class MainActivity extends Activity {
     }
     private LinearLayout choiceSetting(String icon, String caption, String[] items, int selected, IntConsumer change) {
         int[] current = {Math.max(0, Math.min(items.length - 1, selected))};
-        LinearLayout action = settingsAction(icon, caption, items[current[0]], "down", () -> {});
+        MjSettingsViews.Link action = settingsAction(icon, caption, items[current[0]], "down", () -> {});
         action.setOnClickListener(v -> dialogs().setTitle(caption).setItems(items, current[0], (dialog, value) -> {
             if (value == current[0]) return;
             current[0] = value;
-            ((TextView) action.findViewWithTag("setting-value")).setText(items[value]);
-            action.setContentDescription(caption + ". " + items[value]);
+            action.setValue(items[value]);
             change.accept(value);
         }).show());
         return action;
