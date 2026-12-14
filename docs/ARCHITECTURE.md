@@ -1,7 +1,7 @@
 # Architecture
 
-MJReader deliberately uses Android framework Views and Java, without a WebView,
-Compose, a database library or a torrent runtime. It is a single `:app` Gradle module.
+MJReader uses Android framework Views and Java for the library and reader. Its Updates
+page uses MJ Base's Kotlin and Compose layout. Application code lives in the `:app` Gradle module.
 
 ## Ownership
 
@@ -23,7 +23,7 @@ Compose, a database library or a torrent runtime. It is a single `:app` Gradle m
 | `CatalogActivity` | Query, tabs, results, pagination, download status | No duplicate page loads; stale request generations ignored |
 | `Flibusta` | HTTPS, OPDS, known/custom mirrors, bounded retries | Atom/XML validation; no HTML scraping or browser execution |
 | `BookDownloads` | Atomic transfer records | One lock for record updates; SHA-256 URL identity |
-| `AppUpdates` / `UpdateActivity` | GitHub releases, APK validation, update UI | Android DownloadManager persists transfers; Package Installer requires user confirmation |
+| `AppUpdates` / `UpdateActivity` / `ReaderUpdatePage` | GitHub releases, APK validation and the shared MJ Base updates page | Android DownloadManager persists transfers; Package Installer requires user confirmation |
 | `BookDownloadService` | Serial background downloads and import | Foreground data-sync service; cancel closes the connection |
 
 ## Data flows

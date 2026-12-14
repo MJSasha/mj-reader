@@ -15,8 +15,8 @@ Read this file first, then only the docs and classes relevant to the task.
 
 ## Stack and commands
 
-- Java 17, Android Views, minSdk 26, compile/targetSdk 36, Build Tools 35.0.0.
-- Gradle Wrapper 8.13, AGP 8.13.2. No runtime third-party dependencies.
+- Java 17 and Android Views for the reader and library. The Updates page uses Kotlin and Compose through MJ Base.
+- Gradle Wrapper 8.13, AGP 8.13.2, minSdk 26, compile/targetSdk 36, Build Tools 35.0.0.
 - Run `git submodule update --init` before Gradle. MJ Base's `mj-foundation` provides shared dimensions to the existing Java Views.
 - `bash scripts/checks.sh`: Python/JVM checks, debug app + test APK, Android lint.
 - `./gradlew assembleDebug`: app build only; APK under `app/build/outputs/apk/debug/`.

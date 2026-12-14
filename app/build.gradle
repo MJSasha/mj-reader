@@ -1,9 +1,13 @@
 plugins {
     id 'com.android.application' version '8.13.2'
+    id 'org.jetbrains.kotlin.android' version '2.3.0'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.3.0'
 }
 
 dependencies {
     implementation 'dev.mjbase:mj-foundation:0.1.0'
+    implementation 'dev.mjbase:mj-ui:0.1.0'
+    implementation 'androidx.activity:activity-compose:1.12.2'
 }
 def releaseVersion = new Properties()
 rootProject.file('version.properties').withInputStream { releaseVersion.load(it) }
@@ -48,5 +52,12 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { compose true }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }

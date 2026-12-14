@@ -5,28 +5,20 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.graphics.Color;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
 import android.text.format.Formatter;
 import android.view.*;
 import android.widget.*;
-import dev.mjbase.foundation.MjDimensions;
+import androidx.activity.ComponentActivity;
 
 /** Update settings and the download/installation flow. Transfers belong to DownloadManager. */
-public class UpdateActivity extends Activity {
+public class UpdateActivity extends ComponentActivity {
     private static final String EXTRA_OFFER = "com.mjreader.UPDATE_OFFER";
     private static final int INSTALL_PERMISSION = 3;
     private ReaderOptions theme;
-    private ScrollView page;
-    private LinearLayout releasePanel;
-    private TextView available, status, remaining;
-    private Button action, secondary, check, notifications;
+    private ReaderUpdatePage updatePage;
     private AlertDialog transferDialog;
     private TextView transferPercent, transferBytes, transferStatus, transferEta;
     private ProgressBar transferProgress;
@@ -75,7 +67,10 @@ public class UpdateActivity extends Activity {
             UpdateBackground.dismissNotification(this);
         } else {
             loadRelease();
-            render();
+            updatePage = new ReaderUpdatePage(this, theme, AppUpdates.version(this), AppUpdates.installedCode(this),
+                    this::checkNow, this::act, this::cancelDownload, this::actDownloadAgain,
+                    this::allowNotifications, this::setAutomaticChecks);
+            update();
         }
         AppUpdates.prefs(this).registerOnSharedPreferenceChangeListener(changed);
         if (state == null && offerOnly) act(true);
@@ -121,175 +116,12 @@ public class UpdateActivity extends Activity {
     }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
-    private void render() {
-        LinearLayout root = column();
-        root.setBackgroundColor(theme.background());
-        getWindow().setBackgroundDrawable(new ColorDrawable(theme.background()));
-        getWindow().getDecorView().setSystemUiVisibility(theme.light()
-                ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            int gutter = Math.max(20,
-                    (getResources().getConfiguration().screenWidthDp - MjDimensions.CONTENT_MAX_WIDTH_DP) / 2);
-            view.setPadding(dp(gutter) + insets.getSystemWindowInsetLeft(), dp(8) + insets.getSystemWindowInsetTop(),
-                    dp(gutter) + insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-            return insets;
-        });
-        LinearLayout header = row();
-        Button back = ReaderNavigation.readingItem(this, theme, tr("Назад", "Back"), "back", this::finish);
-        LayerDrawable backShape = new LayerDrawable(new Drawable[]{
-                theme.tonalFeedback(shape(theme.surface(), 24), getResources().getDisplayMetrics().density),
-                new ReaderIcon(this, "back", theme.ink())
-        });
-        backShape.setLayerSize(1, dp(24), dp(24));
-        backShape.setLayerGravity(1, Gravity.CENTER);
-        back.setBackground(backShape);
-        int minTarget = dp(MjDimensions.MIN_TOUCH_TARGET_DP);
-        header.addView(back, new LinearLayout.LayoutParams(minTarget, minTarget));
-        TextView title = heading(tr("Обновление MJReader", "MJReader update"), 22);
-        title.setPaddingRelative(dp(12), 0, 0, 0);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(header);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setId(android.R.id.list);
-        page = scroll;
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        scroll.setClipToPadding(false);
-        LinearLayout content = column();
-        content.setPadding(0, dp(24), 0, dp(16));
-        scroll.addView(content);
-
-        LinearLayout installed = card(content, 20);
-        LinearLayout identity = row();
-        ImageView icon = icon("update", theme.accent());
-        icon.setScaleType(ImageView.ScaleType.CENTER);
-        icon.setBackground(shape(theme.selection(), MjDimensions.MEDIUM_CORNER_RADIUS_DP));
-        identity.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
-        LinearLayout version = column();
-        version.setPaddingRelative(dp(16), 0, 0, 0);
-        version.addView(heading("MJReader", 21));
-        TextView installedVersion = text(tr("Установлена ", "Installed ")
-                + buildLabel(AppUpdates.version(this), AppUpdates.installedCode(this)), 14, theme.muted());
-        installedVersion.setPadding(0, dp(4), 0, 0);
-        version.addView(installedVersion);
-        identity.addView(version, new LinearLayout.LayoutParams(0, -2, 1));
-        installed.addView(identity);
-
-        LinearLayout checks = card(content, 20);
-        LinearLayout checkTitle = row();
-        checkTitle.addView(icon("history", theme.accent()), new LinearLayout.LayoutParams(dp(24), dp(24)));
-        TextView titleText = heading(tr("Проверка обновлений", "Check for updates"), 16);
-        titleText.setPaddingRelative(dp(12), 0, 0, 0);
-        checkTitle.addView(titleText, new LinearLayout.LayoutParams(0, -2, 1));
-        checks.addView(checkTitle);
-        gap(checks, 16);
-        LinearLayout toggle = row();
-        toggle.setPaddingRelative(dp(16), dp(8), dp(16), dp(8));
-        LinearLayout toggleText = column();
-        TextView automaticLabel = text(tr("Автопроверка", "Automatic checks"), 16, theme.ink());
-        TextView automaticDescription = text(tr("Проверять и скачивать в фоне", "Check and download in the background"), 14, theme.muted());
-        toggleText.addView(automaticLabel); toggleText.addView(automaticDescription);
-        toggle.addView(toggleText, new LinearLayout.LayoutParams(0, -2, 1));
-        Button automatic = button("", false, () -> {});
-        automatic.setPadding(0, 0, 0, 0);
-        automatic.setMinimumWidth(dp(MjDimensions.PRIMARY_ACTION_HEIGHT_DP));
-        automatic.setContentDescription(automaticLabel.getText() + ". " + automaticDescription.getText());
-        automaticLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        automaticDescription.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        drawSwitch(automatic, AppUpdates.prefs(this).getBoolean("automatic", true));
-        automatic.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName(Switch.class.getName());
-                info.setCheckable(true);
-                info.setChecked(host.isSelected());
-                info.setSelected(false);
-            }
-        });
-        automatic.setOnClickListener(view -> {
-            boolean checked = !view.isSelected();
-            drawSwitch(automatic, checked);
-            AppUpdates.prefs(this).edit().putBoolean("automatic", checked).apply();
-            UpdateBackground.schedule(this, checked);
-            update();
-        });
-        toggle.setOnClickListener(v -> automatic.performClick());
-        toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        toggle.addView(automatic, new LinearLayout.LayoutParams(dp(MjDimensions.PRIMARY_ACTION_HEIGHT_DP), minTarget));
-        checks.addView(toggle);
-        gap(checks, 12);
-        LinearLayout hint = row();
-        hint.setGravity(Gravity.TOP);
-        hint.setPadding(dp(12), dp(12), dp(12), dp(12));
-        hint.setBackground(shape(theme.surfaceHigh(), 8));
-        hint.addView(icon("info", theme.muted()), new LinearLayout.LayoutParams(dp(18), dp(18)));
-        TextView hintText = text(tr("MJReader скачивает APK в фоне по нетарифицируемой сети и сообщает, когда он готов. Android попросит подтвердить установку.",
-                "MJReader downloads the APK in the background on an unmetered network and notifies you when it’s ready. Android will ask you to confirm installation."), 12, theme.muted());
-        hintText.setPaddingRelative(dp(10), 0, 0, 0);
-        hint.addView(hintText, new LinearLayout.LayoutParams(0, -2, 1));
-        checks.addView(hint);
-        notifications = button(tr("Разрешить уведомления", "Allow notifications"), false, this::allowNotifications);
-        addAction(checks, notifications, 12);
-        check = button(tr("Проверить сейчас", "Check now"), true, this::checkNow);
-        addAction(checks, check, 12);
-
-        LinearLayout links = card(content, 0);
-        LinearLayout releases = row();
-        releases.setMinimumHeight(dp(64));
-        releases.setPaddingRelative(dp(16), dp(8), dp(16), dp(8));
-        releases.setBackground(theme.tonalFeedback(shape(theme.surface(), MjDimensions.MEDIUM_CORNER_RADIUS_DP),
-                getResources().getDisplayMetrics().density));
-        releases.setFocusable(true);
-        releases.addView(icon("external", theme.accent()), new LinearLayout.LayoutParams(dp(24), dp(24)));
-        LinearLayout linkLabel = column();
-        linkLabel.setPaddingRelative(dp(12), 0, dp(12), 0);
-        linkLabel.addView(heading("GitHub Releases", 16));
-        linkLabel.addView(text(tr("Все версии и APK", "All versions and APKs"), 14, theme.muted()));
-        releases.addView(linkLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        releases.addView(icon("next", theme.muted()), new LinearLayout.LayoutParams(dp(24), dp(24)));
-        releases.setOnClickListener(v -> {
-            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdates.RELEASES))); }
-            catch (ActivityNotFoundException e) { Toast.makeText(this, tr("Браузер недоступен", "Browser unavailable"), Toast.LENGTH_SHORT).show(); }
-        });
-        links.addView(releases);
-
-        releasePanel = column();
-        content.addView(releasePanel);
-        available = heading("", 16);
-        available.setTextColor(theme.accent());
-        releasePanel.addView(available);
-        remaining = text("", 14, theme.muted());
-        releasePanel.addView(remaining);
-        action = button("", true, this::act);
-        addAction(releasePanel, action, 8);
-        secondary = button("", false, () -> {
-            if (ready) actDownloadAgain(); else cancelDownload();
-        });
-        addAction(releasePanel, secondary, 8);
-        status = text("", 14, theme.muted());
-        status.setPadding(0, dp(12), 0, 0);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        content.addView(status);
-
-        setContentView(root);
-        root.requestApplyInsets();
-        ReaderOptions.observeWindow(root, () -> {
-            int y = scroll.getScrollY();
-            render();
-            page.post(() -> page.scrollTo(0, y));
-        });
+    private void setAutomaticChecks(boolean enabled) {
+        AppUpdates.prefs(this).edit().putBoolean("automatic", enabled).apply();
+        UpdateBackground.schedule(this, enabled);
         update();
     }
 
-    private String buildLabel(String version, long code) {
-        return code > 0 ? version + tr(" · сборка ", " · build ") + code : version;
-    }
-    private void drawSwitch(Button control, boolean checked) {
-        control.setSelected(checked);
-        Drawable toggle = theme.toggleIcon(this, checked);
-        toggle.setBounds(0, 0, dp(52), dp(32));
-        control.setCompoundDrawablesRelative(toggle, null, null, null);
-    }
     private void allowNotifications() {
         SharedPreferences prefs = AppUpdates.prefs(this);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -312,23 +144,8 @@ public class UpdateActivity extends Activity {
     private LinearLayout column() {
         LinearLayout group = new LinearLayout(this); group.setOrientation(LinearLayout.VERTICAL); return group;
     }
-    private LinearLayout row() {
-        LinearLayout group = new LinearLayout(this); group.setGravity(Gravity.CENTER_VERTICAL); group.setBaselineAligned(false); return group;
-    }
-    private LinearLayout card(LinearLayout parent, int padding) {
-        LinearLayout group = column();
-        group.setPadding(dp(padding), dp(padding), dp(padding), dp(padding));
-        group.setBackground(shape(theme.surface(), MjDimensions.MEDIUM_CORNER_RADIUS_DP));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = dp(12);
-        parent.addView(group, params); return group;
-    }
-    private void gap(LinearLayout group, int height) { group.addView(new View(this), new LinearLayout.LayoutParams(1, dp(height))); }
-    private GradientDrawable shape(int color, int radius) {
-        GradientDrawable background = new GradientDrawable(); background.setColor(color); background.setCornerRadius(dp(radius)); return background;
-    }
-    private ImageView icon(String name, int color) {
-        ImageView view = new ImageView(this); view.setImageDrawable(new ReaderIcon(this, name, color));
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); return view;
+    private void gap(LinearLayout group, int height) {
+        group.addView(new View(this), new LinearLayout.LayoutParams(1, dp(height)));
     }
     private TextView text(String value, int size, int color) {
         TextView view = new TextView(this); view.setText(value); view.setTextSize(size); view.setTextColor(color); return view;
@@ -338,25 +155,6 @@ public class UpdateActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         return heading;
     }
-    private Button button(String label, boolean primary, Runnable click) {
-        Button button = new Button(this);
-        button.setText(label); button.setTextSize(16); button.setAllCaps(false);
-        button.setMinHeight(dp(primary ? MjDimensions.PRIMARY_ACTION_HEIGHT_DP : MjDimensions.MIN_TOUCH_TARGET_DP));
-        button.setGravity(Gravity.CENTER);
-        button.setTextColor(primary ? theme.onAccent() : theme.ink());
-        button.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
-        button.setStateListAnimator(null); button.setElevation(0);
-        GradientDrawable surface = shape(primary ? theme.accent() : Color.TRANSPARENT,
-                MjDimensions.MEDIUM_CORNER_RADIUS_DP);
-        float density = getResources().getDisplayMetrics().density;
-        button.setBackground(primary ? theme.feedback(surface, density) : theme.tonalFeedback(surface, density));
-        button.setOnClickListener(v -> click.run()); return button;
-    }
-    private void addAction(LinearLayout parent, Button button, int spacing) {
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2); layout.topMargin = dp(spacing);
-        parent.addView(button, layout);
-    }
-
     private long downloadId() { return AppUpdates.prefs(this).getLong("download", -1); }
     private String installLabel() {
         return getPackageManager().canRequestPackageInstalls() ? tr("Установить обновление", "Install update")
@@ -369,27 +167,15 @@ public class UpdateActivity extends Activity {
         return manualTransfer && !failed && (busy || downloadId() >= 0);
     }
     private void update() {
-        if (status != null) {
-            boolean active = downloadId() >= 0 && !ready && !failed;
-            releasePanel.setVisibility(release != null ? View.VISIBLE : View.GONE);
-            if (release != null) available.setText(buildLabel(release.version() + tr(" доступна", " available"), release.versionCode()) + " · "
-                    + Formatter.formatShortFileSize(this, release.size()));
-            status.setVisibility(message.isBlank() ? View.GONE : View.VISIBLE);
-            if (!message.contentEquals(status.getText())) status.setText(message);
-            status.setTextColor(failed ? theme.error() : theme.muted());
-            remaining.setVisibility(active && !etaLabel().isEmpty() ? View.VISIBLE : View.GONE);
-            if (active) remaining.setText(etaLabel());
-            check.setText(checking ? tr("Проверяем…", "Checking…") : tr("Проверить сейчас", "Check now"));
-            check.setEnabled(!busy && !active);
-            action.setText(ready ? installLabel() : failed ? tr("Повторить загрузку", "Retry download")
-                    : tr("Скачать обновление", "Download update"));
-            action.setEnabled(!busy);
-            action.setVisibility(active ? View.GONE : View.VISIBLE);
-            secondary.setText(ready ? tr("Скачать заново", "Download again") : tr("Отменить загрузку", "Cancel download"));
-            secondary.setVisibility(downloadId() >= 0 ? View.VISIBLE : View.GONE);
-            secondary.setEnabled(!busy);
-            notifications.setVisibility(AppUpdates.prefs(this).getBoolean("automatic", true)
-                    && !UpdateBackground.notificationsAllowed(this) ? View.VISIBLE : View.GONE);
+        if (updatePage != null) {
+            boolean hasDownload = downloadId() >= 0;
+            String primaryLabel = ready ? installLabel() : failed
+                    ? tr("Повторить загрузку", "Retry download") : null;
+            String secondaryLabel = ready ? tr("Скачать заново", "Download again")
+                    : tr("Отменить загрузку", "Cancel download");
+            updatePage.render(new ReaderUpdatePage.State(release, AppUpdates.prefs(this).getBoolean("automatic", true),
+                    checking, busy, hasDownload, ready, failed, percent, etaLabel(), message, primaryLabel,
+                    secondaryLabel, !UpdateBackground.notificationsAllowed(this)));
         }
         if (resumed && !isFinishing() && fixateTransfer() && release != null && !openCompletedOffer) {
             if (transferDialog == null || dialogIsReady != ready) showTransfer();

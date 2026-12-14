@@ -6,6 +6,7 @@ import android.content.pm.*;
 import android.graphics.Bitmap;
 import android.os.*;
 import android.view.*;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.*;
 import org.json.*;
 import java.io.*;
@@ -124,27 +125,13 @@ final class UpdateCheck {
                 reader.edit().putString("options", "{\"theme\":" + theme + "}").commit();
                 screen = (UpdateActivity) test.startActivitySync(new Intent(context, UpdateActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 UpdateActivity active = screen; test.waitForIdleSync();
-                test.runOnMainSync(() -> {
-                    Button download = button(active.getWindow().getDecorView(), "Download update");
-                    if (download == null || !download.isEnabled() || download.getHeight() < 48 * context.getResources().getDisplayMetrics().density) throw new AssertionError("Update action / target size");
-                    Button checkNow = button(active.getWindow().getDecorView(), "Check now");
-                    if (checkNow == null || !checkNow.isEnabled() || !checkNow.isLaidOut())
-                        throw new AssertionError("The update screen must expose a manual check");
-                });
-                test.runOnMainSync(() -> {
-                    ScrollView page = active.findViewById(android.R.id.list);
-                    Button download = button(active.getWindow().getDecorView(), "Download update");
-                    android.graphics.Rect bounds = new android.graphics.Rect();
-                    download.getDrawingRect(bounds); page.offsetDescendantRectToMyCoords(download, bounds);
-                    page.scrollTo(0, bounds.top);
-                });
-                test.waitForIdleSync(); Thread.sleep(250);
-                test.runOnMainSync(() -> {
-                    android.graphics.Rect visible = new android.graphics.Rect();
-                    if (!button(active.getWindow().getDecorView(), "Download update").getGlobalVisibleRect(visible)
-                            || visible.height() < 48 * context.getResources().getDisplayMetrics().density) throw new AssertionError("Download action is not reachable by scrolling");
-                });
                 screenshot(context, "updates-" + theme);
+                var download = waitForUpdateAction(context.getString(dev.mjbase.ui.R.string.mj_update_action));
+                var checkNow = waitForUpdateAction(context.getString(dev.mjbase.ui.R.string.mj_update_check));
+                android.graphics.Rect bounds = new android.graphics.Rect();
+                download.getBoundsInScreen(bounds);
+                if (bounds.height() < 48 * context.getResources().getDisplayMetrics().density || !checkNow.isVisibleToUser())
+                    throw new AssertionError("Update action / target size");
                 test.runOnMainSync(active::finish); screen = null; test.waitForIdleSync();
             }
             // A DownloadManager record survives closing the screen; a checksum-valid non-APK is still rejected.
@@ -163,13 +150,10 @@ final class UpdateCheck {
             prefs.edit().putLong("download", id).putString("pending", invalidApk.json().toString()).commit();
             screen = (UpdateActivity) test.startActivitySync(new Intent(context, UpdateActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             UpdateActivity active = screen;
-            boolean rejected = false;
-            for (int i = 0; i < 100 && !rejected; i++) {
-                boolean[] retry = {false}; test.runOnMainSync(() -> { Button button = button(active.getWindow().getDecorView(), "Retry download"); retry[0] = button != null && button.isEnabled(); });
-                rejected = retry[0]; if (!rejected) Thread.sleep(50);
-            }
-            if (!rejected) throw new AssertionError("Downloaded invalid APK was not rejected");
-            test.runOnMainSync(() -> button(active.getWindow().getDecorView(), "Cancel download").performClick());
+            waitForUpdateAction("Retry download");
+            var cancel = waitForUpdateAction("Cancel download");
+            if (!cancel.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                throw new AssertionError("Update cancellation was not selectable");
             for (int i = 0; i < 100 && prefs.contains("download"); i++) Thread.sleep(50);
             if (prefs.contains("download")) throw new AssertionError("Update cancellation did not clear persisted transfer");
             test.runOnMainSync(active::finish); screen = null; test.waitForIdleSync();
@@ -243,9 +227,24 @@ final class UpdateCheck {
             return opened;
         } finally { test.removeMonitor(monitor); }
     }
-    private Button button(View view, String label) {
-        if (view instanceof Button button && button.getText().toString().equals(label)) return button;
-        if (view instanceof android.view.ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) { Button found = button(group.getChildAt(i), label); if (found != null) return found; }
+    private AccessibilityNodeInfo waitForUpdateAction(String label) throws InterruptedException {
+        var automation = test.getUiAutomation();
+        for (int attempt = 0; attempt < 100; attempt++) {
+            var action = findUpdateAction(automation.getRootInActiveWindow(), null, label);
+            if (action != null) return action;
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Update action is unavailable: " + label);
+    }
+    private AccessibilityNodeInfo findUpdateAction(AccessibilityNodeInfo node, AccessibilityNodeInfo action, String label) {
+        if (node == null) return null;
+        if (node.isEnabled() && node.isClickable() && node.isVisibleToUser()) action = node;
+        if (action != null && node.isVisibleToUser() && node.getText() != null && label.contentEquals(node.getText()))
+            return action;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            var found = findUpdateAction(node.getChild(i), action, label);
+            if (found != null) return found;
+        }
         return null;
     }
     private void screenshot(Context context, String name) throws Exception {
