@@ -659,10 +659,12 @@ public class ReaderSmokeTest extends Instrumentation {
         }
         if (excerpt == null || !excerpt.selected().equals("Maya"))
             throw new AssertionError("Holding a word must open an excerpt and select the touched word");
+        assertPassageHighlight(excerpt);
         waitForIdleSync();
         touchRange(textPoint(excerpt, 1), textPoint(excerpt, 7), 180, 8);
         if (!excerpt.selected().equals("Maya closed"))
             throw new AssertionError("Dragging over two words did not adjust the selected range: " + excerpt.selected());
+        assertPassageHighlight(excerpt);
         java.util.concurrent.atomic.AtomicReference<Uri> sent = new java.util.concurrent.atomic.AtomicReference<>();
         ActivityMonitor browser = new ActivityMonitor() {
             @Override public ActivityResult onStartActivity(Intent intent) {
@@ -686,6 +688,16 @@ public class ReaderSmokeTest extends Instrumentation {
             removeMonitor(browser);
             runOnMainSync(() -> invoke(screen, "jump", new Class[]{int.class}, originalAnchor));
         }
+    }
+    private void assertPassageHighlight(ReaderPassage excerpt) {
+        runOnMainSync(() -> {
+            var text = (android.text.Spanned) excerpt.getText();
+            var range = excerpt.range();
+            var highlights = text.getSpans(0, text.length(), android.text.style.BackgroundColorSpan.class);
+            if (highlights.length != 1 || text.getSpanStart(highlights[0]) != range.start()
+                    || text.getSpanEnd(highlights[0]) != range.end())
+                throw new AssertionError("The exact selection must stay highlighted independently of Android action mode");
+        });
     }
     private float[] textPoint(TextView view, int offset) {
         float[] point = new float[2];

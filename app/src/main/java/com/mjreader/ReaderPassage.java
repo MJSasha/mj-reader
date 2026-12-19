@@ -1,8 +1,11 @@
 package com.mjreader;
 
 import android.content.Context;
+import android.graphics.Color;
 import android.text.Selection;
 import android.text.Spannable;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.widget.TextView;
@@ -15,6 +18,8 @@ final class ReaderPassage extends TextView {
 
     private final BreakIterator words;
     private final int slop;
+    private final BackgroundColorSpan highlight;
+    private final ForegroundColorSpan highlightText;
     private Range range;
     private float downX, downY;
     private int dragStart;
@@ -27,7 +32,9 @@ final class ReaderPassage extends TextView {
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         setTextSize(17);
         setTextColor(theme.ink());
-        setHighlightColor(theme.selection());
+        highlight = new BackgroundColorSpan(theme.accent());
+        highlightText = new ForegroundColorSpan(theme.onAccent());
+        setHighlightColor(Color.TRANSPARENT);
         setTextLocale(language);
         setTextIsSelectable(true);
         setText(text, BufferType.SPANNABLE);
@@ -52,14 +59,24 @@ final class ReaderPassage extends TextView {
 
     private void select(int from, int to) {
         Range first = word(Math.min(from, to)), last = word(Math.max(from, to));
-        range = new Range(first.start(), last.end());
-        Selection.setSelection((Spannable) getText(), range.start(), range.end());
+        Range next = new Range(first.start(), last.end());
+        Selection.setSelection((Spannable) getText(), next.start(), next.end());
+        showSelection(next);
     }
 
     @Override protected void onSelectionChanged(int start, int end) {
         super.onSelectionChanged(start, end);
-        if (start >= 0 && end >= 0 && start != end)
-            range = new Range(Math.min(start, end), Math.max(start, end));
+        if (highlight != null && start >= 0 && end >= 0 && start != end)
+            showSelection(new Range(Math.min(start, end), Math.max(start, end)));
+    }
+
+    private void showSelection(Range next) {
+        if (next.equals(range)) return;
+        range = next;
+        // Android may hide its cursor highlight when the excerpt or its handles lose focus.
+        Spannable text = (Spannable) getText();
+        text.setSpan(highlight, range.start(), range.end(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(highlightText, range.start(), range.end(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
