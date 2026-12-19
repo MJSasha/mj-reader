@@ -1,5 +1,6 @@
 package com.mjreader;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -16,7 +17,6 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import java.text.BreakIterator;
 import java.util.Locale;
@@ -46,6 +46,7 @@ final class ReadingSelection extends FrameLayout {
     private int from, to, drag, generation;
     private boolean translating;
     private Runnable cancelRequest;
+    private AlertDialog translationSheet;
     private LinearLayout result;
     private Button resultAction;
 
@@ -176,41 +177,23 @@ final class ReadingSelection extends FrameLayout {
         if (passage.isEmpty()) return;
         translating = true;
         actions.setVisibility(GONE);
-        createCard(passage);
+        showTranslationSheet(passage);
         request(passage);
         invalidate();
     }
 
-    private void createCard(String passage) {
-        String direction = ReaderText.language(passage).getLanguage().equals("ru") ? "ru" : "en";
-        ScrollView scroll = new ScrollView(getContext()) {
-            @Override protected void onMeasure(int width, int height) {
-                int limit = Math.max(1, MeasureSpec.getSize(height) * 3 / 5);
-                super.onMeasure(width, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST));
-            }
-        };
-        scroll.setBackground(panel(theme.surface(), 24, true));
-        scroll.setClipToOutline(true);
-        scroll.setTag("translation-card");
+    private void showTranslationSheet(String passage) {
         LinearLayout card = column();
-        card.setPadding(dp(16), dp(8), dp(16), dp(14));
-        LinearLayout title = new LinearLayout(getContext());
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        TextView heading = label(tr("Перевод", "Translation"), 22, theme.ink());
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        title.addView(heading, actionWidth());
-        title.addView(ReaderNavigation.readingItem(getContext(), theme, tr("Закрыть перевод", "Close translation"),
-                "close", dismiss), new LinearLayout.LayoutParams(dp(48), dp(48)));
-        card.addView(title);
+        card.setTag("translation-card");
         LinearLayout languages = new LinearLayout(getContext());
         languages.setGravity(Gravity.CENTER_VERTICAL);
-        boolean russian = direction.equals("ru");
-        languages.addView(language(russian ? tr("Русский", "Russian") : tr("Английский", "English"), false));
-        TextView arrow = label(" → ", 16, theme.muted());
+        boolean russian = ReaderText.language(passage).getLanguage().equals("ru");
+        languages.addView(language(russian ? tr("Русский", "Russian") : tr("Английский", "English"), false), actionWidth());
+        TextView arrow = label("→", 16, theme.muted());
         arrow.setPadding(dp(5), 0, dp(5), 0);
         languages.addView(arrow);
-        languages.addView(language(russian ? tr("Английский", "English") : tr("Русский", "Russian"), true));
-        addBlock(card, languages);
+        languages.addView(language(russian ? tr("Английский", "English") : tr("Русский", "Russian"), true), actionWidth());
+        card.addView(languages, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout original = column();
         original.setBackground(panel(theme.background(), 12, false));
         original.setPadding(dp(12), dp(9), dp(12), dp(10));
@@ -226,10 +209,12 @@ final class ReadingSelection extends FrameLayout {
         resultAction.setBackground(theme.tonalFeedback(panel(theme.selection(), 12, false), getResources().getDisplayMetrics().density));
         resultAction.setTextColor(theme.onSelection());
         addBlock(card, resultAction);
-        scroll.addView(card);
-        int width = Math.min(520, getResources().getConfiguration().screenWidthDp - 32);
-        LayoutParams placement = new LayoutParams(dp(Math.max(1, width)), -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        addView(scroll, placement);
+        translationSheet = new ReaderDialogs(getContext(), theme).setTitle(tr("Перевод", "Translation"))
+                .undimmedSheet().setView(card).show();
+        translationSheet.setOnDismissListener(dialog -> {
+            translationSheet = null;
+            dismiss.run();
+        });
     }
 
     private void request(String passage) {
@@ -244,7 +229,7 @@ final class ReadingSelection extends FrameLayout {
         String output = input.equals("ru") ? "en" : "ru";
         Runnable failure = () -> showFailure(token, passage);
         try {
-            cancelRequest = translator.translate(passage, input, output, translated -> {
+            Runnable cancel = translator.translate(passage, input, output, translated -> {
                 if (token != generation || !isAttachedToWindow()) return;
                 if (translated == null || translated.isBlank()) { failure.run(); return; }
                 stopRequest();
@@ -255,16 +240,18 @@ final class ReadingSelection extends FrameLayout {
                 text.setTag("translation-result");
                 result.addView(text);
                 ImageView attribution = new ImageView(getContext());
-                attribution.setImageResource(R.drawable.google_translate_attribution);
-                attribution.setContentDescription("Powered by Google Translate");
-                attribution.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                attribution.setPadding(dp(4), dp(2), dp(4), dp(2));
-                attribution.setBackground(panel(Color.WHITE, 4, false));
-                var badge = new LinearLayout.LayoutParams(dp(130), dp(22));
+                attribution.setTag("translation-attribution");
+                attribution.setImageResource(theme.light() ? R.drawable.translation_attribution_light
+                        : R.drawable.translation_attribution_dark);
+                attribution.setContentDescription(tr("На базе Google Переводчика", "Powered by Google Translate"));
+                attribution.setScaleType(ImageView.ScaleType.FIT_START);
+                var badge = new LinearLayout.LayoutParams(dp(160), dp(22));
                 badge.topMargin = dp(6);
                 result.addView(attribution, badge);
                 action(tr("Копировать перевод", "Copy translation"), () -> copy.accept(translated));
             }, failure);
+            if (token == generation) cancelRequest = cancel;
+            else cancel.run();
         } catch (RuntimeException unavailable) { failure.run(); }
     }
 
@@ -288,6 +275,11 @@ final class ReadingSelection extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         stopRequest();
+        if (translationSheet != null) {
+            translationSheet.setOnDismissListener(null);
+            translationSheet.dismiss();
+            translationSheet = null;
+        }
         super.onDetachedFromWindow();
     }
 

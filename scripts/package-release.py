@@ -10,9 +10,15 @@ import sys
 import zipfile
 from version import ROOT, version
 
+# Installed versions through 0.11.7 reject larger OTA assets.
+LEGACY_OTA_LIMIT = 32 * 1024 * 1024
+
 name, code = version()
 sdk = pathlib.Path(os.environ['ANDROID_HOME']) / 'build-tools/35.0.0'
 apk = ROOT / 'app/build/outputs/apk/release/app-release.apk'
+size = apk.stat().st_size
+if not 0 < size <= LEGACY_OTA_LIMIT:
+    raise SystemExit(f'APK is {size} bytes; existing installations require at most {LEGACY_OTA_LIMIT} bytes for OTA')
 signature = subprocess.check_output([str(sdk / 'apksigner'), 'verify', '--print-certs', str(apk)], text=True)
 expected = (ROOT / 'docs/release-certificate.sha256').read_text().strip()
 if f'certificate SHA-256 digest: {expected}' not in signature:
@@ -39,6 +45,6 @@ notes = subprocess.check_output([sys.executable, str(ROOT / 'scripts/release-not
     'notes': notes[:12000],
     'url': f'https://github.com/MJSasha/mj-reader/releases/download/v{name}/{target.name}',
     'sha256': digest,
-    'size': target.stat().st_size,
+    'size': size,
 }, ensure_ascii=False) + '\n', encoding='utf-8')
 print(f'Verified {target.name}: version {code}, expected signature, debuggable=false')

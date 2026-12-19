@@ -9,7 +9,6 @@ dependencies {
     implementation 'dev.mjbase:mj-ui:0.1.0'
     implementation 'androidx.activity:activity-compose:1.12.2'
     implementation 'com.google.mlkit:translate:17.0.3'
-
 }
 def releaseVersion = new Properties()
 rootProject.file('version.properties').withInputStream { releaseVersion.load(it) }
@@ -43,10 +42,15 @@ android {
             }
         }
     }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
     buildTypes {
         release {
             debuggable false
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
             if (signingValues.ANDROID_KEYSTORE_PATH) signingConfig signingConfigs.release
         }
     }

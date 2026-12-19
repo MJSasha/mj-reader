@@ -22,12 +22,13 @@ public class ReaderSmokeTest extends Instrumentation {
     private volatile boolean watchStartup;
     private volatile java.util.concurrent.CountDownLatch holdLibrary;
     private android.animation.ValueAnimator startupReveal;
-    private boolean captureReaderPanel;
+    private boolean captureReaderPanel, sheetsOnly;
     private boolean updatesOnly, visualOnly, sampleOnly, readerOnly, benchmarkOnly, catalogOnly, liveCatalog, adaptiveOnly, motionOnly, showcaseOnly;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         showcaseOnly = arguments != null && arguments.getString("showcase", "false").equals("true");
         captureReaderPanel = arguments != null && arguments.getString("readerPanel", "false").equals("true");
+        sheetsOnly = arguments != null && arguments.getString("sheets", "false").equals("true");
         motionOnly = arguments != null && arguments.getString("motion", "false").equals("true");
         adaptiveOnly = arguments != null && arguments.getString("adaptive", "false").equals("true");
         catalogOnly = arguments != null && arguments.getString("catalog", "false").equals("true");
@@ -46,9 +47,15 @@ public class ReaderSmokeTest extends Instrumentation {
             Context context = getTargetContext();
             AppUpdates.prefs(context).edit().putBoolean("automatic", false).commit();
             seedDiscovery(context);
+            if (sheetsOnly) {
+                readerSheetsCheck(context);
+                result.putString("stream", "PASS: translation attribution, retry and reading position, plus live size preview across reader layouts\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (updatesOnly) { new UpdateCheck(this).run(updateFixture); result.putString("stream", "PASS: OTA release selection, checksum/signature/version rejection, daily check limit, themed UI and persisted download cancellation\n"); finish(Activity.RESULT_OK, result); return; }
             if (showcaseOnly) { showcase(); result.putString("stream", "PASS: original demonstration screenshots\n"); finish(Activity.RESULT_OK, result); return; }
-            if (motionOnly) { startupCheck(context); bookTransitionCheck(context); navigationMotionCheck(context); pagesCheck(); result.putString("stream", "PASS: startup reveal, book opening and closing, tab motion, reader controls motion, rapid reversals, anchors, page swipes, edge taps, page slides, phone/spread, light/dark, large fonts and reduced motion\n"); finish(Activity.RESULT_OK, result); return; }
+            if (motionOnly) { startupCheck(context); bookTransitionCheck(context); navigationMotionCheck(context); pagesCheck(); result.putString("stream", "PASS: startup reveal, book opening and closing, tab motion, theme wipe, reader controls motion, rapid reversals, anchors, page swipes, edge taps, page slides, phone/spread, light/dark, large fonts and reduced motion\n"); finish(Activity.RESULT_OK, result); return; }
             if (adaptiveOnly) { narrowScreenCheck(); adaptiveCheck(); pagesCheck(); result.putString("stream", "PASS: narrow 320/360 dp and Flip 7 proportions, RU/EN labels, phone/Fold/tablet resize, grid, reader position/fullscreen, EPUB illustration repair, exact page seams, one/two-page reflow, catalog retention, hover/focus and touch targets\n"); finish(Activity.RESULT_OK, result); return; }
             if (catalogOnly) { new CatalogCheck(this).run(liveCatalog); result.putString("stream", "PASS: OPDS failover, HTTPS EPUB download, cover/chapters import, cancellation/retry, background import, themed UI and recreation\n"); finish(Activity.RESULT_OK, result); return; }
             if (benchmarkOnly) {
@@ -155,6 +162,7 @@ public class ReaderSmokeTest extends Instrumentation {
                         || store.list().size() != beforeReimport || prefs.getInt("anchor." + epub.id(), 0) != 73
                         || !prefs.getString("bookmarks." + epub.id(), "").contains("Keep me"))
                     throw new AssertionError("Reimport menu failed to preserve the book or restore metadata");
+                focusChapterCheck(activity, repaired);
                 runOnMainSync(() -> invoke(activity, "library"));
                 ActivityMonitor canceled = addMonitor(documentPicker, new ActivityResult(Activity.RESULT_CANCELED, null), true);
                 try {
@@ -201,15 +209,25 @@ public class ReaderSmokeTest extends Instrumentation {
             int advanced = (int) field(activity, "position");
             if (advanced < 1) throw new AssertionError("RSVP did not advance");
             View seekTools = activity.getWindow().getDecorView().findViewWithTag("rsvp-navigation");
-            if (seekTools == null || seekTools.getVisibility() != View.GONE) throw new AssertionError("RSVP seek tools should start collapsed");
-            click(activity, "Seek");
-            if (seekTools.getVisibility() != View.VISIBLE) throw new AssertionError("RSVP seek tools did not expand");
+            if (seekTools == null || !seekTools.isShown()) throw new AssertionError("RSVP seek tools must be visible");
+            int pace = (int) field(activity, "speed");
+            click(activity, "Increase pace");
+            if ((int) field(activity, "speed") != Math.min(900, pace + 20))
+                throw new AssertionError("RSVP pace did not increase");
+            click(activity, "Decrease pace");
+            if ((int) field(activity, "speed") != pace) throw new AssertionError("RSVP pace did not return to its initial value");
             click(activity, "+10 words");
             if ((int) field(activity, "position") != advanced + 10) throw new AssertionError("RSVP forward word step changed");
             click(activity, "−10 words");
             if ((int) field(activity, "position") != advanced) throw new AssertionError("RSVP backward word step changed");
-            click(activity, "Seek");
-            if (seekTools.getVisibility() != View.GONE) throw new AssertionError("RSVP seek tools did not collapse");
+            int offset = (int) field(activity, "anchor");
+            click(activity, "RSVP settings");
+            if (!(boolean) field(activity, "settingsOpen") || !field(activity, "settingsSection").toString().equals("RSVP"))
+                throw new AssertionError("RSVP masthead settings opened the wrong screen");
+            runOnMainSync(activity::onBackPressed);
+            waitForIdleSync();
+            if (!(boolean) field(activity, "focus") || (int) field(activity, "anchor") != offset)
+                throw new AssertionError("Leaving RSVP settings lost the word position");
             switchMode(activity, false);
             waitForIdleSync();
             int before = (int) field(activity, "anchor");
@@ -468,10 +486,15 @@ public class ReaderSmokeTest extends Instrumentation {
         if (!russian.get(0).title().equals("Щегол")
                 || !OpenLibrary.queryLocale("Щегол", Locale.ENGLISH).getLanguage().equals("ru"))
             throw new AssertionError("A Cyrillic query from an English UI prefers the Russian edition");
+        JSONObject recommendations = new JSONObject(fixture);
+        for (int i = 0; i < 5; i++) {
+            recommendations.getJSONArray("docs").put(new JSONObject()
+                    .put("key", "OL" + (100 + i) + "W").put("title", "Adventure fixture " + i));
+        }
         var cache = context.getSharedPreferences("reader", 0).edit();
         for (String language : new String[]{"en", "ru"}) {
             String key = "openlibrary.ADVENTURE." + language;
-            cache.putString(key, fixture).putLong(key + ".time", System.currentTimeMillis());
+            cache.putString(key, recommendations.toString()).putLong(key + ".time", System.currentTimeMillis());
         }
         cache.commit();
     }
@@ -485,6 +508,7 @@ public class ReaderSmokeTest extends Instrumentation {
             CatalogActivity first = search;
             awaitText(first, "Find books");
             awaitText(first, "The Time Machine");
+            recommendationCarouselCheck(first);
             runOnMainSync(() -> {
                 setField(first, "work", new OpenLibrary.Work("OL52267W", "The Time Machine", "H. G. Wells", 1895, 0));
                 setField(first, "workDetail", new OpenLibrary.Detail("A journey through time.", "Science fiction"));
@@ -549,6 +573,46 @@ public class ReaderSmokeTest extends Instrumentation {
             runOnMainSync(() -> { if (closing != null) closing.finish(); home.finish(); });
             prefs.edit().putString("options", saved).commit();
         }
+    }
+    private void recommendationCarouselCheck(CatalogActivity activity) throws Exception {
+        float[] gesture = new float[4];
+        runOnMainSync(() -> {
+            View root = activity.getWindow().getDecorView();
+            HorizontalScrollView carousel = root.findViewWithTag("recommendation-carousel");
+            if (carousel == null) throw new AssertionError("Missing recommendation carousel");
+            ViewGroup shelf = (ViewGroup) carousel.getChildAt(0);
+            int recommendations = 0;
+            for (int i = 0; i < shelf.getChildCount(); i++) {
+                if (shelf.getChildAt(i).isClickable()) recommendations++;
+            }
+            if (recommendations != 6)
+                throw new AssertionError("Expected six books after the featured book, found " + recommendations);
+            if (find(root, "Search options") != null || find(root, "Open OPDS catalog") == null)
+                throw new AssertionError("Discovery must open OPDS through the dedicated action");
+            int[] position = new int[2];
+            carousel.getLocationOnScreen(position);
+            gesture[0] = position[0] + carousel.getWidth() * .78f;
+            gesture[1] = position[1] + carousel.getHeight() * .35f;
+            gesture[2] = -carousel.getWidth() * .55f;
+        });
+        sendSwipe(gesture);
+        awaitDestination(activity, ReaderNavigation.Tab.SEARCH);
+        Thread.sleep(400);
+        int[] offset = {0};
+        runOnMainSync(() -> {
+            HorizontalScrollView carousel = activity.getWindow().getDecorView().findViewWithTag("recommendation-carousel");
+            offset[0] = carousel.getScrollX();
+            if (offset[0] <= 0) throw new AssertionError("The swipe must scroll the recommendations");
+        });
+        clickTab(activity, ReaderNavigation.Tab.DOWNLOADS);
+        awaitDestination(activity, ReaderNavigation.Tab.DOWNLOADS);
+        clickTab(activity, ReaderNavigation.Tab.SEARCH);
+        awaitDestination(activity, ReaderNavigation.Tab.SEARCH);
+        waitForIdleSync();
+        runOnMainSync(() -> {
+            HorizontalScrollView carousel = activity.getWindow().getDecorView().findViewWithTag("recommendation-carousel");
+            if (carousel.getScrollX() < offset[0]) throw new AssertionError("Returning from Downloads lost the carousel position");
+        });
     }
     private CatalogActivity openSearchTab(MainActivity home) {
         ActivityMonitor monitor = addMonitor(CatalogActivity.class.getName(), null, false);
@@ -639,6 +703,29 @@ public class ReaderSmokeTest extends Instrumentation {
         result.putString("stream", "OPEN_MS=" + elapsed + " RENDERED_CHARS=" + rendered + "\n");
         runOnMainSync(activity::finish);
     }
+    private void readerSheetsCheck(Context context) throws Exception {
+        var prefs = context.getSharedPreferences("reader", 0);
+        String saved = prefs.getString("options", "{}");
+        Books.Book book = new Books(context).list().stream().filter(b -> b.id().equals("demo-en")).findFirst().orElseThrow();
+        try {
+            for (int theme : new int[]{0, 2}) {
+                prefs.edit().putString("options", "{\"theme\":" + theme + ",\"pages\":false}").commit();
+                MainActivity screen = startStableMain(context);
+                try {
+                    awaitField(screen, "librarySearch");
+                    runOnMainSync(() -> invoke(screen, "open", new Class[]{Books.Book.class, boolean.class}, book, false));
+                    awaitField(screen, "body");
+                    passageTranslationCheck(screen, (int) field(screen, "anchor"));
+                } finally {
+                    runOnMainSync(screen::finish);
+                    waitForIdleSync();
+                }
+            }
+        } finally {
+            prefs.edit().putString("options", saved).commit();
+        }
+        textSizePreviewCheck();
+    }
     private void passageTranslationCheck(MainActivity screen, int originalAnchor) throws Exception {
         runOnMainSync(() -> invoke(screen, "jump", new Class[]{int.class}, 0));
         awaitField(screen, "body");
@@ -683,12 +770,23 @@ public class ReaderSmokeTest extends Instrumentation {
             Thread.sleep(160);
             touchRange(end, textPoint(body, first + 7), 220, 8);
             clickSystem("Translate");
-            awaitText(screen, "Could not translate");
             clickSystem("Retry");
-            awaitText(screen, "Майя закрыла");
+            for (int attempt = 0; attempt < 30 && translationResult() == null; attempt++) Thread.sleep(100);
+            runOnMainSync(() -> {
+                ReadingSelection active = screen.findViewById(android.R.id.content).findViewWithTag("reader-selection");
+                AlertDialog sheet = (AlertDialog) field(active, "translationSheet");
+                assertReaderSheet(sheet);
+                View decor = sheet.getWindow().getDecorView();
+                TextView result = decor.findViewWithTag("translation-result");
+                android.widget.ImageView badge = decor.findViewWithTag("translation-attribution");
+                if (result == null || !result.getText().toString().equals("Майя закрыла") || badge == null
+                        || badge.getDrawable().getIntrinsicWidth() != 11 * badge.getDrawable().getIntrinsicHeight())
+                    throw new AssertionError("Expected the translated passage and one regular attribution badge");
+            });
             if (calls[0] != 2 || field(screen, "body") != body || (int) field(screen, "anchor") != 0)
                 throw new AssertionError("Translation changed the reading viewport or lost the selection during retry");
-            clickSystem("Close translation");
+            capture("reader-translation-sheet-" + (((ReaderOptions) field(screen, "options")).light() ? "light" : "dark"));
+            clickSystem("Close");
             if (field(screen, "readingSelection") != null || field(screen, "body") != body)
                 throw new AssertionError("Closing translation must leave the original viewport in place");
         } finally {
@@ -697,6 +795,22 @@ public class ReaderSmokeTest extends Instrumentation {
                 invoke(screen, "jump", new Class[]{int.class}, originalAnchor);
             });
         }
+    }
+    private TextView translationResult() {
+        TextView[] result = {null};
+        runOnMainSync(() -> result[0] = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
+                .map(window -> window.<TextView>findViewWithTag("translation-result"))
+                .filter(Objects::nonNull).findFirst().orElse(null));
+        return result[0];
+    }
+    private void assertReaderSheet(AlertDialog sheet) {
+        Window window = sheet.getWindow();
+        WindowManager.LayoutParams layout = window.getAttributes();
+        View decor = window.getDecorView();
+        if ((layout.gravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.BOTTOM
+                || (layout.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
+                || decor.findViewWithTag("sheet-handle") == null || decor.findViewWithTag("dialog-close") == null)
+            throw new AssertionError("Expected the shared undimmed bottom sheet with a handle and close control");
     }
     private float[] textPoint(TextView view, int offset) {
         float[] point = new float[2];
@@ -904,6 +1018,12 @@ public class ReaderSmokeTest extends Instrumentation {
                 if (progress == null || progress.getMax() != 100 || progress.getProgress() != expectedProgress)
                     throw new AssertionError("Resume progress differs from the saved position");
                 View shelf = screen.getWindow().getDecorView().findViewWithTag("library-shelf");
+                View categories = (View) field(screen, "libraryCategories");
+                View heading = (View) shelf.getParent();
+                float density = screen.getResources().getDisplayMetrics().density;
+                if (categories.getTop() - heading.getBottom() != Math.round(8 * density)
+                        || ((View) categories.getParent()).getPaddingBottom() != Math.round(16 * density))
+                    throw new AssertionError("Library filters need spacing above and below");
                 ListView list = (ListView) field(screen, "libraryList");
                 int[] position = new int[2]; shelf.getLocationOnScreen(position);
                 int shelfTop = position[1];
@@ -984,6 +1104,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     View viewport = (View) field(screen, pages ? "pageReader" : "body");
                     runOnMainSync(() -> dialog[0] = (AlertDialog) call(screen, "quickAppearance")); waitForIdleSync();
                     runOnMainSync(() -> {
+                        assertReaderSheet(dialog[0]);
                         View decor = dialog[0].getWindow().getDecorView();
                         if (find(decor, "All books") == null)
                             throw new AssertionError("Quick text size must show that the setting applies to all books");
@@ -1075,6 +1196,31 @@ public class ReaderSmokeTest extends Instrumentation {
             shell("wm size 430x932"); shell("settings put system font_scale 1.0");
         }
     }
+    private void focusChapterCheck(MainActivity activity, Books.Book book) throws Exception {
+        int chapterStart = book.chapters().get(1).offset();
+        int before = (int) field(activity, "anchor");
+        switchMode(activity, true);
+        runOnMainSync(() -> invoke(activity, "jump", new Class[]{int.class}, chapterStart));
+        waitForIdleSync();
+        runOnMainSync(() -> {
+            var decor = activity.getWindow().getDecorView();
+            SeekBar seek = decor.findViewWithTag("rsvp-chapter-seek");
+            TextView word = (TextView) field(activity, "counter");
+            ReadingText text = (ReadingText) field(activity, "reading");
+            int total = (int) text.offsets.stream().filter(offset -> offset >= chapterStart).count();
+            if (seek.getMax() != total - 1 || seek.getProgress() != 0
+                    || !word.getText().toString().equals("Word 1 of " + total))
+                throw new AssertionError("RSVP chapter controls used whole-book progress");
+            long pressed = android.os.SystemClock.uptimeMillis();
+            moveSizeSlider(seek, pressed, MotionEvent.ACTION_DOWN, seek.getWidth() - 1);
+            moveSizeSlider(seek, pressed, MotionEvent.ACTION_UP, seek.getWidth() - 1);
+            if ((int) field(activity, "anchor") != text.offsets.get(text.words.size() - 1)
+                    || !word.getText().toString().equals("Word " + total + " of " + total))
+                throw new AssertionError("RSVP seek did not reach the chapter's final word");
+        });
+        switchMode(activity, false);
+        runOnMainSync(() -> invoke(activity, "jump", new Class[]{int.class}, before));
+    }
     private void moveSizeSlider(SeekBar slider, long pressed, int action, float x) {
         MotionEvent event = MotionEvent.obtain(pressed, android.os.SystemClock.uptimeMillis(), action, x, slider.getHeight() / 2f, 0);
         slider.dispatchTouchEvent(event);
@@ -1130,6 +1276,8 @@ public class ReaderSmokeTest extends Instrumentation {
                     waitForIdleSync(); Thread.sleep(300);
                     View decor = dialog[0].getWindow().getDecorView();
                     if (scenario == 3) awaitDialogKeyboard(decor);
+                    if ((dialog[0].getWindow().getAttributes().gravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.BOTTOM)
+                        throw new AssertionError("App modals must open from the bottom");
                     View close = decor.findViewWithTag("dialog-close");
                     ScrollView scroll = decor.findViewWithTag("dialog-scroll");
                     int[] before = new int[2]; runOnMainSync(() -> close.getLocationOnScreen(before));
@@ -1407,6 +1555,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 try {
                     awaitField(screen, "librarySearch"); waitForIdleSync();
                     assertChrome(screen, (ListView) field(screen, "libraryList"));
+                    assertShelvesButton(screen, scenario == 1 ? "Shelves" : "Полки");
                     if (scenario == 0) {
                         assertFloatingInsets(screen, true);
                         checkHiddenSystemNavigation(screen);
@@ -1934,11 +2083,16 @@ public class ReaderSmokeTest extends Instrumentation {
             View dock = activity.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG);
             View stage = (View) dock.getParent();
             int[] position = new int[2]; stage.getLocationOnScreen(position);
+            // Destination swipes on Search start above the recommendation carousel.
+            float centerY = activity instanceof CatalogActivity ? .20f : .65f;
             gesture[0] = position[0] + stage.getWidth() * (.5f - horizontal / 2);
-            gesture[1] = position[1] + stage.getHeight() * (.65f - vertical / 2);
+            gesture[1] = position[1] + stage.getHeight() * (centerY - vertical / 2);
             gesture[2] = stage.getWidth() * horizontal;
             gesture[3] = stage.getHeight() * vertical;
         });
+        sendSwipe(gesture);
+    }
+    private void sendSwipe(float[] gesture) {
         long down = android.os.SystemClock.uptimeMillis();
         for (int step = 0; step <= 6; step++) {
             float fraction = step / 6f;
@@ -2008,6 +2162,7 @@ public class ReaderSmokeTest extends Instrumentation {
             ReaderText.Picture[] pictures = first.getSpans(0, pages.visiblePages().get(0).end(), ReaderText.Picture.class);
             if (pictures.length == 0 || pictures[0].bitmap == null) throw new AssertionError("Visible illustration not decoded");
             capture("pages-illustration-dark");
+            if (motionOnly) checkThemeTransition(opened, pages.start());
             checkRotationLock(opened, fixture, prefs);
             pages = awaitPages(screen);
             checkReadingGestures(opened);
@@ -2169,6 +2324,93 @@ public class ReaderSmokeTest extends Instrumentation {
         }
     }
 
+    private void checkThemeTransition(MainActivity activity, int anchor) throws Exception {
+        View decor = activity.getWindow().getDecorView();
+        ThemeTransition[] wipe = {null};
+        runOnMainSync(() -> decor.findViewWithTag("reader-menu").performClick());
+        View menuChoice = awaitThemeDialogItem(2);
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, menuChoice, 2));
+        if (awaitPages(activity).start() != anchor) throw new AssertionError("Theme menu moved the page anchor");
+        awaitThemeWipe(activity, wipe[0]);
+
+        runOnMainSync(() -> invoke(activity, "settingsOverview"));
+        click(activity, "Theme & screen");
+        runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
+        View sepia = awaitThemeDialogItem(3);
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, sepia, 3));
+        awaitThemeWipe(activity, wipe[0]);
+        shell("settings put global animator_duration_scale 0");
+        try {
+            runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
+            View dark = awaitThemeDialogItem(0);
+            runOnMainSync(() -> {
+                if (android.animation.ValueAnimator.areAnimatorsEnabled())
+                    throw new AssertionError("Reduced motion setting was not applied");
+                dark.performClick();
+                if (field(activity, "themeTransition") != null
+                        || ((ReaderOptions) field(activity, "options")).number("theme", -1) != 0)
+                    throw new AssertionError("Reduced motion must apply the theme directly");
+            });
+        } finally {
+            shell("settings put global animator_duration_scale 1");
+        }
+        runOnMainSync(activity::onBackPressed);
+        runOnMainSync(activity::onBackPressed);
+        if (awaitPages(activity).start() != anchor) throw new AssertionError("Theme settings moved the page anchor");
+
+        runOnMainSync(() -> {
+            ((ReaderOptions) field(activity, "options")).put("pages", false);
+            invoke(activity, "reader");
+        });
+        awaitText(activity, "Theme");
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, decor.findViewWithTag("theme-control"), 2));
+        awaitThemeWipe(activity, wipe[0]);
+        if ((int) field(activity, "anchor") != anchor) throw new AssertionError("Theme button moved the scroll anchor");
+        runOnMainSync(() -> {
+            ReaderOptions options = (ReaderOptions) field(activity, "options");
+            options.put("pages", true);
+            options.put("theme", 0);
+            invoke(activity, "changedOptions");
+        });
+        awaitPages(activity);
+    }
+
+    private void awaitThemeWipe(MainActivity activity, ThemeTransition wipe) throws Exception {
+        awaitField(wipe, "motion");
+        for (int attempt = 0; attempt < 30 && field(activity, "themeTransition") != null; attempt++) Thread.sleep(50);
+        if (field(activity, "themeTransition") != null) throw new AssertionError("Theme wipe overlay did not clear");
+    }
+
+    private View awaitThemeDialogItem(int index) throws InterruptedException {
+        View[] result = {null};
+        for (int attempt = 0; attempt < 60; attempt++) {
+            runOnMainSync(() -> result[0] = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
+                    .map(window -> window.<View>findViewWithTag("dialog-item-" + index))
+                    .filter(view -> view != null && view.isShown() && view.isLaidOut() && view.hasWindowFocus())
+                    .findFirst().orElse(null));
+            if (result[0] != null) return result[0];
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Missing theme dialog choice " + index);
+    }
+
+    private ThemeTransition assertThemeSource(MainActivity activity, View control, int theme) {
+        if (control == null) throw new AssertionError("Missing theme control");
+        View decor = activity.getWindow().getDecorView();
+        int[] location = new int[2], window = new int[2];
+        control.getLocationOnScreen(location);
+        decor.getLocationOnScreen(window);
+        control.performClick();
+        ThemeTransition transition = (ThemeTransition) field(activity, "themeTransition");
+        if (transition == null || ((ReaderOptions) field(activity, "options")).number("theme", -1) != theme)
+            throw new AssertionError("Theme action did not start a transition to the chosen palette");
+        android.graphics.PointF origin = (android.graphics.PointF) field(transition, "origin");
+        if (origin.x != location[0] - window[0] + control.getWidth() / 2f
+                || origin.y != location[1] - window[1] + control.getHeight() / 2f)
+            throw new AssertionError("Theme wipe did not start at the chosen control");
+        return transition;
+    }
+
     private void assertIconActions(ViewGroup actions, int expected) {
         int buttons = 0;
         for (int i = 0; i < actions.getChildCount(); i++) if (actions.getChildAt(i) instanceof Button button) {
@@ -2177,6 +2419,22 @@ public class ReaderSmokeTest extends Instrumentation {
         }
         if (buttons != expected) throw new AssertionError("Expected " + expected + " icon actions, found " + buttons);
     }
+    private void assertShelvesButton(MainActivity screen, String title) {
+        runOnMainSync(() -> {
+            Button button = screen.getWindow().getDecorView().findViewWithTag("library-shelf");
+            if (button == null || !title.contentEquals(button.getText()) || !button.isFocusable()
+                    || !button.isClickable() || button.getLineCount() != 1)
+                throw new AssertionError("Shelves must have a readable single-line label and support keyboard focus");
+            int target = Math.round(48 * screen.getResources().getDisplayMetrics().density);
+            if (button.getWidth() < target || button.getHeight() < target)
+                throw new AssertionError("Shelves target is smaller than 48 dp");
+            ReaderOptions options = (ReaderOptions) field(screen, "options");
+            var icons = button.getCompoundDrawablesRelative();
+            if (icons[0] != null || !(icons[2] instanceof ReaderIcon) || button.getCurrentTextColor() != options.accent())
+                throw new AssertionError("Shelves must show an accent label and a trailing icon");
+        });
+    }
+
     private void assertIconButton(Button button) {
         int target = Math.round(48 * button.getResources().getDisplayMetrics().density);
         if (button.getText().length() != 0 || TextUtils.isEmpty(button.getContentDescription())

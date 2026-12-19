@@ -22,6 +22,7 @@ import java.util.function.IntConsumer;
 
 public class MainActivity extends Activity {
     private static final int CATALOG_REQUEST = 8;
+    private static final int DEFAULT_WORD_SIZE = 48;
     private static boolean activityCreated;
     // Accessed on the UI thread and shared across Activity recreation.
     private static final Set<String> DELETING_BOOKS = new HashSet<>();
@@ -69,6 +70,7 @@ public class MainActivity extends Activity {
     private int readerAccessibility;
     private StartupBanner startup;
     private BookTransition bookTransition;
+    private ThemeTransition themeTransition;
     private android.animation.ValueAnimator controlsAnimation;
     private ListView libraryList;
     private boolean homeSelected = true;
@@ -90,9 +92,12 @@ public class MainActivity extends Activity {
     private ReaderPages pageReader;
     private AlertDialog notePopup;
     private int pictureRequest, restoreRequest;
-    private TextView body, counter, contextLabel, chapterLabel, importStatus;
+    private TextView body, counter, chapterLabel, importStatus;
+    private TextView focusChapter, focusPercent, focusSpeed;
+    private ProgressBar focusMeter;
+    private int focusChapterStart;
     private FocusView focusView;
-    private Button play, previousPageButton, nextPageButton;
+    private Button play, focusSlower, focusFaster, previousPageButton, nextPageButton;
     private SeekBar progress;
     private ProgressBar textProgress;
     private int renderVersion, textStart, textEnd;
@@ -327,6 +332,7 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(dailyUpdateOffer);
         rebaseReadingPace(false);
         stopBookTransition();
+        stopThemeTransition();
         if (notePopup != null) notePopup.dismiss();
         pause();
         super.onPause();
@@ -416,6 +422,7 @@ public class MainActivity extends Activity {
     private void shell(boolean movingBook) {
         closeReadingSelection();
         rebaseReadingPace(false);
+        stopThemeTransition();
         if (!movingBook) stopBookTransition();
         if (notePopup != null) notePopup.dismiss();
         renderVersion++;
@@ -444,7 +451,7 @@ public class MainActivity extends Activity {
             int limit = navigationDock ? ReaderNavigation.MAX_WIDTH
                     : settingsOpen || (current != null && (focus || !options.flag("pages", false))) ? 700 : 1200;
             int gutter = navigationDock ? ReaderNavigation.shellGutter(this)
-                    : Math.max(width >= 600 ? 24 : 16, (width - limit) / 2);
+                    : Math.max(width >= 600 ? 24 : focus && !settingsOpen ? 20 : 16, (width - limit) / 2);
             boolean reader = current != null && !settingsOpen;
             int bottom = reader ? insets.getStableInsetBottom() : insets.getSystemWindowInsetBottom();
             view.setPadding(dp(gutter) + (reader ? insets.getStableInsetLeft() : insets.getSystemWindowInsetLeft()),
@@ -637,6 +644,7 @@ public class MainActivity extends Activity {
         libraryList.setItemsCanFocus(true);
         libraryList.setClipToPadding(false);
         LinearLayout libraryHeader = column();
+        libraryHeader.setPadding(0, 0, 0, dp(16));
         libraryHeader.addView(resumeSection, matchWrap());
         LinearLayout shelfHeading = row();
         TextView shelfTitle = label(filter.equals("all") ? getString(R.string.my_library) : filterLabel(), 22, options.ink());
@@ -644,7 +652,19 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 28) shelfTitle.setAccessibilityHeading(true);
         shelfHeading.addView(shelfTitle, weight());
         space(shelfHeading);
-        Button shelfButton = libraryCategory(tr("Полки", "Shelves"), "folder", this::filterDialog);
+        int shelfAccent = options.accent();
+        Button shelfButton = button(tr("Полки", "Shelves"), shelfAccent, Color.TRANSPARENT, 12, this::filterDialog);
+        shelfButton.setBackground(options.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
+        shelfButton.setTextSize(13);
+        shelfButton.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        shelfButton.setLetterSpacing(0);
+        shelfButton.setMinWidth(dp(98));
+        shelfButton.setPaddingRelative(dp(8), dp(8), dp(8), dp(8));
+        shelfButton.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        ReaderIcon chevron = new ReaderIcon(this, "down", shelfAccent);
+        chevron.setBounds(0, 0, dp(16), dp(16));
+        shelfButton.setCompoundDrawablesRelative(null, null, chevron, null);
+        shelfButton.setCompoundDrawablePadding(dp(4));
         shelfButton.setTag("library-shelf");
         shelfHeading.addView(shelfButton, new LinearLayout.LayoutParams(-2, -2));
         libraryHeader.addView(shelfHeading, matchWrap());
@@ -652,7 +672,9 @@ public class MainActivity extends Activity {
         libraryCategories.addView(libraryCategory(filterLabel("all"), "library", () -> showShelf("all")), new LinearLayout.LayoutParams(-2, -2));
         space(libraryCategories);
         libraryCategories.addView(libraryCategory(filterLabel("reading"), "book", () -> showShelf("reading")), new LinearLayout.LayoutParams(-2, -2));
-        libraryHeader.addView(libraryCategories, matchWrap());
+        LinearLayout.LayoutParams categoryPlacement = matchWrap();
+        categoryPlacement.topMargin = dp(8);
+        libraryHeader.addView(libraryCategories, categoryPlacement);
         updateLibraryCategories();
         libraryList.addHeaderView(libraryHeader, null, false);
         LinearLayout libraryFooter = column();
@@ -774,11 +796,8 @@ public class MainActivity extends Activity {
             tile.setFocusable(true);
             tile.setOnClickListener(v -> startCatalog(false, work, null));
             tile.setContentDescription(work.title() + ", " + work.author());
-            ImageView art = new ImageView(this);
-            art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            art.setBackground(shape(options.surfaceHigh(), 8)); art.setClipToOutline(true);
-            art.setImageDrawable(new CoverArt(work.title(), work.key().hashCode()));
-            discoveryCovers.bind(work.coverUrl(), art);
+            View art = discoveryCovers.artwork(this, options, work.coverUrl(),
+                    new CoverArt(work.title(), work.key().hashCode()));
             int coverWidth = stacked ? 48 : width;
             tile.addView(art, new LinearLayout.LayoutParams(dp(coverWidth), dp(coverWidth * 3 / 2)));
             LinearLayout text = column();
@@ -996,37 +1015,96 @@ public class MainActivity extends Activity {
         };
     }
     private void filterDialog() {
-        List<String> filters = List.of("all", "reading", "want", "done", "trash");
-        List<String> items = new ArrayList<>();
-        List<String> icons = new ArrayList<>();
-        for (String shelf : filters) {
-            items.add(filterLabel(shelf));
-            icons.add(shelfIcon(shelf));
+        LinearLayout body = column();
+        AlertDialog sheet = dialogs().setTitle(tr("Полки", "Shelves"))
+                .setSubtitle(tr("Выберите, какие книги показать", "Choose which books to show"))
+                .setMinimumHeight(516).setView(body).create();
+        for (String shelf : List.of("all", "reading", "want", "done")) {
+            body.addView(shelfChoice(filterLabel(shelf), shelfIcon(shelf), filter.equals(shelf), () -> {
+                sheet.dismiss();
+                showShelf(shelf);
+            }), matchWrap());
         }
-        List<String> collections = new ArrayList<>(collectionNames());
-        items.addAll(collections);
-        for (String name : collections) icons.add(collectionIcon(name));
-        int selected = filters.indexOf(filter);
-        int selectedCollection = collections.indexOf(collectionFilter);
-        if (filter.equals("collection") && selectedCollection >= 0) selected = filters.size() + selectedCollection;
-        ReaderDialogs picker = dialogs().setTitle(tr("Полки", "Shelves"))
-                .setItemSection(filters.size(), tr("Коллекции", "Collections"))
-                .setItemIcons(icons.toArray(new String[0]))
-                .setItems(items.toArray(new String[0]), selected, (dialog, index) -> {
-                    if (index < filters.size()) showShelf(filters.get(index));
-                    else showCollection(collections.get(index - filters.size()));
-                })
-                .pinActions()
-                .setNeutralButton(tr("Новая коллекция", "New collection"), (d, which) -> createCollection(null));
-        if (filter.equals("collection") && selectedCollection >= 0) {
+        shelfDivider(body);
+        var config = getResources().getConfiguration();
+        boolean stacked = config.screenWidthDp < 360 || config.fontScale >= 1.6f;
+        LinearLayout section = stacked ? column() : row();
+        TextView heading = label(tr("Коллекции", "Collections"), 14, options.muted());
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        heading.setPaddingRelative(dp(12), 0, dp(8), 0);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        section.addView(heading, stacked ? matchWrap() : weight());
+        section.addView(shelfAction(tr("Новая коллекция", "New collection"), "plus", () -> {
+            sheet.dismiss();
+            createCollection(null);
+        }), stacked ? matchWrap() : new LinearLayout.LayoutParams(-2, -2));
+        body.addView(section, matchWrap());
+
+        Set<String> collections = collectionNames();
+        for (String name : collections) {
+            boolean selected = filter.equals("collection") && name.equals(collectionFilter);
+            body.addView(shelfChoice(name, collectionIcon(name), selected, () -> {
+                sheet.dismiss();
+                showCollection(name);
+            }), matchWrap());
+        }
+        if (filter.equals("collection") && collections.contains(collectionFilter)) {
             String name = collectionFilter;
-            picker.setPositiveButton(tr("Изменить значок", "Change icon"), (d, which) ->
-                    chooseCollectionIcon(collectionIcon(name), icon -> {
-                        prefs.edit().putString("collection.icon." + name, icon).apply();
-                        library();
-                    }));
+            body.addView(shelfAction(tr("Изменить значок", "Change icon"), "edit", () -> {
+                sheet.dismiss();
+                chooseCollectionIcon(collectionIcon(name), icon -> {
+                    prefs.edit().putString("collection.icon." + name, icon).apply();
+                    library();
+                });
+            }), matchWrap());
         }
-        picker.show();
+        shelfDivider(body);
+        LinearLayout trash = row();
+        trash.setMinimumHeight(dp(48));
+        trash.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
+        trash.setBackground(options.tonalFeedback(shape(Color.TRANSPARENT, 14), getResources().getDisplayMetrics().density));
+        trash.setFocusable(true);
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(new ReaderIcon(this, "trash", options.accent()));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        trash.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        space(trash);
+        LinearLayout caption = column();
+        TextView trashTitle = label(filterLabel("trash"), 14, options.ink());
+        trashTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        caption.addView(trashTitle);
+        caption.addView(label(tr("Удалённые книги", "Deleted books"), 12, options.muted()));
+        trash.addView(caption, weight());
+        ImageView arrow = new ImageView(this);
+        arrow.setImageDrawable(new ReaderIcon(this, "next", options.muted()));
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        trash.addView(arrow, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        trash.setOnClickListener(v -> { sheet.dismiss(); showShelf("trash"); });
+        body.addView(trash, matchWrap());
+        sheet.show();
+    }
+    private Button shelfChoice(String title, String icon, boolean selected, Runnable action) {
+        Button choice = button(title, options.ink(), Color.TRANSPARENT, 14, action);
+        choice.setTextSize(14);
+        choice.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        choice.setSelected(selected);
+        choice.setBackground(options.tonalFeedback(shape(selected ? options.selection() : Color.TRANSPARENT, 14),
+                getResources().getDisplayMetrics().density));
+        choice.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, icon, options.accent()), null,
+                selected ? new ReaderIcon(this, "check", options.accent()) : null, null);
+        return choice;
+    }
+    private Button shelfAction(String title, String icon, Runnable action) {
+        Button choice = shelfChoice(title, icon, false, action);
+        choice.setTextColor(options.accent());
+        return choice;
+    }
+    private void shelfDivider(LinearLayout body) {
+        View divider = new View(this);
+        divider.setBackgroundColor((options.outline() & 0x00ffffff) | 0x55000000);
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, dp(1));
+        placement.setMargins(dp(12), dp(4), dp(12), dp(2));
+        body.addView(divider, placement);
     }
     private void showShelf(String shelf) {
         homeSelected = shelf.equals("all");
@@ -1625,8 +1703,10 @@ public class MainActivity extends Activity {
     private void stopBookTransition() {
         if (bookTransition != null) bookTransition.cancel();
     }
-    private void revealBookTransition(View viewport) {
-        if (bookTransition != null && viewport.isLaidOut()) bookTransition.reveal();
+    private void readingViewportReady(View viewport) {
+        if (!viewport.isLaidOut()) return;
+        if (bookTransition != null) bookTransition.reveal();
+        if (themeTransition != null) themeTransition.reveal();
     }
     private void reader() { reader(false); }
     private void returnToText() {
@@ -1643,12 +1723,16 @@ public class MainActivity extends Activity {
         body = null;
         shell(movingBook);
         header = column();
-        boolean compact = !focus && getResources().getConfiguration().screenHeightDp < 400;
+        if (focus) {
+            focusScreen();
+            setFullscreen(fullscreen);
+            return;
+        }
+        boolean compact = getResources().getConfiguration().screenHeightDp < 400;
         int controlHeight = compact ? dp(48) : -2;
         LinearLayout top = row();
         Button back = ReaderNavigation.readingItem(this, options,
-                getString(focus ? R.string.back_to_text : R.string.back), "back",
-                focus ? this::returnToText : this::leaveBook);
+                getString(R.string.back), "back", this::leaveBook);
         top.addView(back, new LinearLayout.LayoutParams(dp(48), controlHeight));
         space(top);
         LinearLayout identity = column();
@@ -1689,19 +1773,18 @@ public class MainActivity extends Activity {
                 "type", this::quickAppearance), new LinearLayout.LayoutParams(dp(48), controlHeight));
         space(top);
         Button menu = ReaderNavigation.readingItem(this, options, tr("Меню чтения", "Reading menu"), "more", this::readerMenu);
+        menu.setTag("reader-menu");
         top.addView(menu, new LinearLayout.LayoutParams(dp(48), controlHeight));
         header.addView(top);
         if (!compact) {
             gap(header, 8);
-            if (!focus) {
-                View divider = new View(this);
-                divider.setBackgroundColor(options.surfaceHigh());
-                header.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
-            }
+            View divider = new View(this);
+            divider.setBackgroundColor(options.surfaceHigh());
+            header.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         }
         updateChapterLabel();
         root.addView(header);
-        if (focus) focusScreen(); else textScreen();
+        textScreen();
         setFullscreen(fullscreen);
     }
     // LineBreaker constants are inlined; the TextView setters exist since API 26.
@@ -1719,7 +1802,7 @@ public class MainActivity extends Activity {
                         anchor = offset; position = reading.wordAt(anchor);
                         if (direction > 0) measureReadingAdvance(true); else rebaseReadingPace(true);
                         updateTextProgress(); save();
-                        revealBookTransition(pageReader);
+                        readingViewportReady(pageReader);
                     }, this::paragraphActions, this::showNote, () -> setFullscreen(!fullscreen));
             root.addView(pageReader, new LinearLayout.LayoutParams(-1, 0, 1));
         } else scrollScreen();
@@ -1890,7 +1973,10 @@ public class MainActivity extends Activity {
         actions.setTag("reader-panel-actions");
         actions.addView(dockAction(tr("Главы", "Chapters"), tr("Оглавление", "Contents"), "list", this::contents), weight());
         actions.addView(dockAction(tr("Закладка", "Bookmark"), tr("Добавить закладку", "Add bookmark"), "bookmark", this::addBookmark), weight());
-        actions.addView(dockAction(tr("Тема", "Theme"), tr("Тема чтения", "Reading theme"), "sun", this::toggleReadingTheme), weight());
+        Button theme = dockAction(tr("Тема", "Theme"), tr("Тема чтения", "Reading theme"), "sun", () -> {});
+        theme.setTag("theme-control");
+        theme.setOnClickListener(view -> toggleReadingTheme(ThemeTransition.centerOnScreen(view)));
+        actions.addView(theme, weight());
         if (!reading.words.isEmpty()) actions.addView(dockAction(tr("По слову", "One word"),
                 getString(R.string.rsvp_action), "rsvp", () -> { focus = true; reader(); }), weight());
         footer.addView(actions, matchWrap());
@@ -1920,9 +2006,27 @@ public class MainActivity extends Activity {
                 .setPositiveButton(tr("Перейти", "Go to"), (d, which) ->
                         jump((int) ((current.text().length() - 1L) * selected[0] / 100))).show();
     }
-    private void toggleReadingTheme() {
-        options.put("theme", options.light() ? 0 : 2);
+    private void toggleReadingTheme(PointF origin) { changeTheme(options.light() ? 0 : 2, origin); }
+    private void changeTheme(int value, PointF origin) {
+        if (options.number("theme", 0) == value) return;
+        stopThemeTransition();
+        View focused = root.findFocus();
+        Object focusTag = focused == null ? null : focused.getTag();
+        ThemeTransition transition = ThemeTransition.capture(getWindow().getDecorView(), root, origin,
+                () -> themeTransition = null);
+        options.put("theme", value);
         changedOptions();
+        if ("theme-control".equals(focusTag) || "reader-menu".equals(focusTag)) {
+            View control = root.findViewWithTag(focusTag);
+            if (control != null) control.requestFocus();
+        }
+        if (transition == null) return;
+        themeTransition = transition;
+        transition.attach();
+        if (settingsOpen || focus) root.postOnAnimation(transition::reveal);
+    }
+    private void stopThemeTransition() {
+        if (themeTransition != null) themeTransition.cancel();
     }
     private Button readerAction(String icon, String description, Runnable action) {
         Button button = button("", false, action);
@@ -2063,8 +2167,9 @@ public class MainActivity extends Activity {
     }
     private void closeReadingSelection() {
         if (readingSelection == null) return;
-        if (readingSelection.getParent() instanceof ViewGroup parent) parent.removeView(readingSelection);
+        ReadingSelection selection = readingSelection;
         readingSelection = null;
+        if (selection.getParent() instanceof ViewGroup parent) parent.removeView(selection);
         if (root != null) root.setImportantForAccessibility(readerAccessibility);
     }
     private void copyPassage(Books.Book book, String passage) {
@@ -2088,7 +2193,7 @@ public class MainActivity extends Activity {
         }
         if (wordSize && reading != null) excerpt = reading.words.get(position);
         String setting = wordSize ? "rsvpSize" : "size";
-        int size = options.number(setting, wordSize ? 40 : prefs.getInt("typeSize", 21));
+        int size = options.number(setting, wordSize ? DEFAULT_WORD_SIZE : prefs.getInt("typeSize", 21));
         TextView preview = label(excerpt, size, options.ink());
         preview.setTag("text-size-preview");
         preview.setTypeface(options.typeface(this));
@@ -2138,7 +2243,7 @@ public class MainActivity extends Activity {
         QuickTextDrag drag = new QuickTextDrag();
         SeekBar slider = textSizeControl(content, drag);
         ReaderDialogs sheet = dialogs().setTitle(quickSizeLabel())
-                .setView(content).setNegativeButton(tr("Готово", "Done"), null);
+                .undimmedSheet().setView(content).setNegativeButton(tr("Готово", "Done"), null);
         AlertDialog panel = sheet.create();
         if (getResources().getConfiguration().screenHeightDp >= 500) {
             boolean wordMode = focus;
@@ -2154,19 +2259,6 @@ public class MainActivity extends Activity {
         }
         panel.show();
         drag.bind(panel, slider);
-        Window window = panel.getWindow();
-        if (window != null) {
-            window.setGravity(Gravity.BOTTOM);
-            window.setDimAmount(0);
-            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            int flags = options.light() ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0;
-            window.getDecorView().setSystemUiVisibility(flags);
-            if (Build.VERSION.SDK_INT >= 30 && window.getInsetsController() != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                window.getInsetsController().setSystemBarsAppearance(options.light() ? mask : 0, mask);
-            }
-        }
         return panel;
     }
     private final class QuickTextDrag {
@@ -2189,7 +2281,7 @@ public class MainActivity extends Activity {
             slider.setOnTouchListener((view, event) -> {
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN -> {
-                        originalSize = focus ? options.number("rsvpSize", 40) : options.number("size", prefs.getInt("typeSize", 21));
+                        originalSize = focus ? options.number("rsvpSize", DEFAULT_WORD_SIZE) : options.number("size", prefs.getInt("typeSize", 21));
                         originalProgress = slider.getProgress();
                         version = renderVersion;
                         active = true;
@@ -2300,7 +2392,7 @@ public class MainActivity extends Activity {
                 text.getViewTreeObserver().removeOnPreDrawListener(this);
                 restoreAnchor();
                 if (!sizePreview) {
-                    revealBookTransition(textScroll);
+                    readingViewportReady(textScroll);
                     loadVisiblePictures();
                 }
                 text.postOnAnimation(() -> {
@@ -2327,10 +2419,11 @@ public class MainActivity extends Activity {
         int line = body.getLayout().getLineForVertical(y);
         textScroll.scrollTo(0, body.getLayout().getLineTop(line) + body.getPaddingTop());
     }
-    private int chapterIndex() {
+    private int chapterIndex() { return chapterIndex(anchor); }
+    private int chapterIndex(int offset) {
         int index = 0;
         for (int i = 0; i < current.chapters().size(); i++) {
-            if (current.chapters().get(i).offset() <= anchor) index = i;
+            if (current.chapters().get(i).offset() <= offset) index = i;
         }
         return index;
     }
@@ -2370,6 +2463,10 @@ public class MainActivity extends Activity {
         int number = index + 1;
         return chapter.equals(current.title() + " · " + number) ? tr("Глава ", "Chapter ") + number : chapter;
     }
+    private int firstWordAtOrAfter(int offset) {
+        int word = Collections.binarySearch(reading.offsets, offset);
+        return word >= 0 ? word : -word - 1;
+    }
     private void updateTextProgress() {
         if (counter == null || current == null) return;
         if (pageReader != null && previousPageButton != null && nextPageButton != null) {
@@ -2380,8 +2477,7 @@ public class MainActivity extends Activity {
         int percent = (int) (100L * anchor / Math.max(1, current.text().length() - 1));
         int chapter = chapterIndex();
         int end = chapter + 1 < current.chapters().size() ? current.chapters().get(chapter + 1).offset() : current.text().length();
-        int boundary = Collections.binarySearch(reading.offsets, end);
-        if (boundary < 0) boundary = -boundary - 1;
+        int boundary = firstWordAtOrAfter(end);
         int minutes = readingPace.minutesLeft(boundary - position);
         String progress = percent + "%  ·  " + tr("≈ " + minutes + " мин до конца главы", "≈ " + minutes + " min left in chapter");
         var configuration = getResources().getConfiguration();
@@ -2479,11 +2575,11 @@ public class MainActivity extends Activity {
                 theme, tr("Настройки чтения", "Reading settings")));
         if (!focus && !reading.words.isEmpty() && getResources().getConfiguration().screenHeightDp < 400)
             items.add(getString(R.string.rsvp_action));
-        dialogs().setTitle(tr("Чтение", "Reading")).setItems(items.toArray(new String[0]), (d, index) -> {
+        dialogs().setTitle(tr("Чтение", "Reading")).setItemsWithOrigin(items.toArray(new String[0]), -1, (index, origin) -> {
             switch (index) {
                 case 0 -> searchBook();
                 case 1 -> bookmarks();
-                case 2 -> toggleReadingTheme();
+                case 2 -> toggleReadingTheme(origin);
                 case 3 -> {
                     settingsY = 0;
                     settingsOverview();
@@ -2506,17 +2602,10 @@ public class MainActivity extends Activity {
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout panel = column();
         panel.setTag("chapter-sheet");
-        GradientDrawable background = shape(options.surface(), 24);
-        background.setStroke(dp(1), options.outline());
-        panel.setBackground(background);
+        ReaderDialogs style = dialogs();
+        panel.setBackground(style.sheetSurface());
         panel.setPadding(dp(20), dp(10), dp(20), dp(18));
-        View handle = new View(this);
-        handle.setBackground(shape(options.muted(), 2));
-        handle.setAlpha(.50f);
-        LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(dp(32), dp(4));
-        grip.gravity = Gravity.CENTER_HORIZONTAL;
-        panel.addView(handle, grip);
-        gap(panel, 5);
+        style.addSheetHandle(panel);
         LinearLayout heading = row();
         LinearLayout names = column();
         TextView title = label(tr("Оглавление", "Contents"), 22, options.ink());
@@ -2533,8 +2622,7 @@ public class MainActivity extends Activity {
         panel.addView(heading, matchWrap());
         gap(panel, 10);
         ListView list = new ListView(this);
-        list.setDivider(new ColorDrawable(options.outline()));
-        list.setDividerHeight(dp(1));
+        list.setDivider(null);
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));
         list.setAdapter(new BaseAdapter() {
             @Override public int getCount() { return chapters.size(); }
@@ -2545,7 +2633,8 @@ public class MainActivity extends Activity {
                 LinearLayout line = row();
                 line.setPaddingRelative(dp(12), dp(6), dp(12), dp(6));
                 line.setMinimumHeight(dp(56));
-                line.setBackground(options.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
+                line.setBackground(options.tonalFeedback(shape(active ? options.selection() : Color.TRANSPARENT, 14),
+                        getResources().getDisplayMetrics().density));
                 ImageView icon = new ImageView(MainActivity.this);
                 icon.setImageDrawable(new ReaderIcon(MainActivity.this, "page", options.accent()));
                 icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -2578,35 +2667,15 @@ public class MainActivity extends Activity {
         sheet.setContentView(panel);
         Window window = sheet.getWindow();
         if (window != null) {
-            window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setDimAmount(.52f);
-            window.setWindowAnimations(0);
-            if (Build.VERSION.SDK_INT >= 30) {
-                window.setDecorFitsSystemWindows(false);
-                window.setNavigationBarColor(Color.TRANSPARENT);
-                panel.setOnApplyWindowInsetsListener((view, insets) -> {
-                    var bars = insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.displayCutout());
-                    view.setPadding(dp(20) + bars.left, dp(10), dp(20) + bars.right, Math.max(dp(18), bars.bottom));
-                    return insets;
-                });
-                WindowInsetsController bars = window.getInsetsController();
-                if (bars != null) bars.setSystemBarsAppearance(
-                        options.light() ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0,
-                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            }
+            int height = dp(Math.min(488, getResources().getConfiguration().screenHeightDp - 24));
+            style.configureSheet(window, panel, height, true);
         }
         sheet.show();
-        if (window != null) {
-            var config = getResources().getConfiguration();
-            window.setLayout(config.screenWidthDp >= 600 ? dp(560) : -1, dp(Math.min(488, config.screenHeightDp - 24)));
-        }
         if (selected > 0) list.setSelection(Math.max(0, selected - 1));
-        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            panel.setTranslationY(dp(32));
-            panel.animate().translationY(0).setDuration(200).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
-        }
+        style.animateSheet(panel);
     }
     private void searchBook() {
         LinearLayout content = column();
@@ -2727,108 +2796,206 @@ public class MainActivity extends Activity {
     }
     private void focusScreen() {
         footer = null;
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout content = column();
         var config = getResources().getConfiguration();
         boolean sideBySide = config.screenHeightDp < 480 && config.screenWidthDp >= 640;
+        boolean tall = config.screenHeightDp >= 780 && config.fontScale < 1.6f;
+        LinearLayout top = row();
+        top.addView(ReaderNavigation.readingItem(this, options, getString(R.string.back_to_text), "back", this::returnToText),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout names = column();
+        TextView mode = label(tr("Чтение по слову", "One word at a time"), sideBySide ? 18 : 22, options.ink());
+        mode.setTypeface(Typeface.DEFAULT_BOLD);
+        mode.setIncludeFontPadding(false);
+        if (Build.VERSION.SDK_INT >= 28) mode.setAccessibilityHeading(true);
+        names.addView(mode);
+        TextView title = label(title(current), 12, options.muted());
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(title);
+        top.addView(names, weight());
+        top.addView(ReaderNavigation.readingItem(this, options, tr("Настройки RSVP", "RSVP settings"), "settings",
+                () -> settings(true)), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        if (tall) header.setPadding(0, dp(24), 0, 0);
+        header.addView(top, matchWrap());
+        root.addView(header, matchWrap());
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout content = column();
         LinearLayout stage = sideBySide ? row() : content;
         scroll.addView(stage);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout wordPanel = column();
-        wordPanel.setBackground(shape(options.surface(), 20));
-        wordPanel.setPadding(dp(12), dp(12), dp(12), dp(12));
+        LinearLayout wordPanel = focusCard(24, 24, 12, 22);
         if (sideBySide) {
             stage.setGravity(Gravity.TOP);
             stage.addView(wordPanel, weight());
             space(stage);
             stage.addView(content, weight());
         } else {
+            gap(content, tall ? 48 : 16);
             content.addView(wordPanel, matchWrap());
-            gap(content, 16);
+            gap(content, 12);
         }
-        if (config.screenHeightDp < 400) {
-            TextView mode = label(getString(R.string.rsvp_mode), 14, options.muted());
-            mode.setGravity(Gravity.CENTER);
-            wordPanel.addView(mode, matchWrap());
-        }
+        focusChapter = focusLabel(12, options.muted(), true);
+        focusChapter.setMinHeight(dp(48));
+        focusChapter.setMaxLines(2);
+        focusChapter.setEllipsize(TextUtils.TruncateAt.END);
+        focusChapter.setBackground(feedback(shape(options.surface(), 12)));
+        focusChapter.setFocusable(true);
+        focusChapter.setOnClickListener(v -> { pause(); contents(); });
+        wordPanel.addView(focusChapter, matchWrap());
         focusView = new FocusView();
-        wordPanel.addView(focusView, new LinearLayout.LayoutParams(-1, dp(sideBySide ? 132 : config.screenHeightDp >= 760 ? 232 : 160)));
+        wordPanel.addView(focusView, new LinearLayout.LayoutParams(-1, dp(tall ? 138 : 118)));
         focusView.setOnClickListener(v -> setFullscreen(!fullscreen));
         focusView.setOnLongClickListener(v -> {
-            if (reading.words.isEmpty()) return false;
             pause();
             paragraphActions(reading.offsets.get(position));
             return true;
         });
-        contextLabel = label("", 15, options.muted());
-        contextLabel.setGravity(Gravity.CENTER);
-        wordPanel.addView(contextLabel);
-        gap(wordPanel, 12);
-        counter = label("", 13, options.muted());
-        counter.setGravity(Gravity.CENTER);
-        wordPanel.addView(counter);
-        LinearLayout pace = column();
-        pace.setPadding(dp(12), dp(10), dp(12), 0);
-        pace.setBackground(shape(options.surface(), 20));
-        range(pace, getString(R.string.speed), 100, 900, speed, value -> {
-            speed = value; options.put("speed", speed); persistOptions(); updateFocus();
-        });
+        counter = focusLabel(12, options.muted(), false);
+        wordPanel.addView(counter, matchWrap());
+        gap(wordPanel, 10);
+        focusMeter = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        focusMeter.setProgressDrawable(focusTrack());
+        focusMeter.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        wordPanel.addView(focusMeter, new LinearLayout.LayoutParams(-1, dp(4)));
+
+        LinearLayout pace = focusCard(20, 16, 12, 20);
+        LinearLayout tempo = row();
+        focusSlower = focusSpeedButton(-20);
+        tempo.addView(focusSlower);
+        LinearLayout speedLabels = column();
+        TextView paceLabel = focusLabel(13, options.muted(), true);
+        paceLabel.setText(tr("Темп", "Pace"));
+        speedLabels.addView(paceLabel, matchWrap());
+        gap(speedLabels, 4);
+        focusSpeed = focusLabel(28, options.ink(), true);
+        focusSpeed.setTypeface(Typeface.DEFAULT_BOLD);
+        speedLabels.addView(focusSpeed, matchWrap());
+        gap(speedLabels, 6);
+        TextView units = focusLabel(12, options.muted(), false);
+        units.setText(tr("слов в минуту", "words per minute"));
+        speedLabels.addView(units, matchWrap());
+        tempo.addView(speedLabels, weight());
+        focusFaster = focusSpeedButton(20);
+        tempo.addView(focusFaster);
+        pace.addView(tempo, matchWrap());
+        updateFocusSpeed();
         content.addView(pace, matchWrap());
-        gap(content, 12);
+        gap(content, 16);
         play = button(getString(R.string.start), options.onAccent(), options.accent(), 16, this::togglePlayback);
-        play.setMinHeight(dp(52));
+        play.setTextSize(14);
+        play.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        play.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> centerFocusIcon(play));
         content.addView(play, matchWrap());
-        gap(content, 12);
-        LinearLayout navigation = column();
-        navigation.setTag("rsvp-navigation");
-        navigation.setVisibility(View.GONE);
-        String navigationTitle = tr("Перемотка", "Seek");
-        Button expand = button(navigationTitle, false, () -> {});
-        expand.setTextSize(14);
-        expand.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        expand.setBackground(feedback(shape(options.surface(), 12)));
-        expand.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new ReaderIcon(this, "down", options.muted()), null);
-        expand.setContentDescription(navigationTitle + ". " + tr("Развернуть", "Expand"));
-        expand.setOnClickListener(v -> {
-            boolean opened = navigation.getVisibility() != View.VISIBLE;
-            navigation.setVisibility(opened ? View.VISIBLE : View.GONE);
-            expand.setSelected(opened);
-            expand.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new ReaderIcon(this, opened ? "up" : "down", options.muted()), null);
-            expand.setContentDescription(navigationTitle + ". " + (opened ? tr("Свернуть", "Collapse") : tr("Развернуть", "Expand")));
+        gap(content, 16);
+        addFocusNavigation(content, config.fontScale >= 1.6f && (config.screenWidthDp < 480 || sideBySide));
+        updateFocus();
+    }
+    private LinearLayout focusCard(int radius, int horizontal, int top, int bottom) {
+        LinearLayout card = column();
+        GradientDrawable surface = shape(options.surface(), radius);
+        surface.setStroke(dp(1), options.subtleOutline());
+        card.setBackground(surface);
+        card.setPadding(dp(horizontal), dp(top), dp(horizontal), dp(bottom));
+        return card;
+    }
+    private TextView focusLabel(int size, int color, boolean medium) {
+        TextView text = label("", size, color);
+        text.setGravity(Gravity.CENTER);
+        text.setIncludeFontPadding(false);
+        if (medium) text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return text;
+    }
+    private Button focusSpeedButton(int delta) {
+        Button button = button(delta < 0 ? "−" : "+", options.ink(), options.surfaceHigh(), 16, () -> {
+            speed = Math.max(100, Math.min(900, speed + delta));
+            options.put("speed", speed);
+            persistOptions();
+            updateFocusSpeed();
         });
-        LinearLayout actions = row();
-        boolean stackedActions = getResources().getConfiguration().screenWidthDp < 400
-                && getResources().getConfiguration().fontScale >= 1.6f;
-        if (stackedActions) actions.setOrientation(LinearLayout.VERTICAL);
-        actions.addView(expand, stackedActions ? matchWrap() : weight());
-        if (stackedActions) gap(actions, 8); else space(actions);
-        Button rsvpSettings = button(tr("Настройки RSVP", "RSVP settings"), false, () -> settings(true));
-        rsvpSettings.setTextSize(14);
-        rsvpSettings.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        rsvpSettings.setBackground(feedback(shape(options.surface(), 12)));
-        actions.addView(rsvpSettings, stackedActions ? matchWrap() : weight());
-        content.addView(actions, matchWrap());
-        content.addView(navigation, matchWrap());
+        button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        button.setContentDescription(delta < 0 ? tr("Уменьшить темп", "Decrease pace") : tr("Увеличить темп", "Increase pace"));
+        return button;
+    }
+    private void updateFocusSpeed() {
+        focusSpeed.setText(String.valueOf(speed));
+        focusSlower.setEnabled(speed > 100);
+        focusFaster.setEnabled(speed < 900);
+    }
+    private void addFocusNavigation(LinearLayout content, boolean stacked) {
+        LinearLayout navigation = focusCard(18, 14, 14, 16);
+        navigation.setTag("rsvp-navigation");
+        LinearLayout title = row();
+        String positionLabel = tr("Позиция в главе", "Position in chapter");
+        TextView caption = focusLabel(15, options.ink(), true);
+        caption.setText(positionLabel);
+        caption.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        title.addView(caption, weight());
+        space(title);
+        focusPercent = focusLabel(12, options.muted(), false);
+        title.addView(focusPercent);
+        navigation.addView(title, matchWrap());
+        gap(navigation, 2);
+
         progress = new SeekBar(this);
-        tintSeekBar(progress);
-        progress.setMax(reading.words.size() - 1);
-        progress.setContentDescription(getString(R.string.book_progress));
+        progress.setTag("rsvp-chapter-seek");
+        progress.setProgressDrawable(focusTrack());
+        progress.setSplitTrack(false);
+        progress.setBackground(feedback(shape(options.surface(), 12)));
+        progress.setPadding(dp(9), 0, dp(9), 0);
+        GradientDrawable thumb = shape(options.accent(), 9);
+        thumb.setSize(dp(18), dp(18));
+        progress.setThumb(thumb);
+        progress.setThumbOffset(dp(9));
+        progress.setContentDescription(positionLabel);
         progress.setOnSeekBarChangeListener(seekListener(value -> {
-            pause(); position = value; anchor = reading.offsets.get(position); updateFocus(); save();
+            pause(); position = focusChapterStart + value; anchor = reading.offsets.get(position); updateFocus(); save();
         }));
         navigation.addView(progress, new LinearLayout.LayoutParams(-1, dp(48)));
-        LinearLayout controls = row();
-        controls.addView(button(tr("−10 слов", "−10 words"), false, () -> seekWords(-10)), weight());
-        space(controls);
-        controls.addView(button(tr("+10 слов", "+10 words"), false, () -> seekWords(10)), weight());
-        navigation.addView(controls);
+
+        focusActions(navigation, stacked, focusAction(tr("−10 слов", "−10 words"), null, () -> seekWords(-10)),
+                focusAction(tr("+10 слов", "+10 words"), null, () -> seekWords(10)));
         gap(navigation, 8);
-        LinearLayout sentences = row();
-        sentences.addView(button(tr("← Фраза", "← Sentence"), false, () -> seekSentence(-1)), weight());
-        space(sentences);
-        sentences.addView(button(tr("Фраза →", "Sentence →"), false, () -> seekSentence(1)), weight());
-        navigation.addView(sentences);
-        updateFocus();
+        focusActions(navigation, stacked, focusAction(tr("Пред. фраза", "Prev. sentence"), "back", () -> seekSentence(-1)),
+                focusAction(tr("След. фраза", "Next sentence"), "forward", () -> seekSentence(1)));
+        content.addView(navigation, matchWrap());
+    }
+    private Button focusAction(String text, String icon, Runnable click) {
+        int color = options.onSelection();
+        Button action = button(text, color, options.selection(), 16, click);
+        action.setTextSize(14);
+        action.setPaddingRelative(dp(8), dp(8), dp(8), dp(8));
+        if (icon != null) {
+            action.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            action.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, icon, color), null, null, null);
+            action.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> centerFocusIcon(action));
+        }
+        return action;
+    }
+    private void focusActions(LinearLayout parent, boolean stacked, Button first, Button second) {
+        if (stacked) {
+            parent.addView(first, matchWrap());
+            gap(parent, 8);
+            parent.addView(second, matchWrap());
+        } else {
+            LinearLayout actions = row();
+            actions.addView(first, weight());
+            space(actions);
+            actions.addView(second, weight());
+            parent.addView(actions, matchWrap());
+        }
+    }
+    private Drawable focusTrack() {
+        LayerDrawable track = new LayerDrawable(new Drawable[]{shape(options.surfaceHigh(), 2),
+                new ScaleDrawable(shape(options.accent(), 2), Gravity.START, 1f, -1f)});
+        track.setId(0, android.R.id.background);
+        track.setId(1, android.R.id.progress);
+        track.setLayerHeight(0, dp(4));
+        track.setLayerHeight(1, dp(4));
+        track.setLayerGravity(0, Gravity.CENTER_VERTICAL | Gravity.FILL_HORIZONTAL);
+        track.setLayerGravity(1, Gravity.CENTER_VERTICAL | Gravity.FILL_HORIZONTAL);
+        return track;
     }
     private void togglePlayback() {
         if (playing) { pause(); updateFocus(); return; }
@@ -2863,11 +3030,27 @@ public class MainActivity extends Activity {
         if (focusView == null || reading == null) return;
         focusView.invalidate();
         focusView.setContentDescription(reading.words.get(position));
-        counter.setText(String.format(Locale.getDefault(), "%d / %d", position + 1, reading.words.size()));
-        counter.setContentDescription(tr("Позиция в словах: ", "Word position: ") + counter.getText());
-        updateChapterLabel();
-        progress.setProgress(position);
-        contextLabel.setText(playing ? "" : String.join(" ", reading.words.subList(Math.max(0, position - 5), Math.min(reading.words.size(), position + 7))));
+        int chapter = chapterIndex(reading.offsets.get(position));
+        String numbered = tr("Глава ", "Chapter ") + (chapter + 1);
+        String name = chapterHeading(chapter);
+        String heading = numbered.equals(name) || title(current).equals(name) ? numbered : numbered + " · " + name;
+        if (!heading.contentEquals(focusChapter.getText())) {
+            focusChapter.setText(heading);
+            focusChapter.setContentDescription(tr("Оглавление: ", "Contents: ") + heading);
+        }
+        List<Books.Chapter> chapters = current.chapters();
+        focusChapterStart = chapter == 0 ? 0 : firstWordAtOrAfter(chapters.get(chapter).offset());
+        int end = chapter + 1 < chapters.size() ? firstWordAtOrAfter(chapters.get(chapter + 1).offset()) : reading.words.size();
+        int total = end - focusChapterStart;
+        int index = position - focusChapterStart;
+        int ordinal = index + 1;
+        counter.setText(tr("Слово " + ordinal + " из " + total, "Word " + ordinal + " of " + total));
+        focusPercent.setText(Math.round(100f * ordinal / total) + "%");
+        focusMeter.setMax(total);
+        focusMeter.setProgress(ordinal);
+        progress.setMax(total - 1);
+        progress.setProgress(index);
+        progress.setEnabled(total > 1);
         if (!playing && position == reading.words.size() - 1) playbackLabel(R.string.restart);
     }
     private void persistOptions() {
@@ -3114,8 +3297,12 @@ public class MainActivity extends Activity {
                 LinearLayout content = settingsCard(page);
                 String[] themes = themeNames();
                 int theme = Math.max(0, Math.min(themes.length - 1, options.number("theme", 0)));
-                choose(content, "palette", tr("Тема", "Theme"), themes, theme,
-                        value -> { options.put("theme", value); changedOptions(); });
+                String caption = tr("Тема", "Theme");
+                View themeControl = settingsAction("palette", caption, themes[theme], "down", () -> {});
+                themeControl.setTag("theme-control");
+                themeControl.setOnClickListener(view -> dialogs().setTitle(caption)
+                        .setItemsWithOrigin(themes, theme, this::changeTheme).show());
+                addSettingRow(content, themeControl);
                 choose(content, "palette", tr("Акцент", "Accent"), new String[]{tr("Розовый", "Pink"), tr("Лёд", "Ice"), tr("Лаванда", "Lavender"), tr("Янтарь", "Amber")},
                         options.number("accent", ReaderOptions.DEFAULT_ACCENT), value -> { options.put("accent", value); changedOptions(); });
                 content = settingsGroup(page, tr("Экран", "Display"), "sun");
@@ -3155,7 +3342,7 @@ public class MainActivity extends Activity {
             content.addView(preview, new LinearLayout.LayoutParams(-1, dp(110)));
             gap(content, 8);
         }
-        range(content, tr("Размер слова", "Word size"), 24, 64, options.number("rsvpSize", 40),
+        range(content, tr("Размер слова", "Word size"), 24, 64, options.number("rsvpSize", DEFAULT_WORD_SIZE),
                 value -> { options.put("rsvpSize", value); changedOptions(); });
         choose(content, "palette", tr("Цвет опорной буквы", "Anchor letter color"), new String[]{tr("Акцент темы", "Theme accent"), tr("Коралловый", "Coral"), tr("Голубой", "Blue")},
                 options.number("pivotColor", 0), value -> { options.put("pivotColor", value); changedOptions(); });
@@ -3165,36 +3352,46 @@ public class MainActivity extends Activity {
     private class FocusView extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         int previewSize = -1;
-        final Typeface typeface = options.fontIndex() == 3 ? options.typeface(MainActivity.this)
-                : Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        final Typeface typeface = options.fontIndex() == 3 ? options.typeface(MainActivity.this) : Typeface.SANS_SERIF;
         FocusView() { super(MainActivity.this); setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES); }
         @Override protected void onDraw(Canvas canvas) {
-            float center = getWidth() / 2f, baseline = getHeight() / 2f + dp(12);
-            if (options.flag("guides", true)) {
-                paint.setColor(options.muted()); paint.setAlpha(100); paint.setStrokeWidth(dp(1));
-                canvas.drawLine(0, baseline - dp(55), getWidth(), baseline - dp(55), paint);
-                canvas.drawLine(0, baseline + dp(30), getWidth(), baseline + dp(30), paint);
-                paint.setAlpha(255); paint.setColor(options.accent());
-                canvas.drawLine(center, baseline - dp(55), center, baseline - dp(44), paint);
-                canvas.drawLine(center, baseline + dp(19), center, baseline + dp(30), paint);
-            }
+            float center = getWidth() / 2f, middleY = getHeight() / 2f;
             String word = countdown > 0 ? String.valueOf(countdown) : reading.words.get(position);
             int pivot = ReadingText.pivot(word), end = word.offsetByCodePoints(pivot, 1);
             String left = word.substring(0, pivot), middle = word.substring(pivot, end), right = word.substring(end);
             paint.setTypeface(typeface);
-            float textSize = (previewSize >= 0 ? previewSize : options.number("rsvpSize", 40))
-                    * getResources().getDisplayMetrics().scaledDensity;
+            int size = previewSize >= 0 ? previewSize : options.number("rsvpSize", DEFAULT_WORD_SIZE);
+            float textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                    size, getResources().getDisplayMetrics());
             paint.setTextSize(textSize);
             float extent = Math.max(paint.measureText(left), paint.measureText(right)) + paint.measureText(middle) / 2;
-            paint.setTextSize(textSize * Math.min(1, (center - dp(8)) / Math.max(1, extent)));
-            float start = center - paint.measureText(middle) / 2;
+            float horizontal = (center - dp(4)) / Math.max(1, extent);
+            float vertical = (getHeight() - dp(24)) / Math.max(1, paint.descent() - paint.ascent());
+            paint.setTextSize(textSize * Math.max(0, Math.min(1, Math.min(horizontal, vertical))));
+            float baseline = middleY - (paint.ascent() + paint.descent()) / 2;
+            float leftEdge = center - paint.measureText(middle) / 2 - paint.measureText(left);
+            float rightStart = center + paint.measureText(middle) / 2;
+            float rightEdge = rightStart + paint.measureText(right);
+            if (options.flag("guides", true)) {
+                paint.setColor(options.subtleOutline());
+                paint.setStrokeWidth(dp(1));
+                int wordGap = dp(10);
+                if (leftEdge > wordGap) canvas.drawLine(0, middleY, leftEdge - wordGap, middleY, paint);
+                if (rightEdge + wordGap < getWidth()) canvas.drawLine(rightEdge + wordGap, middleY, getWidth(), middleY, paint);
+                float markerStart = Math.min(middleY - dp(6), Math.max(dp(30), Math.abs(paint.ascent()) / 2 + dp(12)));
+                float markerEnd = Math.min(middleY - dp(2), markerStart + dp(20));
+                paint.setColor(options.accent());
+                paint.setAlpha(155);
+                canvas.drawLine(center, middleY - markerEnd, center, middleY - markerStart, paint);
+                canvas.drawLine(center, middleY + markerStart, center, middleY + markerEnd, paint);
+            }
             paint.setColor(options.ink());
-            canvas.drawText(left, start - paint.measureText(left), baseline, paint);
-            canvas.drawText(right, start + paint.measureText(middle), baseline, paint);
+            canvas.drawText(left, leftEdge, baseline, paint);
+            canvas.drawText(right, rightStart, baseline, paint);
             int color = options.number("pivotColor", 0);
             paint.setColor(color == 1 ? (options.light() ? 0xFFAC2B39 : 0xFFFF96A0)
                     : color == 2 ? (options.light() ? 0xFF07577A : 0xFF8BD9FF) : options.accent());
-            canvas.drawText(middle, start, baseline, paint);
+            canvas.drawText(middle, center - paint.measureText(middle) / 2, baseline, paint);
         }
     }
     private class CoverArt extends Drawable {
@@ -3368,7 +3565,17 @@ public class MainActivity extends Activity {
     }
     private void playbackLabel(int resource) {
         play.setText(resource);
-        play.setCompoundDrawablesRelativeWithIntrinsicBounds(ReaderIcon.forLabel(this, getString(resource), options.onAccent()), null, null, null);
+        play.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                new ReaderIcon(this, resource == R.string.pause ? "pause" : "play", options.onAccent()), null, null, null);
+        centerFocusIcon(play);
+    }
+    private void centerFocusIcon(Button button) {
+        Drawable icon = button.getCompoundDrawablesRelative()[0];
+        if (icon == null || button.getWidth() == 0) return;
+        int textWidth = (int) Math.ceil(button.getPaint().measureText(button.getText().toString()));
+        int group = icon.getBounds().width() + button.getCompoundDrawablePadding() + textWidth;
+        int padding = Math.max(dp(8), (button.getWidth() - group) / 2);
+        button.setPaddingRelative(padding, button.getPaddingTop(), padding, button.getPaddingBottom());
     }
     private void tintSeekBar(SeekBar bar) {
         bar.setProgressTintList(null);

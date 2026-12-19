@@ -26,6 +26,7 @@ final class CatalogCheck {
     private final java.util.concurrent.atomic.AtomicInteger slowCatalog = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger transientRequests = new java.util.concurrent.atomic.AtomicInteger();
     private final CountDownLatch authorSearchStarted = new CountDownLatch(1);
+    private final CountDownLatch releaseCover = new CountDownLatch(1);
     private final java.util.concurrent.atomic.AtomicBoolean simultaneousSearch = new java.util.concurrent.atomic.AtomicBoolean();
     CatalogCheck(Instrumentation test) { this.test = test; context = test.getTargetContext(); }
     void run(boolean live) throws Exception {
@@ -72,6 +73,7 @@ final class CatalogCheck {
             } catch (IOException ignored) { }
         });
         try {
+            coverLoadingCheck(origin);
             require(Flibusta.catalog("https://example.test/").equals("https://example.test/opds"), "Bare mirror domain normalized");
             try { Flibusta.catalog("https://example.test/wrong"); throw new AssertionError("Unsupported catalog path accepted"); } catch (IOException expected) { }
             var mirrorPrefs = context.getSharedPreferences("qa-mirrors", 0);
@@ -151,7 +153,20 @@ final class CatalogCheck {
             String xxe = "<!DOCTYPE feed [<!ENTITY x SYSTEM 'file:///data/local/tmp/secret'>]><feed xmlns='http://www.w3.org/2005/Atom'><title>&x;</title></feed>";
             try { Flibusta.parse(xxe.getBytes(StandardCharsets.UTF_8), origin); throw new AssertionError("DTD entities accepted"); } catch (IOException expected) { }
             context.getSharedPreferences("reader", 0).edit().putString("catalog", origin + "/good/opds").commit();
-            // Drive the exact transition from a Russian discovery card to an advertised OPDS format.
+            // Search the selected work in multiple languages using deterministic metadata.
+            var titleCacheField = OpenLibrary.class.getDeclaredField("editionTitles");
+            titleCacheField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            Map<String, List<OpenLibrary.EditionTitle>> titleCache =
+                    (Map<String, List<OpenLibrary.EditionTitle>>) titleCacheField.get(null);
+            var translations = OpenLibrary.parseEditionTitles(new JSONObject("""
+                    {"entries":[
+                      {"title":"The Goldfinch","languages":[{"key":"/languages/eng"}]},
+                      {"title":"Щегол","languages":[{"key":"/languages/rus"}]},
+                      {"title":"El jilguero","languages":[{"key":"/languages/spa"}]}
+                    ]}
+                    """));
+            synchronized (titleCache) { titleCache.put("OL16809803W", translations); }
             Intent discoveryIntent = new Intent(context, CatalogActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
                     .putExtra(CatalogActivity.EXTRA_DISCOVERY, true);
@@ -164,7 +179,7 @@ final class CatalogCheck {
                     try {
                         var work = CatalogActivity.class.getDeclaredField("work");
                         work.setAccessible(true);
-                        work.set(bridge, new OpenLibrary.Work("OL16809803W", "Щегол", "Донна Тартт", 2013, 0));
+                        work.set(bridge, new OpenLibrary.Work("OL16809803W", "The Goldfinch", "Donna Tartt", 2013, 0));
                         invoke(bridge, "render", new Class[]{});
                         invoke(bridge, "openOpds", new Class[]{boolean.class}, true);
                     } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
@@ -172,6 +187,8 @@ final class CatalogCheck {
                 awaitUi(bridge);
                 @SuppressWarnings("unchecked")
                 List<Flibusta.Entry> found = (List<Flibusta.Entry>) field(bridge, "entries");
+                require(found.size() == 2 && found.stream().anyMatch(entry -> entry.title().equals("El jilguero")),
+                        "Card search merges translations and rejects the same title by another author");
                 Flibusta.Entry match = found.stream().filter(entry -> entry.title().equals("Щегол")).findFirst().orElseThrow();
                 Flibusta.Entry choice = CatalogActivity.editionFormats(match, "txt").get(0);
                 View[] stage = {null};
@@ -189,6 +206,7 @@ final class CatalogCheck {
                 test.runOnMainSync(() -> require(uncheckedField(bridge, "root") == stage[0],
                         "First download snapshot and transfer completion keep the animated shell"));
             } finally {
+                synchronized (titleCache) { titleCache.remove("OL16809803W"); }
                 test.runOnMainSync(bridge::finish);
                 prefs.edit().putBoolean("catalog.notificationsRequested", asked).commit();
             }
@@ -232,8 +250,8 @@ final class CatalogCheck {
                 boolean[] coverVisible = {false};
                 for (int attempt = 0; attempt < 50 && !coverVisible[0]; attempt++) {
                     test.runOnMainSync(() -> {
-                        ImageView artwork = screen.getWindow().getDecorView().findViewWithTag("catalog-cover");
-                        coverVisible[0] = artwork != null && artwork.getDrawable() instanceof android.graphics.drawable.BitmapDrawable;
+                        FrameLayout artwork = screen.getWindow().getDecorView().findViewWithTag("catalog-cover");
+                        coverVisible[0] = artwork != null && hasCover(artwork);
                     });
                     if (!coverVisible[0]) Thread.sleep(100);
                 }
@@ -394,6 +412,47 @@ final class CatalogCheck {
             require(books.feed().entries().stream().anyMatch(e -> e.format().equals("epub")), "Live book feed acquisition links");
         }
     }
+    private void coverLoadingCheck(String origin) throws Exception {
+        CatalogCovers covers = new CatalogCovers();
+        ReaderOptions theme = new ReaderOptions("{}");
+        FrameLayout[] previews = new FrameLayout[3];
+        String address = origin + "/delayed-cover.png";
+        try {
+            test.runOnMainSync(() -> {
+                previews[0] = covers.artwork(context, theme, address, new ReaderIcon(context, "book", theme.muted()));
+                previews[1] = covers.artwork(context, theme, origin + "/missing-cover.png",
+                        new ReaderIcon(context, "book", theme.muted()));
+                previews[2] = covers.artwork(context, theme, "", new ReaderIcon(context, "book", theme.muted()));
+                for (int index : new int[]{0, 1}) {
+                    FrameLayout cover = previews[index];
+                    require(cover.getChildCount() == 2 && cover.getChildAt(1) instanceof ReaderSkeleton
+                            && cover.getChildAt(0).getVisibility() == View.INVISIBLE,
+                            "An in-flight cover shows only its skeleton");
+                }
+                require(previews[2].getChildCount() == 1 && previews[2].getChildAt(0).getVisibility() == View.VISIBLE,
+                        "A book with no advertised cover shows its fallback immediately");
+            });
+            releaseCover.countDown();
+            boolean[] done = {false};
+            for (int attempt = 0; attempt < 50 && !done[0]; attempt++) {
+                test.runOnMainSync(() -> done[0] = hasCover(previews[0]) && previews[1].getChildCount() == 1
+                        && previews[1].getChildAt(0).getVisibility() == View.VISIBLE);
+                if (!done[0]) Thread.sleep(100);
+            }
+            require(done[0], "Successful and failed cover requests both remove the skeleton");
+            test.runOnMainSync(() -> require(hasCover(covers.artwork(context, theme, address,
+                    new ReaderIcon(context, "book", theme.muted()))), "Cached covers display immediately"));
+        } finally {
+            releaseCover.countDown();
+            test.runOnMainSync(covers::close);
+        }
+    }
+
+    private static boolean hasCover(FrameLayout preview) {
+        return preview.getChildCount() == 1 && preview.getChildAt(0) instanceof ImageView image
+                && image.getVisibility() == View.VISIBLE && image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable;
+    }
+
     private void serve(SSLSocket socket, String origin, byte[] epub, byte[] slow) {
         try (socket) {
             BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)); String line = reader.readLine();
@@ -431,16 +490,17 @@ final class CatalogCheck {
             if (path.equals("/good/opds/unavailable")) status = 404;
             if (path.contains("page=2") && path.startsWith("/good/") && failNextPage.getAndSet(false)) status = 404;
             byte[] data = path.equals("/broken.txt") ? "The lighthouse transfer recovered.".getBytes(StandardCharsets.UTF_8) : path.equals("/book.fb2") ? fb2() : path.equals("/book.epub") ? epub : path.equals("/slow.txt") ? slow : feed(origin, path.contains("page=2")).getBytes(StandardCharsets.UTF_8);
-            if (path.startsWith("/good/opds/search?searchType=books&searchTerm=")
-                    && java.net.URLDecoder.decode(path.substring(path.indexOf("searchTerm=") + 11), StandardCharsets.UTF_8).equals("Щегол")) {
-                data = ("<feed xmlns='http://www.w3.org/2005/Atom'><title>Russian fixture</title><entry>"
-                        + "<title>Щегол</title><author><name>Донна Тартт</name></author>"
-                        + "<link rel='http://opds-spec.org/acquisition' type='text/plain' href='/goldfinch-fixture.txt'/>"
-                        + "</entry></feed>").getBytes(StandardCharsets.UTF_8);
+            if (path.startsWith("/good/opds/search?searchType=books&searchTerm=")) {
+                String term = java.net.URLDecoder.decode(path.substring(path.indexOf("searchTerm=") + 11), StandardCharsets.UTF_8);
+                if (term.equals("The Goldfinch")) data = editionFeed(term, "Another Writer", "en", "/unrelated.txt");
+                if (term.equals("Щегол")) data = editionFeed(term, "Донна Тартт", "ru", "/goldfinch-fixture.txt");
+                if (term.equals("El jilguero")) data = editionFeed(term, "Tartt, Donna", "es", "/jilguero-fixture.txt");
             }
             if (path.equals("/goldfinch-fixture.txt"))
                 data = "Original Russian search fixture. Книжный тест.".getBytes(StandardCharsets.UTF_8);
-            if (path.equals("/catalog-cover.png")) {
+            if (path.equals("/missing-cover.png")) status = 404;
+            if (path.equals("/catalog-cover.png") || path.equals("/delayed-cover.png")) {
+                if (path.equals("/delayed-cover.png")) releaseCover.await(4, TimeUnit.SECONDS);
                 Bitmap poster = Bitmap.createBitmap(80, 120, Bitmap.Config.ARGB_8888);
                 poster.eraseColor(0xff805bc0);
                 ByteArrayOutputStream png = new ByteArrayOutputStream();
@@ -466,6 +526,14 @@ final class CatalogCheck {
             for (int pos = 0; pos < data.length; pos += 4096) { output.write(data, pos, Math.min(4096, data.length - pos)); output.flush(); if (path.equals("/slow.txt")) Thread.sleep(25); }
         } catch (Exception ignored) { }
     }
+    private static byte[] editionFeed(String title, String author, String language, String url) {
+        return ("<feed xmlns='http://www.w3.org/2005/Atom' xmlns:dc='http://purl.org/dc/terms/'>"
+                + "<title>Edition fixture</title><entry><title>" + title + "</title><author><name>" + author
+                + "</name></author><dc:language>" + language + "</dc:language>"
+                + "<link rel='http://opds-spec.org/acquisition' type='text/plain' href='" + url + "'/>"
+                + "</entry></feed>").getBytes(StandardCharsets.UTF_8);
+    }
+
     private String feed(String origin, boolean second) {
         String result = "<feed xmlns='http://www.w3.org/2005/Atom' xmlns:dc='http://purl.org/dc/terms/'><title>Книги для нового путешествия</title><link rel='next' href='?page=2'/><entry><title>Орбита из каталога</title><author><name>MJReader</name></author><dc:language>ru</dc:language><dc:publisher>MJReader Originals</dc:publisher><dc:issued>2026</dc:issued><dc:identifier>urn:mjreader:orbit</dc:identifier><category term='sf' label='Научная фантастика'/><content type='html'>История о маяке на орбите. Original bilingual test story.&lt;br/&gt;Язык: ru&lt;br/&gt;Размер: 564 Kb&lt;br/&gt;Скачиваний: 1 234&lt;br/&gt;</content><link rel='http://opds-spec.org/acquisition/open-access' type='application/fb2+zip' href='/not-used.fb2'/><link rel='http://opds-spec.org/acquisition/open-access' type='application/epub+zip' href='" + origin + "/book.epub'/></entry><entry><title>Долгая история</title><author><name>MJReader</name></author><content>Скачиваний: 2500</content><link rel='http://opds-spec.org/acquisition/open-access' type='text/plain' href='" + origin + "/slow.txt'/></entry></feed>";
         if (second) result = result.replace("<link rel='next' href='?page=2'/>", "").replace("</feed>", "<entry><title>Новая история</title><author><name>MJReader</name></author><content>Скачиваний: 5000</content><link rel='http://opds-spec.org/acquisition/open-access' type='application/epub+zip' href='" + origin + "/book.epub?edition=2'/></entry></feed>");

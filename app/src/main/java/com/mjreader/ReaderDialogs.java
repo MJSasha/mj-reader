@@ -3,6 +3,7 @@ package com.mjreader;
 import android.app.AlertDialog;
 import android.content.*;
 import android.graphics.Color;
+import android.graphics.PointF;
 import android.graphics.RectF;
 import android.graphics.drawable.*;
 import android.os.Bundle;
@@ -10,28 +11,30 @@ import android.view.*;
 import android.widget.*;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 /** Branded dialogs built from native views with the same color tokens as the reader. */
 final class ReaderDialogs {
     private final Context context;
     private final ReaderOptions theme;
-    private String title, message;
+    private String title, subtitle, message;
     private View custom, backdrop;
     private RectF spotlight;
     private CharSequence[] items;
     private String[] itemIcons;
     private boolean[] checked;
     private DialogInterface.OnClickListener itemClick;
+    private BiConsumer<Integer, PointF> itemOriginClick;
     private int selectedItem = -1;
-    private int sectionStart = -1;
-    private String sectionTitle;
-    private boolean dismissible = true, prominentAction, pinnedActions;
+    private boolean dismissible = true, prominentAction, pinnedActions, centered, undimmed;
+    private int minimumHeight;
     private DialogInterface.OnMultiChoiceClickListener multiClick;
     private final Map<Integer, String> labels = new LinkedHashMap<>();
     private final Map<Integer, DialogInterface.OnClickListener> actions = new LinkedHashMap<>();
 
     ReaderDialogs(Context context, ReaderOptions theme) { this.context = context; this.theme = theme; }
     ReaderDialogs setTitle(String value) { title = value; return this; }
+    ReaderDialogs setSubtitle(String value) { subtitle = value; return this; }
     ReaderDialogs setMessage(String value) { message = value; return this; }
     ReaderDialogs setBackdrop(View view, RectF anchor) { backdrop = view; spotlight = new RectF(anchor); return this; }
     ReaderDialogs setView(View value) { custom = value; return this; }
@@ -42,16 +45,22 @@ final class ReaderDialogs {
         selectedItem = selected;
         return setItems(values, click);
     }
+    ReaderDialogs setItemsWithOrigin(CharSequence[] values, int selected, BiConsumer<Integer, PointF> click) {
+        items = values;
+        selectedItem = selected;
+        itemOriginClick = click;
+        return this;
+    }
     ReaderDialogs setMultiChoiceItems(CharSequence[] values, boolean[] states, DialogInterface.OnMultiChoiceClickListener click) {
         items = values; checked = states.clone(); multiClick = click; return this;
-    }
-    ReaderDialogs setItemSection(int start, String title) {
-        sectionStart = start; sectionTitle = title; return this;
     }
     ReaderDialogs setItemIcons(String[] icons) { itemIcons = icons.clone(); return this; }
     ReaderDialogs setDismissible(boolean value) { dismissible = value; return this; }
     ReaderDialogs setProminentAction() { prominentAction = true; return this; }
     ReaderDialogs pinActions() { pinnedActions = true; return this; }
+    ReaderDialogs centered() { centered = true; return this; }
+    ReaderDialogs undimmedSheet() { undimmed = true; return this; }
+    ReaderDialogs setMinimumHeight(int heightDp) { minimumHeight = heightDp; return this; }
     ReaderDialogs setPositiveButton(String text, DialogInterface.OnClickListener action) { return action(-1, text, action); }
     ReaderDialogs setNegativeButton(String text, DialogInterface.OnClickListener action) { return action(-2, text, action); }
     ReaderDialogs setNeutralButton(String text, DialogInterface.OnClickListener action) { return action(-3, text, action); }
@@ -72,30 +81,42 @@ final class ReaderDialogs {
             @Override public Button getButton(int which) { return buttons.get(which); }
             @Override protected void onCreate(Bundle state) {
                 super.onCreate(state);
+                boolean bottomSheet = !centered && backdrop == null;
                 LinearLayout page = new LinearLayout(context) {
                     @Override protected void onMeasure(int width, int height) {
                         int available = Math.min(MeasureSpec.getSize(height),
                                 context.getResources().getDisplayMetrics().heightPixels - dp(64));
-                        if (items != null) available = Math.min(available, dp(620));
+                        if (items != null || bottomSheet) available = Math.min(available, dp(620));
                         super.onMeasure(width, MeasureSpec.makeMeasureSpec(Math.max(1, available), MeasureSpec.AT_MOST));
                     }
                 };
                 page.setTag("dialog-panel");
                 page.setOrientation(LinearLayout.VERTICAL);
                 var configuration = context.getResources().getConfiguration();
-                int inset = configuration.screenWidthDp >= 400 && backdrop == null ? 20 : 16;
-                page.setPadding(dp(inset), dp(12), dp(inset), dp(16));
-                GradientDrawable panel = shape(backdrop == null ? theme.surfaceHigh() : theme.surface(), backdrop == null ? 28 : 24);
-                if (backdrop != null) panel.setStroke(dp(1), theme.surfaceHigh());
+                int inset = bottomSheet || configuration.screenWidthDp >= 400 && backdrop == null ? 20 : 16;
+                page.setPadding(dp(inset), dp(bottomSheet ? 10 : 12), dp(inset), dp(16));
+                GradientDrawable panel = bottomSheet ? sheetSurface()
+                        : shape(backdrop == null ? theme.surfaceHigh() : theme.surface(), backdrop == null ? 28 : 24);
+                if (bottomSheet) {
+                    page.setMinimumHeight(dp(minimumHeight));
+                    addSheetHandle(page);
+                } else if (backdrop != null) panel.setStroke(dp(1), sheetOutline());
                 page.setBackground(panel);
                 LinearLayout header = new LinearLayout(context);
                 header.setGravity(Gravity.CENTER_VERTICAL); header.setBaselineAligned(false);
-                header.setPaddingRelative(dp(4), 0, 0, 0);
+                header.setPaddingRelative(bottomSheet ? 0 : dp(4), 0, 0, 0);
                 TextView heading = text(title == null ? "" : title, 22);
                 heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                 heading.setMaxLines(2); heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-                header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+                if (subtitle != null) {
+                    LinearLayout labels = column();
+                    labels.addView(heading);
+                    TextView caption = text(subtitle, 12);
+                    caption.setTextColor(theme.muted());
+                    labels.addView(caption);
+                    header.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+                } else header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
                 header.addView(new View(context), new LinearLayout.LayoutParams(dp(8), 1));
                 // Only dismiss-only actions move to the header; saving/deleting stays explicit.
                 int closeAction = labels.containsKey(-2) && actions.get(-2) == null && dismissLabel(labels.get(-2)) ? -2
@@ -112,10 +133,12 @@ final class ReaderDialogs {
                 background.setLayerSize(1, dp(24), dp(24)); background.setLayerGravity(1, Gravity.CENTER);
                 close.setBackground(background); close.setOnClickListener(v -> cancel());
                 if (closeAction != 0) buttons.put(closeAction, close);
-                header.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                LinearLayout.LayoutParams closePlacement = new LinearLayout.LayoutParams(dp(48), dp(48));
+                if (bottomSheet) closePlacement.gravity = Gravity.TOP;
+                header.addView(close, closePlacement);
                 if (!dismissible) close.setVisibility(View.GONE);
                 page.addView(header, new LinearLayout.LayoutParams(-1, -2));
-                gap(page, 8);
+                gap(page, bottomSheet ? 12 : 8);
                 LinearLayout body = column();
                 ScrollView viewport = new ScrollView(context);
                 viewport.setTag("dialog-scroll"); viewport.setClipToPadding(false);
@@ -128,25 +151,19 @@ final class ReaderDialogs {
                 if (custom != null) body.addView(custom);
                 if (items != null && items.length > 0) {
                     LinearLayout choices = column();
-                    choices.setBackground(shape(theme.surface(), 16));
-                    choices.setClipToOutline(true);
+                    if (!bottomSheet) {
+                        choices.setBackground(shape(theme.surface(), 16));
+                        choices.setClipToOutline(true);
+                    }
                     body.addView(choices, new LinearLayout.LayoutParams(-1, -2));
                     for (int i = 0; i < items.length; i++) {
-                        if (i == sectionStart) {
-                            TextView section = text(sectionTitle, 13);
-                            section.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                            section.setTextColor(theme.muted());
-                            section.setPaddingRelative(dp(12), dp(12), dp(12), dp(4));
-                            if (android.os.Build.VERSION.SDK_INT >= 28) section.setAccessibilityHeading(true);
-                            choices.addView(section);
-                        }
                         int index = i;
                         Button item = control(items[i].toString());
                         item.setTag("dialog-item-" + i);
                         item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                         item.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
                         String icon = itemIcons == null ? null : itemIcons[i];
-                        styleItem(item, i == selectedItem || checked != null && checked[i], icon);
+                        styleItem(item, i == selectedItem || checked != null && checked[i], icon, bottomSheet);
                         if (selectedItem >= 0 || checked != null) item.setAccessibilityDelegate(new View.AccessibilityDelegate() {
                             @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
                                 super.onInitializeAccessibilityNodeInfo(view, info);
@@ -159,8 +176,15 @@ final class ReaderDialogs {
                         item.setOnClickListener(view -> {
                             if (checked != null) {
                                 checked[index] = !checked[index];
-                                styleItem(item, checked[index], icon);
+                                styleItem(item, checked[index], icon, bottomSheet);
                                 multiClick.onClick(this, index, checked[index]);
+                            } else if (itemOriginClick != null) {
+                                int[] position = new int[2];
+                                item.getLocationOnScreen(position);
+                                PointF origin = new PointF(position[0] + item.getWidth() / 2f,
+                                        position[1] + item.getHeight() / 2f);
+                                dismiss();
+                                itemOriginClick.accept(index, origin);
                             } else {
                                 dismiss();
                                 itemClick.onClick(this, index);
@@ -169,7 +193,7 @@ final class ReaderDialogs {
                         choices.addView(item, new LinearLayout.LayoutParams(-1, -2));
                         if (i == selectedItem) item.post(() -> viewport.scrollTo(0,
                                 choices.getTop() + item.getTop() - (viewport.getHeight() - item.getHeight()) / 2));
-                        if (i + 1 < items.length) {
+                        if (!bottomSheet && i + 1 < items.length) {
                             View divider = new View(context);
                             divider.setBackgroundColor((theme.outline() & 0x00ffffff) | 0x2e000000);
                             choices.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
@@ -255,14 +279,18 @@ final class ReaderDialogs {
                 Window window = getWindow();
                 if (window != null) {
                     window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-                    window.setLayout(Math.min(context.getResources().getDisplayMetrics().widthPixels - dp(32), dp(560)), -2);
-                    window.setDimAmount(.52f);
-                    if (backdrop != null) {
+                    window.setDimAmount(undimmed ? 0 : .52f);
+                    if (undimmed) window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                    EditText input = firstInput(custom);
+                    if (bottomSheet) {
+                        configureSheet(window, page, -2, input == null);
+                        if (undimmed) animateSheet(page);
+                    }
+                    else if (backdrop != null) {
                         window.setLayout(-1, -1); window.setDimAmount(0); window.setWindowAnimations(0);
                         window.getDecorView().setSystemUiVisibility(theme.light()
                                 ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
-                    }
-                    EditText input = firstInput(custom);
+                    } else window.setLayout(Math.min(context.getResources().getDisplayMetrics().widthPixels - dp(32), dp(560)), -2);
                     if (input != null) {
                         // AlertDialog's empty stock content marks the window as unsuitable for the IME.
                         window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
@@ -284,14 +312,68 @@ final class ReaderDialogs {
         return null;
     }
     private int dp(int value) { return Math.round(value * context.getResources().getDisplayMetrics().density); }
-    private void styleItem(Button item, boolean selected, String icon) {
+    GradientDrawable sheetSurface() {
+        GradientDrawable surface = shape(theme.surface(), 24);
+        float radius = dp(24);
+        surface.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+        surface.setStroke(dp(1), sheetOutline());
+        return surface;
+    }
+    private int sheetOutline() { return (theme.outline() & 0x00ffffff) | 0x66000000; }
+    void addSheetHandle(LinearLayout panel) {
+        View handle = new View(context);
+        handle.setTag("sheet-handle");
+        handle.setBackground(shape(theme.muted(), 2));
+        handle.setAlpha(.5f);
+        LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(dp(32), dp(4));
+        grip.gravity = Gravity.CENTER_HORIZONTAL;
+        panel.addView(handle, grip);
+        gap(panel, 12);
+    }
+    void animateSheet(View panel) {
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        panel.setTranslationY(dp(32));
+        panel.animate().translationY(0).setDuration(200)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+    void configureSheet(Window window, View panel, int height, boolean edgeToEdge) {
+        window.setLayout(context.getResources().getConfiguration().screenWidthDp >= 600 ? dp(560) : -1, height);
+        window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        window.setWindowAnimations(0);
+        window.setNavigationBarColor(theme.surface());
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            if (edgeToEdge) {
+                window.setDecorFitsSystemWindows(false);
+                window.setNavigationBarColor(Color.TRANSPARENT);
+                int left = panel.getPaddingLeft(), top = panel.getPaddingTop();
+                int right = panel.getPaddingRight(), bottom = panel.getPaddingBottom();
+                panel.setOnApplyWindowInsetsListener((view, insets) -> {
+                    var bars = insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.displayCutout());
+                    view.setPadding(left + bars.left, top, right + bars.right, bottom + bars.bottom);
+                    return insets;
+                });
+            }
+            WindowInsetsController bars = window.getInsetsController();
+            if (bars != null) bars.setSystemBarsAppearance(
+                    theme.light() ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0,
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        }
+    }
+    private void styleItem(Button item, boolean selected, String icon, boolean bottomSheet) {
         item.setSelected(selected);
-        item.setTextColor(selected ? theme.onSelection()
+        item.setTextColor(selected && !bottomSheet ? theme.onSelection()
                 : isDestructive(item.getText().toString()) ? theme.error() : theme.ink());
-        item.setBackground(theme.tonalFeedback(shape(selected ? theme.selection() : Color.TRANSPARENT, 0),
+        item.setBackground(theme.tonalFeedback(shape(selected ? theme.selection() : Color.TRANSPARENT, bottomSheet ? 14 : 0),
                 context.getResources().getDisplayMetrics().density));
-        ReaderIcon leading = icon == null ? null : new ReaderIcon(context, icon, item.getCurrentTextColor());
+        ReaderIcon leading = icon == null ? (bottomSheet ? ReaderIcon.forLabel(context, item.getText().toString(), theme.accent()) : null)
+                : new ReaderIcon(context, icon, bottomSheet ? theme.accent() : item.getCurrentTextColor());
         if (leading != null) leading.setBounds(0, 0, dp(24), dp(24));
+        if (bottomSheet && checked == null) {
+            ReaderIcon mark = selected ? new ReaderIcon(context, "check", theme.accent()) : null;
+            if (mark != null) mark.setBounds(0, 0, dp(24), dp(24));
+            item.setCompoundDrawablesRelative(leading, null, mark, null);
+            return;
+        }
         if (selectedItem >= 0 || checked != null) {
             boolean radio = checked == null;
             int color = selected ? theme.accent() : theme.muted();

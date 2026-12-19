@@ -27,6 +27,7 @@ import android.view.animation.PathInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import dev.mjbase.foundation.MjDimensions;
@@ -355,7 +356,8 @@ final class ReaderNavigation {
                 downX = event.getX(); downY = event.getY(); target = null;
                 tracking = getResources().getConfiguration().screenWidthDp < 600
                         && dock.getVisibility() == VISIBLE && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
-                        && outsideBackGestureInsets(event) && !hitsEditor(body, event.getRawX(), event.getRawY(), new Rect());
+                        && outsideBackGestureInsets(event)
+                        && !hitsHorizontalControl(body, event.getRawX(), event.getRawY(), new Rect());
             } else if (tracking && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
                 float dx = event.getX() - downX, dy = event.getY() - downY;
                 if (Math.max(Math.abs(dx), Math.abs(dy)) > slop) {
@@ -402,17 +404,18 @@ final class ReaderNavigation {
             return event.getX() >= left && event.getX() < getWidth() - right;
         }
 
-        private static boolean hitsEditor(View view, float x, float y, Rect bounds) {
+        private static boolean hitsHorizontalControl(View view, float x, float y, Rect bounds) {
             if (!view.isShown()) return false;
-            if (view instanceof EditText) {
-                view.getDrawingRect(bounds);
+            if (view instanceof EditText || view instanceof HorizontalScrollView
+                    && (view.canScrollHorizontally(-1) || view.canScrollHorizontally(1))) {
+                if (!view.getLocalVisibleRect(bounds)) return false;
                 int[] location = new int[2]; view.getLocationOnScreen(location);
-                return x >= location[0] && x < location[0] + bounds.width()
-                        && y >= location[1] && y < location[1] + bounds.height();
+                bounds.offset(location[0], location[1]);
+                return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
             }
             if (view instanceof ViewGroup group)
                 for (int i = 0; i < group.getChildCount(); i++)
-                    if (hitsEditor(group.getChildAt(i), x, y, bounds)) return true;
+                    if (hitsHorizontalControl(group.getChildAt(i), x, y, bounds)) return true;
             return false;
         }
 

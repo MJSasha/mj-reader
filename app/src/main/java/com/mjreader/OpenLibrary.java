@@ -21,6 +21,7 @@ final class OpenLibrary {
     private static final int RESPONSE_LIMIT = 512_000;
     private static final long DAY = 86_400_000L;
     private static final LinkedHashMap<String, List<Work>> searches = new LinkedHashMap<>(16, .75f, true);
+    private static final LinkedHashMap<String, List<EditionTitle>> editionTitles = new LinkedHashMap<>(16, .75f, true);
     private static long lastRequest;
 
     enum Scope { ALL, TITLE, AUTHOR }
@@ -30,12 +31,16 @@ final class OpenLibrary {
         Topic(String subject) { this.subject = subject; }
     }
 
-    record Work(String key, String title, String author, int year, int cover) {
+    record Work(String key, String title, String author, int year, int cover, String originalTitle) {
+        Work(String key, String title, String author, int year, int cover) {
+            this(key, title, author, year, cover, title);
+        }
         String url() { return key.isEmpty() ? "" : HOST + "/works/" + key; }
         String coverUrl() { return cover <= 0 ? "" : "https://covers.openlibrary.org/b/id/" + cover + "-M.jpg?default=false"; }
     }
 
     record Detail(String description, String subject) {}
+    record EditionTitle(String title, String language) {}
 
     private OpenLibrary() {}
 
@@ -91,6 +96,36 @@ final class OpenLibrary {
                 subjects == null ? "" : subjects.optString(0, "").strip());
     }
 
+    static List<EditionTitle> editionTitles(Work work) throws IOException, JSONException {
+        if (!work.key().matches("OL[0-9]+W")) return List.of();
+        synchronized (editionTitles) {
+            List<EditionTitle> cached = editionTitles.get(work.key());
+            if (cached != null) return cached;
+        }
+        List<EditionTitle> titles = parseEditionTitles(get(work.url() + "/editions.json?limit=50"));
+        synchronized (editionTitles) {
+            editionTitles.put(work.key(), titles);
+            if (editionTitles.size() > 16) editionTitles.remove(editionTitles.keySet().iterator().next());
+        }
+        return titles;
+    }
+
+    static List<EditionTitle> parseEditionTitles(JSONObject response) throws JSONException {
+        JSONArray entries = response.getJSONArray("entries");
+        List<EditionTitle> titles = new ArrayList<>();
+        for (int i = 0; i < Math.min(entries.length(), 50); i++) {
+            JSONObject entry = entries.optJSONObject(i);
+            if (entry == null) continue;
+            String title = clean(entry, "title", 240);
+            if (title.isBlank() || title.length() > 200) continue;
+            JSONArray languages = entry.optJSONArray("languages");
+            JSONObject language = languages == null ? null : languages.optJSONObject(0);
+            String key = language == null ? "" : language.optString("key");
+            titles.add(new EditionTitle(title, key.matches("/languages/[a-z]{3}") ? key.substring(11) : ""));
+        }
+        return List.copyOf(titles);
+    }
+
     private static Uri.Builder searchUri(Locale locale) {
         return Uri.parse(HOST + "/search.json").buildUpon()
                 .appendQueryParameter("lang", locale.getLanguage());
@@ -125,6 +160,7 @@ final class OpenLibrary {
             if (row == null) continue;
             String key = row.optString("key").replaceFirst("^/works/", "");
             String title = clean(row, "title", 240);
+            String originalTitle = title;
             if (russian && !hasCyrillic(title)) {
                 JSONObject editions = row.optJSONObject("editions");
                 JSONArray matches = editions == null ? null : editions.optJSONArray("docs");
@@ -138,7 +174,7 @@ final class OpenLibrary {
             JSONArray authors = row.optJSONArray("author_name");
             String author = authors == null ? "" : authors.optString(0, "").strip();
             books.add(new Work(key, title, author.substring(0, Math.min(160, author.length())),
-                    Math.max(0, row.optInt("first_publish_year")), Math.max(0, row.optInt("cover_i"))));
+                    Math.max(0, row.optInt("first_publish_year")), Math.max(0, row.optInt("cover_i")), originalTitle));
         }
         return List.copyOf(books);
     }

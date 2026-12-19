@@ -16,6 +16,7 @@ page uses MJ Base's Kotlin and Compose layout. Application code lives in the `:a
 | `ReadingPace` | Chapter-time estimate from foreground reading, with a 250 WPM default | Pure Java; bounded word and time totals stay on device |
 | `ReaderText` | Chapter/paragraph/image spans and an approximately 18k-character window | Window-relative UI offsets map back to full text |
 | `ReaderPages` | One/two native page layouts, arrow/edge-tap controls and accessible page turns | Layout/image decoding on the worker; exact full-text page boundaries |
+| `ReadingSelection` / `ReaderTranslation` | In-reader range selection and Russian/English translation sheet | Full-text quote offsets; ML Kit translates on device after model download |
 | `ReaderOptions` | JSON settings, semantic colors, interaction states, resize observation | Shared by main reader and catalog |
 | `ReaderNavigation` | Top-level destination dock and tablet rail, reader action styling | IME hides destination navigation; scroll clearance belongs to the dock |
 | `ReaderSpotlight` | Blurred viewport and sharp source sentence behind footnotes | In-memory snapshot capped at 4M pixels; API 31 blur, filtered fallback on older Android |
@@ -106,6 +107,11 @@ the override to restore shared values. Global settings provide the Updates entry
 Catalog reads use HTTPS with certificate verification. OPDS input is bounded and parsed
 using the shared XML protections. Only explicit EPUB/FB2/TXT acquisition links can be downloaded.
 The parser never executes a catalog page or book script.
+File search from a work card uses the displayed title, the original title, and
+edition titles linked to that work in Open Library. It queries up to five distinct
+titles and merges downloadable OPDS results whose title and author match the work.
+The existing language and format filters apply to the merged results. Editing the
+query starts a regular title search within the editions screen.
 OPDS thumbnail and cover links are fetched on a separate background worker. Image bytes,
 decoded dimensions and the thumbnail memory cache are bounded.
 

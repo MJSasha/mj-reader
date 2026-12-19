@@ -65,6 +65,7 @@ final class ReaderOptions {
     }
     int onSelection() { return light() ? ink() : accent(); }
     int error() { return light() ? 0xFFA32323 : 0xFFFFB4AB; }
+    int subtleOutline() { return iconTint(surface(), outline(), 90); }
     int outline() { return light() ? 0xFF786884 : 0xFF877399; }
     boolean vividSelection() { return number("theme", 0) == 0 && number("accent", DEFAULT_ACCENT) == DEFAULT_ACCENT; }
     android.graphics.drawable.GradientDrawable vividSelection(float density, int radius) {

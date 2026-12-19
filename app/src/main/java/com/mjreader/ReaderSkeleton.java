@@ -14,7 +14,7 @@ import android.widget.LinearLayout;
 
 /** Theme-aware placeholders for content and transfers whose progress isn't known yet. */
 final class ReaderSkeleton extends View {
-    enum Layout { TRACK, TEXT, BOOK, FEATURED, SHELF, DOWNLOAD }
+    enum Layout { TRACK, COVER, TEXT, BOOK, FEATURED, SHELF, DOWNLOAD }
     private static final long PERIOD_MS = 1500;
     private final Layout layout;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -71,7 +71,7 @@ final class ReaderSkeleton extends View {
             canvas.scale(-1, 1);
         }
         switch (layout) {
-            case TRACK -> bar(canvas, 0, 0, width, height);
+            case TRACK, COVER -> bar(canvas, 0, 0, width, height);
             case TEXT -> {
                 bar(canvas, 0, height * .06f, width * .68f, height * .14f);
                 bar(canvas, 0, height * .36f, width * .96f, height * .13f);

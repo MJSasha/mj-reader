@@ -47,7 +47,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Text size has a bounded excerpt next to its slider. Quick typography uses a bottom-aligned undimmed sheet and shows whether the size applies to all books or just the current book. During a touch drag, its background and other controls fade while the slider stays in place and previews the actual scroll reader, page spread, or RSVP word. Save the size on release and preserve the reading anchor. Reduced motion hides and restores the sheet details immediately. Short wide windows put the resting preview and slider side by side.
 - Show reading progress and the time estimate as status text. Keep contents in the chapter header. Give the bookmarks list a direct Add bookmark action, including when it is empty. Use a focus-frame icon with a localized accessible name and tooltip for the reader's One word mode switch. Keep the reading-menu fallback in short windows. In RSVP, the standard header back arrow and Android Back both return to the current place in the book.
 - Library uses one fixed title without a repeated heading or slogan. Continue-reading cards use a 40×60 dp cover, title and combined action/progress caption; at 740 dp and wider with normal font scale they share a row with search. Large fonts keep the vertical layout.
-- RSVP prioritizes the word, Start/Pause and speed. Seek and Settings share one compact row with quiet resting backgrounds, start-aligned labels and 48 dp targets; narrow windows with large fonts stack them. Position slider, ±10-word steps and sentence navigation sit in an explicitly expandable Seek group, with a chevron that reflects its state. The mode explains the RSVP acronym through “one word at a time”.
+- RSVP shows the mode and book title in the masthead, with Back and RSVP settings. The word card shows the active chapter, centered anchor letter, guides, chapter word count and progress. The pace card uses 48 dp step buttons. Start/Pause sits above a visible chapter-position card with a slider, ten-word jumps and sentence navigation. Short, wide windows put the word and controls side by side. The content scrolls when the window is too short or text grows.
 - Quick type preview uses one line in 64 dp at normal phone sizes, 96 dp for large fonts/short windows; full settings use a 96 dp excerpt. Preview uses one line at large text sizes to avoid a clipped second line.
 - Matching book/chapter titles appear once in the reader; distinct chapters retain book context. Footnote spotlight uses a light 4 dp blur and 22% tint while keeping the source sentence sharp. Reading panel/page animations retain their existing timing and reduced-motion behavior.
 
@@ -78,6 +78,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 
 - The library masthead uses **MJReader** with a lavender MJ and keeps the add action at the trailing edge.
 - The default dark theme uses graphite with violet surfaces. Lavender is the initial accent when the user has no saved accent. Preserve the four explicit accents and all reading theme and layout settings. Paper, Dusk and Sepia retain their own reading palettes.
+- In the reader and in Theme & screen, reveal the new palette in a 300 ms expanding circle centered on the activated button or choice. Apply the palette immediately when Android animations are disabled.
 - Lavender-to-pink gradients mark the add button, selected library shortcut, selected destination and library progress when the graphite lavender palette is active. The reading canvas uses a solid background. Reading and navigation toolbars use centered outline icons, accessible names, tooltips and 48 dp targets.
 - Launch starts with graphite, gradient corner shapes, a small MJ mark and the **MJ Reader** wordmark. The gradient book assembles above the static mark. Readiness interrupts the entrance and starts the 160 ms reveal. Reduced motion skips both animations.
 
@@ -112,7 +113,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 
 ## Dialogs, settings and updates, 0.9.7
 
-- Choice dialogs use one rounded list with dividers and trailing marks for selected rows. Keep labels intact and expose selection to accessibility services. Open the table of contents with the current chapter in view. The close action stays above the scrolling list.
+- Choice dialogs keep labels intact and expose selection to accessibility services. Open the table of contents with the current chapter in view. The close action stays above the scrolling list.
 - Put settings section headings above their surfaces. A down chevron opens a choice dialog, and a right chevron opens a settings page.
 - Keep the installed version, update status and actions together. Release notes start collapsed. Keep automatic checks and the link to GitHub Releases accessible below.
 
@@ -128,7 +129,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - The Android MJWatch app defines the shared component proportions. MJReader uses its own existing semantic colors in every theme.
 - Use a 52 dp dock with 22 dp corners and an 8 dp horizontal inset. The active icon sits in a 60 × 32 dp tonal capsule. At 600 dp width and 320 dp height, use a leading rail with 48 dp actions, a faint divider and Settings near the bottom. Show the MJ mark from 480 dp high. Hide destination navigation while the keyboard is visible.
 - Use 20 dp shell gutters for content, 28 dp outlined search fields, 12 dp filter corners and 16 dp book and result cards. Library covers keep their 2:3 frame as the cell width changes. Give the current book its own section with title, author, saved percentage and progress.
-- Settings use titled surface groups with supporting values and dividers. Single-choice dialogs show leading radio marks. Keep the close action visible in a long list and return keyboard focus to the section row on Back.
+- Settings use titled surface groups with supporting values and dividers. Keep the close action visible in a long list and return keyboard focus to the section row on Back.
 - Keep reading controls visually quiet with the shared icon treatment. The RSVP word sits on its own surface and the primary playback action uses the accent. Short, wide windows put word and controls side by side.
 
 ## TV poster cards and motion
@@ -143,6 +144,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - В нижней навигации четыре иконки: библиотека, поиск, загрузки и настройки. Широкий экран использует рейку MJ с тонким разделителем.
 - Поиск и сортировка закреплены над библиотекой. Продолжение и личные книги предшествуют подборке. Корзина открывается через «Полки».
 - Open Library предоставляет подборки и сведения о произведениях, OPDS предоставляет издания и прямые ссылки. Язык и формат пользователь выбирает перед скачиванием.
+- На экране «Найти книги» обложки подборки листаются горизонтально и открывают сведения о книге. Горизонтальный жест внутри карусели прокручивает книги, а кнопка каталога OPDS находится под подборкой и жанрами.
 - В загрузках очередь, восстановление, скачивание, импорт, завершение и сбой видны текстом. Прогресс показывает байты, процент и оценку времени при известном размере.
 
 
@@ -151,7 +153,14 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Use a slow tonal sweep over content placeholders in library, discovery, OPDS, Downloads and Updates. Replace the track with actual transfer progress when the size becomes known. Disable the sweep with Android animations and keep placeholders out of the accessibility order.
 - Downloads keep the navigation and incoming transition in place when the list refreshes. Active transfers appear first. Each card distinguishes its stage, book details, byte count and available action.
 - Contents opens a bottom sheet with the book title, scrollable chapter rows and a check next to the current chapter. Chapter rows use a page icon and number and can grow with the system font.
-- A long press selects the touched word in the reading viewport. The handles adjust the range and the contextual bar offers Copy, Save quote and Translate. The bottom translation card keeps the selection and reading position visible and supports loading, a result and retry.
+- A long press selects the touched word in either reading layout. The handles adjust the range, and the contextual bar offers Copy, Save quote and Translate. Translation and quick typography use the shared sliding bottom sheet without dimming the reading viewport. Keep the close control above scrolling content. Place one official monochrome Google Translate badge under the result, using the variant for the active theme. Keep the selection in place while loading or retrying.
+
+## Library spacing and bottom sheets
+
+- Leave 8 dp between the library heading and visible filters, and 16 dp before the first book row. Show a cover-sized skeleton while a remote cover is queued or loading. Show the cover immediately when cached and use the standard artwork when a cover is unavailable.
+- In the library, reader and catalog, place app dialogs in bottom sheets with rounded top corners, a handle and a fixed close button. Give selected choices a tonal fill and a trailing check. The footnote card uses the same surface styling beside the highlighted sentence. The quick typography sheet leaves the reader undimmed. Update dialogs retain the update screen styling.
+- In Shelves, show the four reading filters first, then the Collections heading with its creation action and saved collections. Finish with a divided Trash row with a subtitle and chevron.
+- Open Shelves from the trailing action beside My library. Use an accent label and a down chevron with a transparent resting background, tonal press and hover feedback, and a visible focus outline. The touch target is at least 98 × 48 dp and grows with the label.
 
 ## Загрузки книг
 

@@ -197,7 +197,7 @@ public class UpdateActivity extends ComponentActivity {
             }
         } else if (!fixateTransfer()) closeTransfer();
         if (offerOnly && failed && resumed && transferDialog == null && !isFinishing()) {
-            transferDialog = new ReaderDialogs(this, theme).setTitle(tr("Обновление не установлено", "Update could not be installed"))
+            transferDialog = new ReaderDialogs(this, theme).centered().setTitle(tr("Обновление не установлено", "Update could not be installed"))
                     .setMessage(message).setNegativeButton(tr("Позже", "Later"), (d, which) -> finish())
                     .setPositiveButton(tr("Повторить загрузку", "Retry download"), (d, which) -> actDownloadAgain()).show();
             transferDialog.setOnCancelListener(d -> finish());
@@ -206,7 +206,7 @@ public class UpdateActivity extends ComponentActivity {
     private void showTransfer() {
         closeTransfer();
         dialogIsReady = ready;
-        ReaderDialogs dialog = new ReaderDialogs(this, theme);
+        ReaderDialogs dialog = new ReaderDialogs(this, theme).centered();
         if (ready) {
             dialog.setTitle(tr("Обновление готово", "Update ready"))
                     .setMessage(tr("MJReader %s готов к установке. Подтвердите её в Android.",
