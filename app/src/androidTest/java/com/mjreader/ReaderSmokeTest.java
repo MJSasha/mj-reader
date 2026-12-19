@@ -427,6 +427,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 .putString("bookmarks." + id, "[{\"offset\":3,\"excerpt\":\"book\",\"note\":\"quote\"}]").commit();
         MainActivity screen = startStableMain(context);
         try {
+            shelfSheetHeightCheck(screen, prefs);
             runOnMainSync(() -> ((EditText) field(screen, "librarySearch")).setText(book.title()));
             click(screen, "Shelves");
             clickSystem("Trash check collection");
@@ -471,6 +472,44 @@ public class ReaderSmokeTest extends Instrumentation {
             store.deletePermanently(book);
             prefs.edit().putString("last", previousLast).putString("options", previousOptions).apply();
         }
+    }
+    private void shelfSheetHeightCheck(MainActivity screen, android.content.SharedPreferences prefs) throws Exception {
+        var originalCollections = prefs.getStringSet("collections", null);
+        try {
+            prefs.edit().remove("collections").commit();
+            click(screen, "Shelves");
+            assertShelfSheetHeight(false);
+            clickSystem("Close");
+
+            var manyCollections = new java.util.HashSet<String>();
+            for (int i = 0; i < 20; i++) manyCollections.add("Shelf height check " + i);
+            prefs.edit().putStringSet("collections", manyCollections).commit();
+            click(screen, "Shelves");
+            assertShelfSheetHeight(true);
+            clickSystem("Close");
+        } finally {
+            prefs.edit().putStringSet("collections", originalCollections).commit();
+        }
+    }
+    private void assertShelfSheetHeight(boolean scrollable) {
+        runOnMainSync(() -> {
+            View panel = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
+                    .map(window -> window.<View>findViewWithTag("dialog-panel"))
+                    .filter(Objects::nonNull).findFirst().orElseThrow();
+            ScrollView viewport = panel.findViewWithTag("dialog-scroll");
+            View contents = viewport.getChildAt(0);
+            if (scrollable) {
+                if (!viewport.canScrollVertically(1))
+                    throw new AssertionError("A long Shelves list must scroll");
+                viewport.scrollTo(0, contents.getHeight());
+                if (viewport.canScrollVertically(1)
+                        || viewport.getScrollY() + viewport.getHeight() < contents.getHeight())
+                    throw new AssertionError("The end of the Shelves list must be reachable");
+            } else if (Math.abs(panel.getHeight() - panel.getPaddingBottom() - viewport.getBottom()) > 1
+                    || Math.abs(viewport.getHeight() - contents.getHeight()) > 1) {
+                throw new AssertionError("A short Shelves list must end at the panel's bottom padding");
+            }
+        });
     }
     private void seedDiscovery(Context context) throws Exception {
         String fixture = "{\"docs\":[{\"key\":\"/works/OL52267W\",\"title\":\"The Time Machine\",\"author_name\":[\"H. G. Wells\"],\"first_publish_year\":1895},"
@@ -575,7 +614,7 @@ public class ReaderSmokeTest extends Instrumentation {
         }
     }
     private void recommendationCarouselCheck(CatalogActivity activity) throws Exception {
-        float[] gesture = new float[4];
+        float[] gesture = new float[4], headingGesture = new float[4];
         runOnMainSync(() -> {
             View root = activity.getWindow().getDecorView();
             HorizontalScrollView carousel = root.findViewWithTag("recommendation-carousel");
@@ -594,6 +633,19 @@ public class ReaderSmokeTest extends Instrumentation {
             gesture[0] = position[0] + carousel.getWidth() * .78f;
             gesture[1] = position[1] + carousel.getHeight() * .35f;
             gesture[2] = -carousel.getWidth() * .55f;
+            View heading = root.findViewWithTag("recommendation-heading");
+            heading.getLocationOnScreen(position);
+            headingGesture[0] = gesture[0];
+            headingGesture[1] = position[1] + heading.getHeight() * .5f;
+            headingGesture[2] = gesture[2];
+        });
+        sendSwipe(headingGesture);
+        awaitDestination(activity, ReaderNavigation.Tab.SEARCH);
+        Thread.sleep(400);
+        runOnMainSync(() -> {
+            HorizontalScrollView carousel = activity.getWindow().getDecorView().findViewWithTag("recommendation-carousel");
+            if (carousel.getScrollX() <= 0) throw new AssertionError("A swipe on the heading must scroll the recommendations");
+            carousel.scrollTo(0, 0);
         });
         sendSwipe(gesture);
         awaitDestination(activity, ReaderNavigation.Tab.SEARCH);

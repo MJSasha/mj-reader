@@ -406,8 +406,7 @@ final class ReaderNavigation {
 
         private static boolean hitsHorizontalControl(View view, float x, float y, Rect bounds) {
             if (!view.isShown()) return false;
-            if (view instanceof EditText || view instanceof HorizontalScrollView
-                    && (view.canScrollHorizontally(-1) || view.canScrollHorizontally(1))) {
+            if (view instanceof EditText || view instanceof HorizontalScrollView) {
                 if (!view.getLocalVisibleRect(bounds)) return false;
                 int[] location = new int[2]; view.getLocationOnScreen(location);
                 bounds.offset(location[0], location[1]);

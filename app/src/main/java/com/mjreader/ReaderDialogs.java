@@ -27,7 +27,6 @@ final class ReaderDialogs {
     private BiConsumer<Integer, PointF> itemOriginClick;
     private int selectedItem = -1;
     private boolean dismissible = true, prominentAction, pinnedActions, centered, undimmed;
-    private int minimumHeight;
     private DialogInterface.OnMultiChoiceClickListener multiClick;
     private final Map<Integer, String> labels = new LinkedHashMap<>();
     private final Map<Integer, DialogInterface.OnClickListener> actions = new LinkedHashMap<>();
@@ -60,7 +59,6 @@ final class ReaderDialogs {
     ReaderDialogs pinActions() { pinnedActions = true; return this; }
     ReaderDialogs centered() { centered = true; return this; }
     ReaderDialogs undimmedSheet() { undimmed = true; return this; }
-    ReaderDialogs setMinimumHeight(int heightDp) { minimumHeight = heightDp; return this; }
     ReaderDialogs setPositiveButton(String text, DialogInterface.OnClickListener action) { return action(-1, text, action); }
     ReaderDialogs setNegativeButton(String text, DialogInterface.OnClickListener action) { return action(-2, text, action); }
     ReaderDialogs setNeutralButton(String text, DialogInterface.OnClickListener action) { return action(-3, text, action); }
@@ -97,10 +95,8 @@ final class ReaderDialogs {
                 page.setPadding(dp(inset), dp(bottomSheet ? 10 : 12), dp(inset), dp(16));
                 GradientDrawable panel = bottomSheet ? sheetSurface()
                         : shape(backdrop == null ? theme.surfaceHigh() : theme.surface(), backdrop == null ? 28 : 24);
-                if (bottomSheet) {
-                    page.setMinimumHeight(dp(minimumHeight));
-                    addSheetHandle(page);
-                } else if (backdrop != null) panel.setStroke(dp(1), sheetOutline());
+                if (bottomSheet) addSheetHandle(page);
+                else if (backdrop != null) panel.setStroke(dp(1), sheetOutline());
                 page.setBackground(panel);
                 LinearLayout header = new LinearLayout(context);
                 header.setGravity(Gravity.CENTER_VERTICAL); header.setBaselineAligned(false);

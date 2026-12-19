@@ -1018,7 +1018,7 @@ public class MainActivity extends Activity {
         LinearLayout body = column();
         AlertDialog sheet = dialogs().setTitle(tr("Полки", "Shelves"))
                 .setSubtitle(tr("Выберите, какие книги показать", "Choose which books to show"))
-                .setMinimumHeight(516).setView(body).create();
+                .setView(body).create();
         for (String shelf : List.of("all", "reading", "want", "done")) {
             body.addView(shelfChoice(filterLabel(shelf), shelfIcon(shelf), filter.equals(shelf), () -> {
                 sheet.dismiss();

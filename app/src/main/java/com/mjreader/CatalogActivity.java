@@ -508,7 +508,6 @@ public class CatalogActivity extends Activity {
             int week = (int) (System.currentTimeMillis() / (7 * 86_400_000L));
             OpenLibrary.Work featured = discoveryBooks.get(Math.floorMod(week, discoveryBooks.size()));
             pane.addView(workRow(featured, true), match()); gap(pane, 20);
-            pane.addView(sectionTitle(topicTitle(topic)), match()); gap(pane, 8);
             recommendationShelf(pane, featured);
         } else {
             pane.addView(sectionTitle(tr("Книги и авторы", "Books and authors")), match());
@@ -634,8 +633,21 @@ public class CatalogActivity extends Activity {
             shelf.addView(tile, new LinearLayout.LayoutParams(dp(width), -2));
         }
         if (shelf.getChildCount() == 0) return;
+        TextView heading = sectionTitle(topicTitle(topic));
+        heading.setTag("recommendation-heading");
+        FrameLayout section = new FrameLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                measureChild(heading, width, height);
+                int top = heading.getMeasuredHeight() + dp(8);
+                // The title stays fixed while the carousel receives swipes across the section.
+                if (shelf.getPaddingTop() != top) shelf.setPadding(0, top, 0, 0);
+                super.onMeasure(width, height);
+            }
+        };
         carousel.addView(shelf, new HorizontalScrollView.LayoutParams(-2, -2));
-        pane.addView(carousel, match());
+        section.addView(heading, new FrameLayout.LayoutParams(-1, -2));
+        section.addView(carousel, new FrameLayout.LayoutParams(-1, -2));
+        pane.addView(section, match());
         if (recommendationX != 0) carousel.post(() -> carousel.scrollTo(recommendationX, 0));
     }
     private void workPage(LinearLayout pane) {
