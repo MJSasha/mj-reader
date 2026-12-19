@@ -69,7 +69,7 @@ public class UpdateActivity extends ComponentActivity {
         } else {
             loadRelease();
             updatePage = new ReaderUpdatePage(this, theme, AppUpdates.version(this), AppUpdates.installedCode(this),
-                    this::checkNow, this::act, this::cancelDownload, this::actDownloadAgain,
+                    this::checkNow, this::act, this::cancelDownload,
                     this::allowNotifications, this::setAutomaticChecks);
             update();
         }
@@ -78,9 +78,8 @@ public class UpdateActivity extends ComponentActivity {
     }
     private void loadRelease() {
         release = AppUpdates.available(this);
-        if (AppUpdates.prefs(this).getLong("checked", 0) > 0)
-            message = release == null ? tr("Обновлений нет", "No updates available")
-                    : tr("Проверка завершена", "Update check complete");
+        message = release == null && AppUpdates.prefs(this).getLong("checked", 0) > 0
+                ? getString(dev.mjbase.ui.R.string.mj_update_current) : "";
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("manualTransfer", manualTransfer);
@@ -172,11 +171,9 @@ public class UpdateActivity extends ComponentActivity {
             boolean hasDownload = downloadId() >= 0;
             String primaryLabel = ready ? installLabel() : failed
                     ? tr("Повторить загрузку", "Retry download") : null;
-            String secondaryLabel = ready ? tr("Скачать заново", "Download again")
-                    : tr("Отменить загрузку", "Cancel download");
             updatePage.render(new ReaderUpdatePage.State(release, AppUpdates.prefs(this).getBoolean("automatic", true),
                     checking, busy, hasDownload, ready, failed, percent, bytes, verifying, etaLabel(), message, primaryLabel,
-                    secondaryLabel, !UpdateBackground.notificationsAllowed(this)));
+                    !UpdateBackground.notificationsAllowed(this)));
         }
         if (offerOnly && resumed && !isFinishing() && fixateTransfer() && release != null && !openCompletedOffer) {
             if (transferDialog == null || dialogIsReady != ready) showTransfer();
@@ -289,8 +286,7 @@ public class UpdateActivity extends ComponentActivity {
                     checking = false; busy = false; release = found;
                     if (clear) { ready = false; verifiedId = -1; }
                     if (downloadId() < 0) failed = false;
-                    message = found == null ? tr("Обновлений нет", "No updates available")
-                            : tr("Проверка завершена", "Update check complete");
+                    message = found == null ? getString(dev.mjbase.ui.R.string.mj_update_current) : "";
                     update();
                 });
             } catch (Exception e) {
@@ -427,16 +423,15 @@ public class UpdateActivity extends ComponentActivity {
                             verifying = true;
                             percent = 100;
                             bytes = done;
-                            message = tr("Проверяем APK и подпись…", "Verifying APK and signature…"); update();
+                            message = ""; update();
                         });
                         UpdateBackground.verifyCompleted(context, id);
                         if (AppUpdates.prefs(context).getLong("verified", -1) != id) throw new java.io.IOException("Unverified download");
                         complete = true;
-                        result = tr("APK проверен. Подтвердите установку в Android.", "APK verified. Confirm installation in Android.");
+                        result = "";
                     } else if (state == DownloadManager.STATUS_FAILED) { failure = true; result = tr("Загрузка не удалась. Попробуйте снова.", "Download failed. Please retry."); }
                     else if (state == DownloadManager.STATUS_PAUSED) result = tr("Загрузка ожидает сеть или повторную попытку…", "Waiting for a connection or retry…");
-                    else result = downloaded < 0 ? tr("Ожидаем загрузку…", "Waiting to download…")
-                            : tr("Загрузка: ", "Downloading: ") + downloaded + "%";
+                    else result = downloaded < 0 ? tr("Ожидаем загрузку…", "Waiting to download…") : "";
                 }
             } catch (Exception e) { failure = true; result = tr("Проверка обновления не пройдена. Повторите загрузку.", "Update verification failed. Download it again."); }
             String label = result; boolean verified = complete, rejected = failure; AppUpdates.Release selected = pending; int done = downloaded;

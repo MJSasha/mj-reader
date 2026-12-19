@@ -1,31 +1,37 @@
 package com.mjreader
 
-import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.viewinterop.AndroidView
 import dev.mjbase.ui.MjAction
 import dev.mjbase.ui.MjDefaults
 import dev.mjbase.ui.MjTheme
@@ -44,7 +50,6 @@ internal class ReaderUpdatePage(
     check: Runnable,
     primaryAction: Runnable,
     cancelDownload: Runnable,
-    downloadAgain: Runnable,
     notifications: Runnable,
     automatic: Consumer<Boolean>,
 ) {
@@ -62,7 +67,6 @@ internal class ReaderUpdatePage(
         val eta: String,
         val message: String,
         val primaryLabel: String?,
-        val secondaryLabel: String,
         val needsNotifications: Boolean,
     )
 
@@ -105,43 +109,28 @@ internal class ReaderUpdatePage(
                             }
                         },
                     ) { width ->
-                        val checkLabel = stringResource(MjResources.string.mj_update_check)
                         when {
-                            current.checking -> AndroidView(
-                                factory = { ReaderSkeleton(it, theme, ReaderSkeleton.Layout.TEXT) },
-                                modifier = width.fillMaxWidth().height(64.dp),
+                            current.checking -> MjAction(
+                                stringResource(MjResources.string.mj_update_checking), check::run, width, loading = true,
                             )
-                            downloading -> {
-                                if (current.progress < 0 || current.verifying) AndroidView(
-                                    factory = { ReaderSkeleton(it, theme, ReaderSkeleton.Layout.TRACK) },
-                                    modifier = width.height(8.dp),
-                                )
-                                else {
-                                    Text("${current.progress}%", style = MaterialTheme.typography.headlineMedium)
-                                    LinearProgressIndicator({ current.progress.coerceIn(0, 100) / 100f }, width.height(8.dp))
-                                }
-                                if (current.bytes >= 0 && release != null)
-                                    Text("${Formatter.formatShortFileSize(activity, current.bytes)} / ${Formatter.formatShortFileSize(activity, release.bytes)}")
-                                if (current.eta.isNotBlank()) Text(current.eta, style = MaterialTheme.typography.bodyMedium)
-                                Text(stringResource(if (current.verifying) MjResources.string.mj_update_verifying
-                                    else MjResources.string.mj_update_will_verify), style = MaterialTheme.typography.bodyMedium)
+                            downloading -> DownloadProgress(current, release, theme, width)
+                            release == null -> MjAction(
+                                stringResource(MjResources.string.mj_update_check), check::run, width, enabled = !current.busy,
+                            )
+                            else -> {
+                                if (current.ready) UpdateNote(stringResource(MjResources.string.mj_update_ready_body, release.name))
+                                MjAction(current.primaryLabel ?: stringResource(MjResources.string.mj_update_action),
+                                    primaryAction::run, width, enabled = !current.busy)
+                                UpdateNote(stringResource(MjResources.string.mj_update_android_confirmation))
                             }
-                            release == null -> MjAction(checkLabel, check::run, width, enabled = !current.busy)
-                            else -> MjAction(current.primaryLabel ?: stringResource(MjResources.string.mj_update_action),
-                                primaryAction::run, width, enabled = !current.busy)
                         }
-                        if (release != null && !current.checking && !downloading) {
-                            MjAction(checkLabel, check::run, width, secondary = true, enabled = !current.busy)
+                        if (!current.checking && current.message.isNotBlank()) {
+                            UpdateNote(current.message, error = current.failed)
                         }
-                        if (current.hasDownload) {
-                            val secondaryAction = if (current.ready) downloadAgain else cancelDownload
-                            MjAction(current.secondaryLabel, secondaryAction::run, width,
-                                secondary = true, enabled = !current.busy)
-                        }
-                        if (current.message.isNotBlank()) {
-                            Text(current.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (current.failed) palette.error else palette.onSurfaceVariant)
+                        if (current.hasDownload && !current.ready && !current.checking) {
+                            TextButton(cancelDownload::run, width.heightIn(min = 48.dp), enabled = !current.busy) {
+                                Text(stringResource(MjResources.string.mj_update_cancel), fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
@@ -152,4 +141,36 @@ internal class ReaderUpdatePage(
     fun render(value: State) {
         state = value
     }
+}
+
+@Composable
+private fun DownloadProgress(current: ReaderUpdatePage.State, release: MjRelease?, theme: ReaderOptions, width: Modifier) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (current.progress < 0 || current.verifying) {
+            AndroidView(factory = { ReaderSkeleton(it, theme, ReaderSkeleton.Layout.TRACK) }, modifier = width.height(8.dp))
+        } else {
+            val percent = current.progress.coerceIn(0, 100)
+            Text(stringResource(MjResources.string.mj_update_percent, percent),
+                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            LinearProgressIndicator(
+                progress = { percent / 100f }, modifier = width.height(8.dp).testTag("update-download-progress"),
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {},
+            )
+        }
+        if (current.bytes >= 0 && release != null) {
+            val mib = 1024.0 * 1024.0
+            Text(stringResource(MjResources.string.mj_update_progress_size, current.bytes / mib, release.bytes / mib))
+        }
+        if (current.eta.isNotBlank()) Text(current.eta)
+        Text(stringResource(if (current.verifying) MjResources.string.mj_update_verifying else MjResources.string.mj_update_will_verify),
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    }
+}
+
+@Composable
+private fun UpdateNote(message: String, error: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium,
+        color = if (error) colors.error else colors.onSurfaceVariant)
 }

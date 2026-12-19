@@ -127,13 +127,25 @@ final class UpdateCheck {
                 UpdateActivity active = screen; test.waitForIdleSync();
                 screenshot(context, "updates-" + theme);
                 var download = waitForUpdateAction(context.getString(dev.mjbase.ui.R.string.mj_update_action));
-                var checkNow = waitForUpdateAction(context.getString(dev.mjbase.ui.R.string.mj_update_check));
+                var window = test.getUiAutomation().getRootInActiveWindow();
                 android.graphics.Rect bounds = new android.graphics.Rect();
                 download.getBoundsInScreen(bounds);
-                if (bounds.height() < 48 * context.getResources().getDisplayMetrics().density || !checkNow.isVisibleToUser())
-                    throw new AssertionError("Update action / target size");
+                if (bounds.height() < 48 * context.getResources().getDisplayMetrics().density)
+                    throw new AssertionError("The update action has a 48 dp touch target");
+                if (!hasUpdateText(window, context.getString(dev.mjbase.ui.R.string.mj_update_android_confirmation)))
+                    throw new AssertionError("The available update explains Android installation confirmation");
+                if (findUpdateAction(window, null, context.getString(dev.mjbase.ui.R.string.mj_update_check)) != null)
+                    throw new AssertionError("The available update shows a single main action");
                 test.runOnMainSync(active::finish); screen = null; test.waitForIdleSync();
             }
+            prefs.edit().remove("release").putLong("checked", System.currentTimeMillis()).commit();
+            screen = (UpdateActivity) test.startActivitySync(new Intent(context, UpdateActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitForUpdateAction(context.getString(dev.mjbase.ui.R.string.mj_update_check));
+            var currentWindow = test.getUiAutomation().getRootInActiveWindow();
+            if (!hasUpdateText(currentWindow, context.getString(dev.mjbase.ui.R.string.mj_update_current)))
+                throw new AssertionError("An up-to-date installation keeps the check action and confirms its status");
+            UpdateActivity currentScreen = screen; test.runOnMainSync(currentScreen::finish); screen = null; test.waitForIdleSync();
+            prefs.edit().putString("release", update.json().toString()).commit();
             // A DownloadManager record survives closing the screen; a checksum-valid non-APK is still rejected.
             apk = AppUpdates.file(context, update); apk.getParentFile().mkdirs();
             byte[] bytes = "This is not an APK".getBytes(StandardCharsets.UTF_8);
@@ -235,6 +247,14 @@ final class UpdateCheck {
             Thread.sleep(50);
         }
         throw new AssertionError("Update action is unavailable: " + label);
+    }
+    private boolean hasUpdateText(AccessibilityNodeInfo node, String label) {
+        if (node == null) return false;
+        if (node.isVisibleToUser() && node.getText() != null && label.contentEquals(node.getText())) return true;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (hasUpdateText(node.getChild(i), label)) return true;
+        }
+        return false;
     }
     private AccessibilityNodeInfo findUpdateAction(AccessibilityNodeInfo node, AccessibilityNodeInfo action, String label) {
         if (node == null) return null;
