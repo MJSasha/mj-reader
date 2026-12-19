@@ -2012,77 +2012,64 @@ public class MainActivity extends Activity {
         return false;
     }
     private void paragraphActions(int offset) {
-        String text = current.text();
-        offset = Math.max(0, Math.min(text.length() - 1, offset));
+        Books.Book book = current;
+        if (book == null || book.text().isEmpty() || offset < 0) return;
+        String text = book.text();
+        offset = Math.min(text.length() - 1, offset);
         while (offset < text.length() - 1 && Character.isWhitespace(text.charAt(offset))) offset++;
-        int start = text.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+        int start = text.lastIndexOf('\n', offset - 1) + 1;
         int next = text.indexOf('\n', offset);
         int end = next < 0 ? text.length() : next;
         if (end <= start) return;
-        String quote = text.substring(start, end);
-        int excerptStart = Math.max(start, offset - 750);
-        int excerptEnd = Math.min(end, excerptStart + 1500);
+        int from = Math.max(start, offset - 240);
+        int to = Math.min(end, from + 600);
+        if (Character.isLowSurrogate(text.charAt(from))) from++;
+        if (to < end && Character.isLowSurrogate(text.charAt(to))) to--;
+        int excerptStart = from;
+        String sample = text.substring(from, to);
+        if (sample.isBlank()) return;
+        ReaderPassage excerpt = new ReaderPassage(this, options, sample, offset - from, ReaderText.language(sample));
         LinearLayout content = column();
-        TextView excerpt = label(text.substring(excerptStart, excerptEnd), 17, options.ink());
-        excerpt.setTextIsSelectable(true);
-        excerpt.setHighlightColor(options.selection());
-        excerpt.setTag("selectable-passage");
-        excerpt.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback() {
-            private static final int TRANSLATE = 1;
-            @Override public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) {
-                menu.add(android.view.Menu.NONE, TRANSLATE, 0, tr("Перевести", "Translate"))
-                        .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
-                return true;
-            }
-            @Override public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) { return false; }
-            @Override public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) {
-                if (item.getItemId() != TRANSLATE) return false;
-                String selection = selectedPassage(excerpt);
-                if (!selection.isBlank()) translatePassage(selection);
-                mode.finish();
-                return true;
-            }
-            @Override public void onDestroyActionMode(android.view.ActionMode mode) {}
-        });
-        content.addView(label(tr("Удерживайте слово и потяните границы выделения.",
-                "Touch and hold a word, then drag the selection handles."), 13, options.muted()));
+        content.addView(label(tr("Проведите пальцем по словам или измените границы выделения.",
+                "Drag across words or adjust the selection handles."), 13, options.muted()));
         gap(content, 8);
         content.addView(excerpt, matchWrap());
-        dialogs().setTitle(tr("Цитата из абзаца", "Paragraph quote")).setView(content)
-                .setPositiveButton(tr("Сохранить цитату", "Save quote"), (d, which) -> {
-                    int from = excerpt.getSelectionStart(), to = excerpt.getSelectionEnd();
-                    if (from >= 0 && to >= 0 && from != to)
-                        addBookmark(excerptStart + Math.min(from, to), excerptStart + Math.max(from, to));
-                    else addBookmark(start, end);
-                }).setNeutralButton(tr("Копировать", "Copy"), (d, which) -> {
-                    String selected = selectedPassage(excerpt);
-                    ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(
-                            ClipData.newPlainText(title(current), selected.isBlank() ? quote : selected));
-                    Toast.makeText(this, tr("Текст скопирован", "Text copied"), Toast.LENGTH_SHORT).show();
-                }).setNegativeButton(android.R.string.cancel, null).show();
+        dialogs().setTitle(tr("Выделение текста", "Select text")).setView(content)
+                .setProminentAction()
+                .setPositiveButton(tr("Перевести", "Translate"), (d, which) -> {
+                    String selection = excerpt.selected().strip();
+                    if (!selection.isEmpty()) translatePassage(book, selection);
+                }).setNeutralButton(tr("Копировать", "Copy"), (d, which) -> copyPassage(book, excerpt.selected()))
+                .setNegativeButton(tr("Сохранить цитату", "Save quote"), (d, which) -> {
+                    ReaderPassage.Range range = excerpt.range();
+                    if (current == book) addBookmark(excerptStart + range.start(), excerptStart + range.end());
+                }).show();
+        excerpt.requestFocus();
     }
-    private static String selectedPassage(TextView excerpt) {
-        int start = excerpt.getSelectionStart(), end = excerpt.getSelectionEnd();
-        if (start < 0 || end < 0 || end == start) return "";
-        return excerpt.getText().subSequence(Math.min(start, end), Math.max(start, end)).toString();
+    private void copyPassage(Books.Book book, String passage) {
+        ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(
+                ClipData.newPlainText(title(book), passage));
+        Toast.makeText(this, tr("Текст скопирован", "Text copied"), Toast.LENGTH_SHORT).show();
     }
-    private void translatePassage(String passage) {
-        try {
-            startActivity(new Intent(Intent.ACTION_TRANSLATE).putExtra(Intent.EXTRA_TEXT, passage).setType("text/plain"));
-        } catch (ActivityNotFoundException noTranslator) {
-            Uri address = Uri.parse("https://translate.google.com/").buildUpon().appendQueryParameter("sl", "auto")
-                    .appendQueryParameter("tl", getResources().getConfiguration().getLocales().get(0).getLanguage())
-                    .appendQueryParameter("text", passage).appendQueryParameter("op", "translate").build();
-            dialogs().setTitle(tr("Перевести в браузере?", "Translate in browser?"))
-                    .setMessage(tr("Выделенный текст будет отправлен в Google Переводчик.",
-                            "The selected text will be sent to Google Translate."))
+    private void translatePassage(Books.Book book, String passage) {
+        dialogs().setTitle(tr("Перевести в браузере", "Translate in browser"))
+                .setMessage(tr("Выберите язык перевода. Только выделенный фрагмент откроется в Google Переводчике.",
+                        "Choose a language. Only the selected text will open in Google Translate."))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton(tr("На английский", "Into English"), (dialog, which) -> openTranslation(book, passage, "en"))
+                .setPositiveButton(tr("На русский", "Into Russian"), (dialog, which) -> openTranslation(book, passage, "ru"))
+                .show();
+    }
+    private void openTranslation(Books.Book book, String passage, String target) {
+        Uri address = Uri.parse("https://translate.google.com/").buildUpon().appendQueryParameter("sl", "auto")
+                .appendQueryParameter("tl", target).appendQueryParameter("text", passage)
+                .appendQueryParameter("op", "translate").build();
+        try { startActivity(new Intent(Intent.ACTION_VIEW, address).addCategory(Intent.CATEGORY_BROWSABLE)); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            dialogs().setTitle(tr("Браузер недоступен", "No browser available"))
+                    .setMessage(tr("Можно скопировать выделенный текст.", "You can copy the selected text."))
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(tr("Открыть", "Open"), (dialog, which) -> {
-                        try { startActivity(new Intent(Intent.ACTION_VIEW, address)); }
-                        catch (ActivityNotFoundException noBrowser) {
-                            Toast.makeText(this, tr("Браузер недоступен", "No browser available"), Toast.LENGTH_SHORT).show();
-                        }
-                    }).show();
+                    .setPositiveButton(tr("Копировать", "Copy"), (dialog, which) -> copyPassage(book, passage)).show();
         }
     }
     private SeekBar textSizeControl(LinearLayout parent, QuickTextDrag drag) {
@@ -2767,6 +2754,12 @@ public class MainActivity extends Activity {
         focusView = new FocusView();
         wordPanel.addView(focusView, new LinearLayout.LayoutParams(-1, dp(sideBySide ? 132 : config.screenHeightDp >= 760 ? 232 : 160)));
         focusView.setOnClickListener(v -> setFullscreen(!fullscreen));
+        focusView.setOnLongClickListener(v -> {
+            if (reading.words.isEmpty()) return false;
+            pause();
+            paragraphActions(reading.offsets.get(position));
+            return true;
+        });
         contextLabel = label("", 15, options.muted());
         contextLabel.setGravity(Gravity.CENTER);
         wordPanel.addView(contextLabel);
