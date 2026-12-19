@@ -1925,6 +1925,7 @@ public class ReaderSmokeTest extends Instrumentation {
         try {
             for (int scale : new int[]{1, 0}) {
                 shell("settings put global animator_duration_scale " + scale);
+                awaitAnimatorState(scale != 0);
                 MainActivity activity = startStableMain(context);
                 try {
                     View library = (View) field(activity, "root");
@@ -2323,6 +2324,7 @@ public class ReaderSmokeTest extends Instrumentation {
             // Large text, paper theme, short landscape and reduced motion.
             for (String size : new String[]{"430x932", "740x360"}) {
                 shell("wm size " + size); shell("settings put system font_scale 2.0"); shell("settings put global animator_duration_scale 0");
+                awaitAnimatorState(false);
                 prefs.edit().putString("options", "{\"pages\":true,\"theme\":2,\"size\":21}").putInt("anchor." + book.id(), 0).commit();
                 screen = startStableMain(context, true);
                 awaitField(screen, "librarySearch"); MainActivity large = screen;
@@ -2362,10 +2364,13 @@ public class ReaderSmokeTest extends Instrumentation {
                 capture("pages-large-light-" + size);
                 int nextPage = pages.end();
                 float distance = 56 * large.getResources().getDisplayMetrics().density / pages.getWidth();
-                swipeReading(large, .6f, .5f, .6f - distance, .5f, 1500);
+                // Cross touch slop on the first move, then continue slowly to avoid a long press.
+                swipeReading(large, .6f, .5f, .6f - distance, .5f, 1500, 12, .3f);
                 pages = awaitPages(large);
                 if (field(pages, "pageTurn") != null || pages.start() != nextPage)
-                    throw new AssertionError("A slow swipe must switch pages immediately in reduced motion");
+                    throw new AssertionError("A slow swipe must switch pages immediately in reduced motion at " + size
+                            + ": expected " + nextPage + ", found " + pages.start()
+                            + ", selection=" + (field(large, "readingSelection") != null));
                 runOnMainSync(large::finish); screen = null;
             }
         } finally {
@@ -2581,12 +2586,16 @@ public class ReaderSmokeTest extends Instrumentation {
         swipeReading(activity, fromX, fromY, toX, toY, duration, 12);
     }
     private void swipeReading(MainActivity activity, float fromX, float fromY, float toX, float toY, int duration, int steps) {
+        swipeReading(activity, fromX, fromY, toX, toY, duration, steps, 0);
+    }
+    private void swipeReading(MainActivity activity, float fromX, float fromY, float toX, float toY,
+                              int duration, int steps, float initialDragFraction) {
         int[] bounds = readingViewport(activity);
         long down = android.os.SystemClock.uptimeMillis();
         for (int step = 0; step <= steps; step++) {
             long time = down + duration * step / steps;
             android.os.SystemClock.sleep(Math.max(0, time - android.os.SystemClock.uptimeMillis()));
-            float fraction = (float) step / steps;
+            float fraction = step == 0 ? 0 : initialDragFraction + (1 - initialDragFraction) * step / steps;
             float x = bounds[0] + bounds[2] * (fromX + (toX - fromX) * fraction);
             float y = bounds[1] + bounds[3] * (fromY + (toY - fromY) * fraction);
             int action = step == 0 ? MotionEvent.ACTION_DOWN : step == steps ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
