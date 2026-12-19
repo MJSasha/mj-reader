@@ -43,7 +43,20 @@ final class OpenLibrary {
         String query = raw.strip();
         if (query.isEmpty() || query.length() > 200) return List.of();
         String parameter = switch (scope) { case ALL -> "q"; case TITLE -> "title"; case AUTHOR -> "author"; };
-        return search(searchUri(locale).appendQueryParameter(parameter, query).appendQueryParameter("limit", "16").toString());
+        Locale preferred = queryLocale(query, locale);
+        boolean russian = preferred.getLanguage().equals("ru");
+        String fields = russian ? FIELDS + ",editions,editions.title,editions.language" : FIELDS;
+        String address = searchUri(preferred).appendQueryParameter("fields", fields)
+                .appendQueryParameter(parameter, query).appendQueryParameter("limit", "16").toString();
+        return search(address, russian);
+    }
+
+    static Locale queryLocale(String query, Locale fallback) {
+        return hasCyrillic(query) ? Locale.forLanguageTag("ru") : fallback;
+    }
+
+    private static boolean hasCyrillic(String value) {
+        return value.codePoints().anyMatch(code -> Character.UnicodeScript.of(code) == Character.UnicodeScript.CYRILLIC);
     }
 
     static List<Work> recommendations(SharedPreferences prefs, Topic topic, Locale locale) throws Exception {
@@ -53,7 +66,7 @@ final class OpenLibrary {
         List<Work> previous = cachedWorks(saved);
         if (!previous.isEmpty() && age >= 0 && age < DAY) return previous;
         try {
-            String address = searchUri(locale).appendQueryParameter("subject", topic.subject)
+            String address = searchUri(locale).appendQueryParameter("fields", FIELDS).appendQueryParameter("subject", topic.subject)
                     .appendQueryParameter("sort", "rating").appendQueryParameter("limit", "8").toString();
             JSONObject response = get(address);
             List<Work> result = works(response);
@@ -79,16 +92,16 @@ final class OpenLibrary {
     }
 
     private static Uri.Builder searchUri(Locale locale) {
-        return Uri.parse(HOST + "/search.json").buildUpon().appendQueryParameter("fields", FIELDS)
+        return Uri.parse(HOST + "/search.json").buildUpon()
                 .appendQueryParameter("lang", locale.getLanguage());
     }
 
-    private static List<Work> search(String address) throws Exception {
+    private static List<Work> search(String address, boolean russian) throws Exception {
         synchronized (searches) {
             List<Work> cached = searches.get(address);
             if (cached != null) return cached;
         }
-        List<Work> result = works(get(address));
+        List<Work> result = works(get(address), russian);
         synchronized (searches) {
             searches.put(address, result);
             if (searches.size() > 16) searches.remove(searches.keySet().iterator().next());
@@ -102,7 +115,9 @@ final class OpenLibrary {
         catch (JSONException invalid) { return List.of(); }
     }
 
-    static List<Work> works(JSONObject value) throws JSONException {
+    static List<Work> works(JSONObject value) throws JSONException { return works(value, false); }
+
+    static List<Work> works(JSONObject value, boolean russian) throws JSONException {
         JSONArray docs = value.getJSONArray("docs");
         List<Work> books = new ArrayList<>();
         for (int i = 0; i < Math.min(docs.length(), 20); i++) {
@@ -110,6 +125,15 @@ final class OpenLibrary {
             if (row == null) continue;
             String key = row.optString("key").replaceFirst("^/works/", "");
             String title = clean(row, "title", 240);
+            if (russian && !hasCyrillic(title)) {
+                JSONObject editions = row.optJSONObject("editions");
+                JSONArray matches = editions == null ? null : editions.optJSONArray("docs");
+                JSONObject edition = matches == null ? null : matches.optJSONObject(0);
+                JSONArray languages = edition == null ? null : edition.optJSONArray("language");
+                String local = edition == null ? "" : clean(edition, "title", 240);
+                if (languages != null && languages.length() == 1 && languages.optString(0).equals("rus")
+                        && hasCyrillic(local)) title = local;
+            }
             if (!key.matches("OL[0-9]+W") || title.isEmpty()) continue;
             JSONArray authors = row.optJSONArray("author_name");
             String author = authors == null ? "" : authors.optString(0, "").strip();

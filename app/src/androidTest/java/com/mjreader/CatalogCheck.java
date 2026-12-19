@@ -151,6 +151,47 @@ final class CatalogCheck {
             String xxe = "<!DOCTYPE feed [<!ENTITY x SYSTEM 'file:///data/local/tmp/secret'>]><feed xmlns='http://www.w3.org/2005/Atom'><title>&x;</title></feed>";
             try { Flibusta.parse(xxe.getBytes(StandardCharsets.UTF_8), origin); throw new AssertionError("DTD entities accepted"); } catch (IOException expected) { }
             context.getSharedPreferences("reader", 0).edit().putString("catalog", origin + "/good/opds").commit();
+            // Drive the exact transition from a Russian discovery card to an advertised OPDS format.
+            Intent discoveryIntent = new Intent(context, CatalogActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                    .putExtra(CatalogActivity.EXTRA_DISCOVERY, true);
+            var prefs = context.getSharedPreferences("reader", 0);
+            boolean asked = prefs.getBoolean("catalog.notificationsRequested", false);
+            prefs.edit().putBoolean("catalog.notificationsRequested", true).commit();
+            CatalogActivity bridge = (CatalogActivity) test.startActivitySync(discoveryIntent);
+            try {
+                test.runOnMainSync(() -> {
+                    try {
+                        var work = CatalogActivity.class.getDeclaredField("work");
+                        work.setAccessible(true);
+                        work.set(bridge, new OpenLibrary.Work("OL16809803W", "Щегол", "Донна Тартт", 2013, 0));
+                        invoke(bridge, "render", new Class[]{});
+                        invoke(bridge, "openOpds", new Class[]{boolean.class}, true);
+                    } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+                });
+                awaitUi(bridge);
+                @SuppressWarnings("unchecked")
+                List<Flibusta.Entry> found = (List<Flibusta.Entry>) field(bridge, "entries");
+                Flibusta.Entry match = found.stream().filter(entry -> entry.title().equals("Щегол")).findFirst().orElseThrow();
+                Flibusta.Entry choice = CatalogActivity.editionFormats(match, "txt").get(0);
+                View[] stage = {null};
+                test.runOnMainSync(() -> {
+                    invoke(bridge, "download", new Class[]{Flibusta.Entry.class}, choice);
+                    stage[0] = (View) uncheckedField(bridge, "root");
+                    require(stage[0].findViewWithTag(ReaderNavigation.TAG) != null,
+                            "Transition from OPDS edition keeps the Downloads dock");
+                });
+                String id = waitJob(choice.url()); jobs.add(id);
+                JSONObject done = waitState(id, "complete", 15000); imported.add(done.getString("book"));
+                require(new Books(context).list().stream().anyMatch(book -> book.id().equals(done.optString("book"))
+                        && book.text().equals("Original Russian search fixture. Книжный тест.")),
+                        "Exactly the selected Russian edition is downloaded and imported");
+                test.runOnMainSync(() -> require(uncheckedField(bridge, "root") == stage[0],
+                        "First download snapshot and transfer completion keep the animated shell"));
+            } finally {
+                test.runOnMainSync(bridge::finish);
+                prefs.edit().putBoolean("catalog.notificationsRequested", asked).commit();
+            }
             for (int theme : new int[]{0, 2}) {
                 context.getSharedPreferences("reader", 0).edit().putString("options", "{\"theme\":" + theme + "}").commit();
                 CatalogActivity screen = (CatalogActivity) test.startActivitySync(new Intent(context, CatalogActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -367,6 +408,15 @@ final class CatalogCheck {
             if (path.equals("/good/opds/unavailable")) status = 404;
             if (path.contains("page=2") && path.startsWith("/good/") && failNextPage.getAndSet(false)) status = 404;
             byte[] data = path.equals("/broken.txt") ? "The lighthouse transfer recovered.".getBytes(StandardCharsets.UTF_8) : path.equals("/book.fb2") ? fb2() : path.equals("/book.epub") ? epub : path.equals("/slow.txt") ? slow : feed(origin, path.contains("page=2")).getBytes(StandardCharsets.UTF_8);
+            if (path.startsWith("/good/opds/search?searchType=books&searchTerm=")
+                    && java.net.URLDecoder.decode(path.substring(path.indexOf("searchTerm=") + 11), StandardCharsets.UTF_8).equals("Щегол")) {
+                data = ("<feed xmlns='http://www.w3.org/2005/Atom'><title>Russian fixture</title><entry>"
+                        + "<title>Щегол</title><author><name>Донна Тартт</name></author>"
+                        + "<link rel='http://opds-spec.org/acquisition' type='text/plain' href='/goldfinch-fixture.txt'/>"
+                        + "</entry></feed>").getBytes(StandardCharsets.UTF_8);
+            }
+            if (path.equals("/goldfinch-fixture.txt"))
+                data = "Original Russian search fixture. Книжный тест.".getBytes(StandardCharsets.UTF_8);
             if (path.equals("/catalog-cover.png")) {
                 Bitmap poster = Bitmap.createBitmap(80, 120, Bitmap.Config.ARGB_8888);
                 poster.eraseColor(0xff805bc0);

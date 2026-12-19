@@ -473,33 +473,20 @@ public class MainActivity extends Activity {
     private void loadingScreen(String title, String detail) {
         LinearLayout content = column();
         content.setGravity(Gravity.CENTER);
-        content.addView(new LoadingRing(), new LinearLayout.LayoutParams(dp(56), dp(56)));
-        gap(content, 24);
         TextView heading = label(title, 24, options.ink());
         heading.setGravity(Gravity.CENTER);
         content.addView(heading);
-        gap(content, 12);
+        gap(content, 8);
         TextView status = label(detail, 14, options.muted());
         status.setGravity(Gravity.CENTER);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content.addView(status);
+        gap(content, 20);
+        ReaderSkeleton skeleton = new ReaderSkeleton(this, options,
+                current == null ? ReaderSkeleton.Layout.BOOK : ReaderSkeleton.Layout.TEXT);
+        skeleton.setTag("reader-loading-skeleton");
+        content.addView(skeleton, new LinearLayout.LayoutParams(dp(220), dp(76)));
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-    }
-    private class LoadingRing extends View {
-        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final long started = android.os.SystemClock.uptimeMillis();
-        LoadingRing() { super(MainActivity.this); setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); }
-        @Override protected void onDraw(Canvas canvas) {
-            float inset = dp(4);
-            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(dp(3)); paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(options.muted()); paint.setAlpha(45);
-            canvas.drawOval(inset, inset, getWidth() - inset, getHeight() - inset, paint);
-            paint.setColor(options.accent()); paint.setAlpha(255);
-            boolean animate = android.animation.ValueAnimator.areAnimatorsEnabled();
-            float angle = animate ? (android.os.SystemClock.uptimeMillis() - started) % 1100 * 360f / 1100 : -90;
-            canvas.drawArc(inset, inset, getWidth() - inset, getHeight() - inset, angle, 230, false, paint);
-            if (animate && isShown()) postInvalidateOnAnimation();
-        }
     }
     private void automaticUpdates() {
         queueUpdateOffer();
@@ -703,11 +690,11 @@ public class MainActivity extends Activity {
         }));
         importStatus = null;
         if (importing) {
-            LinearLayout status = row();
-            status.addView(new LoadingRing(), new LinearLayout.LayoutParams(dp(32), dp(32)));
-            space(status);
+            LinearLayout status = column();
             importStatus = label(tr("Обрабатываем файлы…", "Processing files…"), 14, options.muted());
-            status.addView(importStatus, weight());
+            importStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            status.addView(importStatus, matchWrap());
+            gap(status, 6); ReaderSkeleton.add(status, options, ReaderSkeleton.Layout.TRACK, 4);
             body.addView(status, matchWrap()); gap(body, 8);
         }
         if (!filter.equals("trash"))
@@ -759,6 +746,11 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         featuredSection.addView(title);
         gap(featuredSection, 6);
+        if (featuredBooks == null && !featuredFailed) {
+            ReaderSkeleton.add(featuredSection, options, ReaderSkeleton.Layout.SHELF, 170);
+            gap(featuredSection, 12);
+            return;
+        }
         if (featuredBooks == null || featuredBooks.isEmpty()) {
             Button action = libraryCategory(tr("Найти книги", "Find books"), "globe", () -> showCatalog(false, null));
             featuredSection.addView(action, matchWrap());
@@ -2028,13 +2020,70 @@ public class MainActivity extends Activity {
         int end = next < 0 ? text.length() : next;
         if (end <= start) return;
         String quote = text.substring(start, end);
-        dialogs().setTitle(tr("Цитата из абзаца", "Paragraph quote"))
-                .setMessage(quote.length() > 600 ? quote.substring(0, 600) + "…" : quote)
-                .setPositiveButton(tr("Сохранить цитату", "Save quote"), (d, which) -> addBookmark(start, end))
-                .setNeutralButton(tr("Копировать", "Copy"), (d, which) -> {
-                    ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(title(current), quote));
-                    Toast.makeText(this, tr("Абзац скопирован", "Paragraph copied"), Toast.LENGTH_SHORT).show();
+        int excerptStart = Math.max(start, offset - 750);
+        int excerptEnd = Math.min(end, excerptStart + 1500);
+        LinearLayout content = column();
+        TextView excerpt = label(text.substring(excerptStart, excerptEnd), 17, options.ink());
+        excerpt.setTextIsSelectable(true);
+        excerpt.setHighlightColor(options.selection());
+        excerpt.setTag("selectable-passage");
+        excerpt.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback() {
+            private static final int TRANSLATE = 1;
+            @Override public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+                menu.add(android.view.Menu.NONE, TRANSLATE, 0, tr("Перевести", "Translate"))
+                        .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+                return true;
+            }
+            @Override public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) { return false; }
+            @Override public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) {
+                if (item.getItemId() != TRANSLATE) return false;
+                String selection = selectedPassage(excerpt);
+                if (!selection.isBlank()) translatePassage(selection);
+                mode.finish();
+                return true;
+            }
+            @Override public void onDestroyActionMode(android.view.ActionMode mode) {}
+        });
+        content.addView(label(tr("Удерживайте слово и потяните границы выделения.",
+                "Touch and hold a word, then drag the selection handles."), 13, options.muted()));
+        gap(content, 8);
+        content.addView(excerpt, matchWrap());
+        dialogs().setTitle(tr("Цитата из абзаца", "Paragraph quote")).setView(content)
+                .setPositiveButton(tr("Сохранить цитату", "Save quote"), (d, which) -> {
+                    int from = excerpt.getSelectionStart(), to = excerpt.getSelectionEnd();
+                    if (from >= 0 && to >= 0 && from != to)
+                        addBookmark(excerptStart + Math.min(from, to), excerptStart + Math.max(from, to));
+                    else addBookmark(start, end);
+                }).setNeutralButton(tr("Копировать", "Copy"), (d, which) -> {
+                    String selected = selectedPassage(excerpt);
+                    ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(
+                            ClipData.newPlainText(title(current), selected.isBlank() ? quote : selected));
+                    Toast.makeText(this, tr("Текст скопирован", "Text copied"), Toast.LENGTH_SHORT).show();
                 }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+    private static String selectedPassage(TextView excerpt) {
+        int start = excerpt.getSelectionStart(), end = excerpt.getSelectionEnd();
+        if (start < 0 || end < 0 || end == start) return "";
+        return excerpt.getText().subSequence(Math.min(start, end), Math.max(start, end)).toString();
+    }
+    private void translatePassage(String passage) {
+        try {
+            startActivity(new Intent(Intent.ACTION_TRANSLATE).putExtra(Intent.EXTRA_TEXT, passage).setType("text/plain"));
+        } catch (ActivityNotFoundException noTranslator) {
+            Uri address = Uri.parse("https://translate.google.com/").buildUpon().appendQueryParameter("sl", "auto")
+                    .appendQueryParameter("tl", getResources().getConfiguration().getLocales().get(0).getLanguage())
+                    .appendQueryParameter("text", passage).appendQueryParameter("op", "translate").build();
+            dialogs().setTitle(tr("Перевести в браузере?", "Translate in browser?"))
+                    .setMessage(tr("Выделенный текст будет отправлен в Google Переводчик.",
+                            "The selected text will be sent to Google Translate."))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(tr("Открыть", "Open"), (dialog, which) -> {
+                        try { startActivity(new Intent(Intent.ACTION_VIEW, address)); }
+                        catch (ActivityNotFoundException noBrowser) {
+                            Toast.makeText(this, tr("Браузер недоступен", "No browser available"), Toast.LENGTH_SHORT).show();
+                        }
+                    }).show();
+        }
     }
     private SeekBar textSizeControl(LinearLayout parent, QuickTextDrag drag) {
         boolean quick = drag != null;
@@ -2463,9 +2512,114 @@ public class MainActivity extends Activity {
         reader();
     }
     private void contents() {
-        String[] titles = current.chapters().stream().map(Books.Chapter::title).toArray(String[]::new);
-        dialogs().setTitle(tr("Оглавление", "Contents")).setItems(titles, chapterIndex(),
-                (d, index) -> jump(current.chapters().get(index).offset())).setNegativeButton(android.R.string.cancel, null).show();
+        Books.Book book = current;
+        List<Books.Chapter> chapters = book.chapters();
+        int selected = chapterIndex();
+        Dialog sheet = new Dialog(this);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout panel = column();
+        panel.setTag("chapter-sheet");
+        GradientDrawable background = shape(options.surface(), 24);
+        background.setStroke(dp(1), options.outline());
+        panel.setBackground(background);
+        panel.setPadding(dp(20), dp(10), dp(20), dp(18));
+        View handle = new View(this);
+        handle.setBackground(shape(options.muted(), 2));
+        handle.setAlpha(.50f);
+        LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(dp(32), dp(4));
+        grip.gravity = Gravity.CENTER_HORIZONTAL;
+        panel.addView(handle, grip);
+        gap(panel, 5);
+        LinearLayout heading = row();
+        LinearLayout names = column();
+        TextView title = label(tr("Оглавление", "Contents"), 22, options.ink());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        names.addView(title);
+        TextView subtitle = label(title(book), 12, options.muted());
+        subtitle.setMaxLines(2);
+        subtitle.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(subtitle);
+        heading.addView(names, weight());
+        heading.addView(ReaderNavigation.readingItem(this, options, tr("Закрыть", "Close"), "close", sheet::dismiss),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+        panel.addView(heading, matchWrap());
+        gap(panel, 10);
+        ListView list = new ListView(this);
+        list.setDivider(new ColorDrawable(options.outline()));
+        list.setDividerHeight(dp(1));
+        list.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        list.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return chapters.size(); }
+            @Override public Books.Chapter getItem(int index) { return chapters.get(index); }
+            @Override public long getItemId(int index) { return index; }
+            @Override public View getView(int index, View recycled, ViewGroup parent) {
+                boolean active = index == selected;
+                LinearLayout line = row();
+                line.setPaddingRelative(dp(12), dp(6), dp(12), dp(6));
+                line.setMinimumHeight(dp(56));
+                line.setBackground(options.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
+                ImageView icon = new ImageView(MainActivity.this);
+                icon.setImageDrawable(new ReaderIcon(MainActivity.this, "page", options.accent()));
+                icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                line.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
+                space(line);
+                LinearLayout caption = column();
+                TextView name = label(getItem(index).title(), 14, options.ink());
+                name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                caption.addView(name);
+                TextView number = label(tr("Глава ", "Chapter ") + (index + 1)
+                        + (active ? tr(" · текущая", " · current") : ""), 12, options.muted());
+                caption.addView(number);
+                line.addView(caption, weight());
+                if (active) {
+                    space(line);
+                    ImageView check = new ImageView(MainActivity.this);
+                    check.setImageDrawable(new ReaderIcon(MainActivity.this, "check", options.accent()));
+                    check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                    line.addView(check, new LinearLayout.LayoutParams(dp(20), dp(20)));
+                    line.setTag("current-chapter");
+                }
+                return line;
+            }
+        });
+        list.setOnItemClickListener((parent, view, index, id) -> {
+            sheet.dismiss();
+            if (current == book) jump(chapters.get(index).offset());
+        });
+        panel.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        sheet.setContentView(panel);
+        Window window = sheet.getWindow();
+        if (window != null) {
+            window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(.52f);
+            window.setWindowAnimations(0);
+            if (Build.VERSION.SDK_INT >= 30) {
+                window.setDecorFitsSystemWindows(false);
+                window.setNavigationBarColor(Color.TRANSPARENT);
+                panel.setOnApplyWindowInsetsListener((view, insets) -> {
+                    var bars = insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.displayCutout());
+                    view.setPadding(dp(20) + bars.left, dp(10), dp(20) + bars.right, Math.max(dp(18), bars.bottom));
+                    return insets;
+                });
+                WindowInsetsController bars = window.getInsetsController();
+                if (bars != null) bars.setSystemBarsAppearance(
+                        options.light() ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0,
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        }
+        sheet.show();
+        if (window != null) {
+            var config = getResources().getConfiguration();
+            window.setLayout(config.screenWidthDp >= 600 ? dp(560) : -1, dp(Math.min(488, config.screenHeightDp - 24)));
+        }
+        if (selected > 0) list.setSelection(Math.max(0, selected - 1));
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            panel.setTranslationY(dp(32));
+            panel.animate().translationY(0).setDuration(200).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
     }
     private void searchBook() {
         LinearLayout content = column();

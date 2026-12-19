@@ -144,3 +144,11 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Поиск и сортировка закреплены над библиотекой. Продолжение и личные книги предшествуют подборке. Корзина открывается через «Полки».
 - Open Library предоставляет подборки и сведения о произведениях, OPDS предоставляет издания и прямые ссылки. Язык и формат пользователь выбирает перед скачиванием.
 - В загрузках очередь, восстановление, скачивание, импорт, завершение и сбой видны текстом. Прогресс показывает байты, процент и оценку времени при известном размере.
+
+
+## 0.11.1
+
+- Use a slow tonal sweep over content placeholders in library, discovery, OPDS, Downloads and Updates. Replace the track with actual transfer progress when the size becomes known. Disable the sweep with Android animations and keep placeholders out of the accessibility order.
+- Downloads keep the navigation and incoming transition in place when the list refreshes. Active transfers appear first. Each card distinguishes its stage, book details, byte count and available action.
+- Contents opens a bottom sheet with the book title, scrollable chapter rows and a check next to the current chapter. Chapter rows use a page icon and number and can grow with the system font.
+- Long-press a passage in either reading layout to select words with native handles. The selection toolbar offers translation.

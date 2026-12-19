@@ -22,6 +22,7 @@ public class UpdateActivity extends ComponentActivity {
     private AlertDialog transferDialog;
     private TextView transferPercent, transferBytes, transferStatus, transferEta;
     private ProgressBar transferProgress;
+    private ReaderSkeleton transferSkeleton;
     private boolean dialogIsReady;
     private AppUpdates.Release release;
     private String message = "";
@@ -180,9 +181,13 @@ public class UpdateActivity extends ComponentActivity {
         if (offerOnly && resumed && !isFinishing() && fixateTransfer() && release != null && !openCompletedOffer) {
             if (transferDialog == null || dialogIsReady != ready) showTransfer();
             if (!ready) {
+                boolean known = percent >= 0 && !verifying;
+                transferPercent.setVisibility(known ? View.VISIBLE : View.GONE);
                 transferPercent.setText(Math.max(0, percent) + "%");
+                transferProgress.setVisibility(known ? View.VISIBLE : View.GONE);
+                transferSkeleton.setVisibility(known ? View.GONE : View.VISIBLE);
                 transferProgress.setProgress(Math.max(0, percent));
-                transferProgress.setIndeterminate(percent < 0);
+                transferBytes.setVisibility(bytes >= 0 ? View.VISIBLE : View.GONE);
                 transferBytes.setText(Formatter.formatShortFileSize(this, Math.max(0, bytes)) + " / "
                         + Formatter.formatShortFileSize(this, release.size()));
                 transferEta.setText(etaLabel());
@@ -224,6 +229,7 @@ public class UpdateActivity extends ComponentActivity {
             transferProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(theme.accent()));
             transferProgress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(theme.background()));
             content.addView(transferProgress, new LinearLayout.LayoutParams(-1, dp(8)));
+            transferSkeleton = ReaderSkeleton.add(content, theme, ReaderSkeleton.Layout.TRACK, 8);
             gap(content, 12);
             transferBytes = text("", 14, theme.muted()); content.addView(transferBytes);
             transferEta = text("", 14, theme.muted()); content.addView(transferEta);

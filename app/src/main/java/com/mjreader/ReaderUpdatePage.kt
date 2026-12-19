@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -105,10 +107,15 @@ internal class ReaderUpdatePage(
                     ) { width ->
                         val checkLabel = stringResource(MjResources.string.mj_update_check)
                         when {
-                            current.checking -> MjAction(stringResource(MjResources.string.mj_update_checking),
-                                {}, width, loading = true)
+                            current.checking -> AndroidView(
+                                factory = { ReaderSkeleton(it, theme, ReaderSkeleton.Layout.TEXT) },
+                                modifier = width.fillMaxWidth().height(64.dp),
+                            )
                             downloading -> {
-                                if (current.progress < 0) LinearProgressIndicator(width.height(8.dp))
+                                if (current.progress < 0 || current.verifying) AndroidView(
+                                    factory = { ReaderSkeleton(it, theme, ReaderSkeleton.Layout.TRACK) },
+                                    modifier = width.height(8.dp),
+                                )
                                 else {
                                     Text("${current.progress}%", style = MaterialTheme.typography.headlineMedium)
                                     LinearProgressIndicator({ current.progress.coerceIn(0, 100) / 100f }, width.height(8.dp))

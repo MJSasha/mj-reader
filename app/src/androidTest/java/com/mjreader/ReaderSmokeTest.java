@@ -11,6 +11,8 @@ import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.nio.charset.*;
+import java.util.Objects;
+import java.util.Locale;
 import java.util.zip.*;
 import android.view.accessibility.AccessibilityNodeInfo;
 import org.json.*;
@@ -458,6 +460,13 @@ public class ReaderSmokeTest extends Instrumentation {
         var books = OpenLibrary.works(new JSONObject(fixture));
         if (books.size() != 2 || !books.get(0).url().equals("https://openlibrary.org/works/OL52267W")
                 || !books.get(1).coverUrl().isEmpty()) throw new AssertionError("Invalid Open Library work parsing");
+        var russian = OpenLibrary.works(new JSONObject("""
+                {"docs":[{"key":"OL16809803W","title":"The Goldfinch",
+                 "editions":{"docs":[{"title":"Щегол","language":["rus"]}]}}]}
+                """), true);
+        if (!russian.get(0).title().equals("Щегол")
+                || !OpenLibrary.queryLocale("Щегол", Locale.ENGLISH).getLanguage().equals("ru"))
+            throw new AssertionError("A Cyrillic query from an English UI prefers the Russian edition");
         var cache = context.getSharedPreferences("reader", 0).edit();
         for (String language : new String[]{"en", "ru"}) {
             String key = "openlibrary.ADVENTURE." + language;
@@ -681,7 +690,23 @@ public class ReaderSmokeTest extends Instrumentation {
         android.text.Spanned fullStyles = ReaderText.style(context, book, (ReaderOptions) field(activity, "options"), 0, book.text().length());
         if (fullStyles.getSpans(0, fullStyles.length(), android.text.style.StyleSpan.class).length < 58)
             throw new AssertionError("Missing chapter heading styles");
+        runOnMainSync(() -> invoke(activity, "contents"));
+        waitForIdleSync(); Thread.sleep(220);
+        runOnMainSync(() -> {
+            View sheet = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
+                    .map(window -> window.<View>findViewWithTag("chapter-sheet")).filter(Objects::nonNull).findFirst().orElseThrow();
+            if (sheet.findViewWithTag("current-chapter") == null)
+                throw new AssertionError("Contents sheet does not mark the current chapter");
+        });
+        getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+        waitForIdleSync();
         runOnMainSync(() -> invoke(activity, "paragraphActions", new Class[]{int.class}, book.chapters().get(1).offset() + 200));
+        runOnMainSync(() -> {
+            TextView excerpt = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
+                    .map(window -> (TextView) window.findViewWithTag("selectable-passage")).filter(Objects::nonNull).findFirst().orElseThrow();
+            if (!excerpt.isTextSelectable() || excerpt.getCustomSelectionActionModeCallback() == null)
+                throw new AssertionError("Long press must expose a selectable excerpt and translation action");
+        });
         boolean russian = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
         clickSystem(russian ? "Сохранить цитату" : "Save quote");
         typeSystem(0, "Reader QA quote");
@@ -1601,7 +1626,8 @@ public class ReaderSmokeTest extends Instrumentation {
             boolean[] loading = {false};
             for (int attempt = 0; attempt < 125 && !loading[0]; attempt++) {
                 runOnMainSync(() -> loading[0] = field(slow, "startup") == null
-                        && find(slow.getWindow().getDecorView(), context.getString(R.string.loading_books)) != null);
+                        && find(slow.getWindow().getDecorView(), context.getString(R.string.loading_books)) != null
+                        && slow.getWindow().getDecorView().findViewWithTag("reader-loading-skeleton") instanceof ReaderSkeleton);
                 if (!loading[0]) Thread.sleep(20);
             }
             if (!loading[0]) throw new AssertionError("Slow startup must use the normal library loading indicator");

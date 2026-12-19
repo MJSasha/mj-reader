@@ -53,10 +53,10 @@ public class CatalogActivity extends Activity {
     private EditText input;
     private TextView loadingLabel, resultStatus, pagingLabel;
     private LinearLayout pagingFooter;
-    private ProgressBar pagingSpinner;
+    private ReaderSkeleton pagingSkeleton;
     private Button pagingRetry;
     private ListView resultsList, downloadsList;
-    private boolean loadingMore, pagingFailed, refreshing, recoverOnRefresh;
+    private boolean loadingMore, pagingFailed, refreshing, recoverOnRefresh, jobsLoaded;
     private final Set<String> loadedPages = new HashSet<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -70,7 +70,7 @@ public class CatalogActivity extends Activity {
     private int downloadRow, downloadTop;
     private boolean askDownloadNotifications;
     private String pendingUrl = "";
-    private record Retained(List<Flibusta.Entry> entries, Set<String> pages, List<JSONObject> jobs,
+    private record Retained(List<Flibusta.Entry> entries, Set<String> pages, List<JSONObject> jobs, boolean jobsLoaded,
             String url, String next, String title, String message, String pending, String failed, boolean pagingFailed,
             List<OpenLibrary.Work> discoveryBooks, OpenLibrary.Detail workDetail, String discoveryError) {}
     private record Session(Bundle frame, Retained data) {}
@@ -80,6 +80,11 @@ public class CatalogActivity extends Activity {
     private final List<Flibusta.Entry> entries = new ArrayList<>();
     private final Deque<String> history = new ArrayDeque<>();
     private List<JSONObject> jobs = new ArrayList<>();
+    private List<JSONObject> orderedDownloads() {
+        List<JSONObject> ordered = new ArrayList<>(jobs);
+        ordered.sort(Comparator.comparing(job -> !activeJobs.contains(job.optString("id"))));
+        return ordered;
+    }
     private Set<String> activeJobs = Set.of();
     private BaseAdapter adapter;
     private final Runnable refresh = new Runnable() {
@@ -95,12 +100,15 @@ public class CatalogActivity extends Activity {
                             command("recover", id);
                     }
                     if (hasWindowFocus()) recoverOnRefresh = false;
-                    boolean structure = jobs.isEmpty() != updated.isEmpty();
+                    boolean structure = !jobsLoaded || jobs.isEmpty() != updated.isEmpty();
+                    jobsLoaded = true;
                     boolean changed = !active.equals(activeJobs) || !jobs.toString().equals(updated.toString());
                     jobs = updated; activeJobs = active;
                     if (structure) {
                         downloadRow = downloadTop = 0;
-                        render();
+                        content.removeAllViews();
+                        downloadsList = null; adapter = null;
+                        downloadsPage();
                     } else if (adapter != null && changed) adapter.notifyDataSetChanged();
                 });
             }); }
@@ -146,7 +154,7 @@ public class CatalogActivity extends Activity {
         if (previous != null) downloads = getIntent().getBooleanExtra(EXTRA_DOWNLOADS, false);
         Retained retained = previous == null ? (Retained) getLastNonConfigurationInstance() : previous.data();
         if (retained != null) {
-            entries.addAll(retained.entries()); loadedPages.addAll(retained.pages()); jobs = retained.jobs();
+            entries.addAll(retained.entries()); loadedPages.addAll(retained.pages()); jobs = retained.jobs(); jobsLoaded = retained.jobsLoaded();
             currentUrl = retained.url(); next = retained.next(); feedTitle = retained.title(); message = retained.message();
             restoreUrl = retained.pending();
             failedUrl = retained.failed(); pagingFailed = retained.pagingFailed();
@@ -187,7 +195,7 @@ public class CatalogActivity extends Activity {
         state.putString("url", pendingUrl.isEmpty() ? currentUrl : pendingUrl); state.putStringArrayList("history", new ArrayList<>(history));
     }
     @Override public Object onRetainNonConfigurationInstance() {
-        return new Retained(new ArrayList<>(entries), new HashSet<>(loadedPages), new ArrayList<>(jobs),
+        return new Retained(new ArrayList<>(entries), new HashSet<>(loadedPages), new ArrayList<>(jobs), jobsLoaded,
                 currentUrl, next, feedTitle, message, pendingUrl, failedUrl, pagingFailed, discoveryBooks, workDetail, discoveryError);
     }
     @Override public void finish() {
@@ -268,14 +276,14 @@ public class CatalogActivity extends Activity {
         String heading = downloads ? getString(R.string.downloads)
                 : editions ? tr("Файлы в OPDS", "Files in OPDS")
                 : discovery ? work == null ? tr("Найти книги", "Find books") : tr("О книге", "About the book")
-                : getString(R.string.search);
+                : tr("Каталог OPDS", "OPDS catalog");
         TextView title = text(heading, 28, theme.ink());
         title.setTag("catalog-heading");
         title.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         mast.addView(title, weight());
         if (!downloads && editions) {
-            space(mast); mast.addView(iconButton(getString(R.string.downloads), "download", () -> switchTab(true)));
+            space(mast); mast.addView(iconButton(tr("Зеркала каталога", "Catalog mirrors"), "more", this::catalogSettings));
         } else if (!downloads && !editions && work == null) {
             space(mast); mast.addView(iconButton(tr("Параметры поиска", "Search options"), "more",
                     discovery ? () -> openOpds(false) : this::searchOptions));
@@ -283,7 +291,11 @@ public class CatalogActivity extends Activity {
         root.addView(mast);
         gap(root, 12);
         if (editions && !downloads && work != null) {
-            root.addView(preview(work.title(), 14, theme.muted(), 2), match()); gap(root, 8);
+            LinearLayout titleRow = row();
+            titleRow.addView(preview(query.isBlank() ? work.title() : query, 14, theme.muted(), 2), weight());
+            space(titleRow);
+            titleRow.addView(iconButton(tr("Изменить запрос", "Edit search"), "edit", this::reviseEditionSearch));
+            root.addView(titleRow, match()); gap(root, 8);
             if (!busy) editionFilters();
         }
         if (!downloads && (!discovery || work == null) && !editions) searchField();
@@ -294,7 +306,8 @@ public class CatalogActivity extends Activity {
         else if (editions) editionsPage();
         else searchPage();
         if (hasDock) {
-            View scrolling = downloads ? downloadsList : discovery ? discoveryScroll : resultsList;
+            // The dock and transition must outlive remote results and the download-history snapshot.
+            View scrolling = downloads || discovery ? content : resultsList;
             ReaderNavigation.add(root, content, scrolling == null ? content : scrolling, theme,
                     downloads ? ReaderNavigation.Tab.DOWNLOADS : ReaderNavigation.Tab.SEARCH, this::navigate);
         }
@@ -382,17 +395,16 @@ public class CatalogActivity extends Activity {
         discoveryError = failure;
         if (detail != null) workDetail = detail;
         if (books != null) discoveryBooks = books;
+        if (discovery && !downloads && work == null
+                && OpenLibrary.queryLocale(submittedQuery, Locale.ROOT).getLanguage().equals("ru")
+                && (books == null || books.isEmpty())) {
+            searchOpds();
+            return;
+        }
         if (discovery && !downloads) {
-            rememberQuery();
             rememberDiscoveryScroll();
-            boolean editing = input != null && input.hasFocus();
-            int cursor = editing ? input.getSelectionEnd() : -1;
-            render();
-            if (editing && input != null) {
-                EditText nextInput = input;
-                nextInput.requestFocus();
-                nextInput.setSelection(Math.max(0, Math.min(cursor, nextInput.length())));
-            }
+            content.removeAllViews();
+            discoveryPage();
         }
     }
     private void selectWork(OpenLibrary.Work value) {
@@ -452,8 +464,17 @@ public class CatalogActivity extends Activity {
                 discoveryError = ""; render(); requestDiscovery();
             }), match());
         } else if (discoveryBooks == null) {
-            pane.addView(text(submittedQuery.isBlank() ? tr("Загружаем подборку…", "Loading recommendations…")
-                    : tr("Ищем книги…", "Finding books…"), 16, theme.muted()), match());
+            boolean featured = submittedQuery.isBlank();
+            pane.addView(loadingCaption(featured ? tr("Загружаем подборку…", "Loading recommendations…")
+                    : tr("Ищем книги…", "Finding books…")), match());
+            gap(pane, 12);
+            if (featured) {
+                placeholder(pane, ReaderSkeleton.Layout.FEATURED, 148);
+                gap(pane, 12);
+                ReaderSkeleton.add(pane, theme, ReaderSkeleton.Layout.SHELF, 178);
+            } else {
+                for (int i = 0; i < 3; i++) placeholder(pane, ReaderSkeleton.Layout.BOOK, 84);
+            }
         } else if (discoveryBooks.isEmpty()) {
             pane.addView(text(tr("Книги не найдены", "No matching books"), 20, theme.ink()), match());
             pane.addView(text(tr("Попробуйте другое название или имя автора.", "Try a different title or author."), 14, theme.muted()), match());
@@ -494,9 +515,25 @@ public class CatalogActivity extends Activity {
             }
             pane.addView(topics, match()); gap(pane, 8);
         }
-        pane.addView(textAction(tr("Открыть каталог OPDS", "Open OPDS catalog"), "globe", () -> openOpds(false)), match());
+        pane.addView(textAction(submittedQuery.isBlank() ? tr("Открыть каталог OPDS", "Open OPDS catalog")
+                : tr("Искать этот запрос в OPDS", "Search OPDS for this query"), "globe", this::searchOpds), match());
         gap(pane, 12);
         scroll.post(() -> scroll.scrollTo(0, discoveryY));
+    }
+    private void searchOpds() {
+        if (submittedQuery.isBlank()) { openOpds(false); return; }
+        rememberQuery(); rememberDiscoveryScroll(); hideKeyboard();
+        String failureMessage = discoveryError;
+        cancelDiscovery();
+        discoveryError = failureMessage;
+        discovery = false; editions = false; work = null; workDetail = null; input = null;
+        entries.clear(); loadedPages.clear(); history.clear();
+        currentUrl = next = feedTitle = message = failedUrl = "";
+        catalogItem = -1; catalogTop = 0;
+        query = submittedQuery;
+        authors = discoveryScope == OpenLibrary.Scope.AUTHOR;
+        try { load(Flibusta.searchUrl(base(), query, authors), false); }
+        catch (Exception failure) { render(); error(failure); }
     }
     private void discoveryScopes(LinearLayout pane) {
         HorizontalScrollView chooser = new HorizontalScrollView(this);
@@ -595,7 +632,12 @@ public class CatalogActivity extends Activity {
             pane.addView(sectionTitle(tr("О книге", "About the book"))); gap(pane, 6);
             pane.addView(text(workDetail.description(), 15, theme.muted()), match()); gap(pane, 12);
         } else if (!discoveryError.isEmpty()) pane.addView(text(discoveryError, 14, theme.muted()), match());
-        else if (workDetail == null) pane.addView(text(tr("Загружаем описание…", "Loading description…"), 14, theme.muted()));
+        else if (workDetail == null) {
+            pane.addView(loadingCaption(tr("Загружаем описание…", "Loading description…")), match());
+            gap(pane, 8);
+            ReaderSkeleton.add(pane, theme, ReaderSkeleton.Layout.TEXT, 92);
+            gap(pane, 12);
+        }
         if (!work.url().isEmpty()) pane.addView(textAction(tr("Открыть в Open Library", "Open in Open Library"), "external", () -> {
             try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(work.url()))); }
             catch (ActivityNotFoundException failure) { error(failure); }
@@ -639,10 +681,11 @@ public class CatalogActivity extends Activity {
             public long getItemId(int i) { return i; }
             public View getView(int i, View recycled, ViewGroup parent) { return wrap(editionCard(available.get(i))); }
         };
-        View edit = textAction(tr("Изменить запрос", "Edit search"), "edit", this::reviseEditionSearch);
-        list.addFooterView(wrap(edit), null, false);
         attachPaging(list); list.setAdapter(adapter);
-        if (adapter.getCount() == 0) content.addView(text(tr("Нет совпадений в OPDS", "No matches in OPDS"), 16, theme.muted()), match());
+        if (adapter.getCount() == 0 && failedUrl.isEmpty()) {
+            content.addView(text(tr("Файлы не найдены. Попробуйте название на другом языке.",
+                    "No files found. Try the title in another language."), 16, theme.muted()), match());
+        }
         content.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         list.setSelectionFromTop(catalogItem < 0 ? 0 : catalogItem + 1, catalogTop);
     }
@@ -695,7 +738,18 @@ public class CatalogActivity extends Activity {
         input.setCompoundDrawablePadding(dp(8));
         input.setOnFocusChangeListener((v, focused) -> outline.setStroke(dp(focused ? 2 : 1), focused ? theme.accent() : theme.outline()));
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        input.setOnEditorActionListener((v, action, event) -> { if (action == EditorInfo.IME_ACTION_SEARCH) { search(); return true; } return false; });
+        input.setOnEditorActionListener((v, action, event) -> {
+            boolean enter = event != null && (event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                    || event.getKeyCode() == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER);
+            if (enter) {
+                if (event.getAction() == android.view.KeyEvent.ACTION_UP) search();
+                return true;
+            }
+            if (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_DONE) {
+                search(); return true;
+            }
+            return false;
+        });
         searchBox.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
         Button clear = iconButton(tr("Очистить поиск", "Clear search"), "close", this::clearSearch);
         clear.setVisibility(draft.isEmpty() ? View.GONE : View.VISIBLE);
@@ -888,10 +942,17 @@ public class CatalogActivity extends Activity {
         }
         int token = ++generation;
         boolean automatic = prefs.getString("catalog", "auto").equals("auto");
+        boolean filesOnly = editions;
+        List<String> mirrors = automatic ? Flibusta.mirrors(prefs) : Collections.singletonList(base());
         task = worker.submit(() -> {
             try {
-                Flibusta.Loaded loaded = Flibusta.loadSearch(address, automatic ? Flibusta.mirrors(prefs) : Collections.singletonList(base()), (host, attempt) ->
-                    runOnUiThread(() -> { if (valid(token) && !append && loadingLabel != null) loadingLabel.setText(tr("Подключаемся к ", "Connecting to ") + host + (attempt > 1 ? tr("\nПовторная попытка ", "\nRetry ") + (attempt - 1) : "")); }));
+                java.util.function.BiConsumer<String, Integer> connecting = (host, attempt) -> runOnUiThread(() -> {
+                    if (valid(token) && !append && loadingLabel != null)
+                        loadingLabel.setText(tr("Подключаемся к ", "Connecting to ") + host
+                                + (attempt > 1 ? tr("\nПовторная попытка ", "\nRetry ") + (attempt - 1) : ""));
+                });
+                Flibusta.Loaded loaded = filesOnly ? Flibusta.loadMirrors(address, mirrors, connecting)
+                        : Flibusta.loadSearch(address, mirrors, connecting);
                 runOnUiThread(() -> {
                     if (!valid(token)) return;
                     if (automatic) prefs.edit().putString("catalog.last", loaded.base()).apply();
@@ -933,10 +994,11 @@ public class CatalogActivity extends Activity {
     private static String entryKey(Flibusta.Entry entry) { return entry.url().isEmpty() ? entry.title() + "\n" + entry.author() : entry.url(); }
     private void attachPaging(ListView list) {
         resultsList = list;
-        pagingFooter = getResources().getConfiguration().fontScale >= 1.6f ? column() : row(); pagingFooter.setGravity(Gravity.CENTER); pagingFooter.setPadding(dp(12), dp(12), dp(12), dp(16));
-        pagingSpinner = new ProgressBar(this); pagingSpinner.setIndeterminateTintList(ColorStateList.valueOf(theme.accent()));
-        pagingFooter.addView(pagingSpinner, new LinearLayout.LayoutParams(dp(24), dp(24))); space(pagingFooter);
-        pagingLabel = text("", 13, theme.muted()); pagingLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); pagingFooter.addView(pagingLabel);
+        pagingFooter = column();
+        pagingFooter.setPadding(dp(12), dp(12), dp(12), dp(16));
+        pagingLabel = loadingCaption(""); pagingFooter.addView(pagingLabel);
+        pagingSkeleton = ReaderSkeleton.add(pagingFooter, theme, ReaderSkeleton.Layout.BOOK, 64);
+        ((LinearLayout.LayoutParams) pagingSkeleton.getLayoutParams()).topMargin = dp(8);
         pagingRetry = control(tr("Повторить", "Retry"), "refresh", false, () -> load(next, true));
         pagingFooter.addView(pagingRetry);
         list.addFooterView(pagingFooter, null, false); updatePaging();
@@ -964,7 +1026,7 @@ public class CatalogActivity extends Activity {
         if (pagingFooter == null) return;
         boolean moreEditions = editions && !next.isEmpty() && !loadingMore && !pagingFailed;
         pagingFooter.setVisibility(loadingMore || pagingFailed || moreEditions ? View.VISIBLE : View.GONE);
-        pagingSpinner.setVisibility(loadingMore ? View.VISIBLE : View.GONE);
+        pagingSkeleton.setVisibility(loadingMore ? View.VISIBLE : View.GONE);
         pagingLabel.setText(pagingFailed ? tr("Страница недоступна", "Page unavailable") : tr("Загружаем следующие книги…", "Loading more books…"));
         pagingLabel.setVisibility(moreEditions ? View.GONE : View.VISIBLE);
         pagingRetry.setText(moreEditions ? tr("Ещё издания", "More editions") : tr("Повторить", "Retry"));
@@ -1015,7 +1077,9 @@ public class CatalogActivity extends Activity {
         try { BookDownloadService.enqueue(this, entry); }
         catch (RuntimeException error) { error(error); return; }
         Toast.makeText(this, tr("Книга добавлена в загрузки", "Added to downloads"), Toast.LENGTH_SHORT).show();
-        switchTab(true);
+        ReaderNavigation.Motion motion = android.animation.ValueAnimator.areAnimatorsEnabled()
+                ? new ReaderNavigation.Motion(ReaderNavigation.Tab.SEARCH, false, android.os.SystemClock.uptimeMillis()) : null;
+        switchTab(true, motion);
         askDownloadNotifications = true;
         root.post(this::maybeRequestDownloadNotifications);
     }
@@ -1054,7 +1118,11 @@ public class CatalogActivity extends Activity {
         prefs.edit().putString("catalog", source).apply(); currentUrl = ""; history.clear(); entries.clear(); loadedPages.clear();
         next = message = feedTitle = failedUrl = "";
         pagingFailed = false;
-        catalogItem = -1; catalogTop = 0; render();
+        catalogItem = -1; catalogTop = 0;
+        if (editions && !query.isBlank()) {
+            try { load(Flibusta.searchUrl(base(), query, false), false); }
+            catch (Exception failure) { render(); error(failure); }
+        } else render();
     }
     private void addMirror() {
         EditText address = field("", "https://…/opds"); address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
@@ -1087,6 +1155,16 @@ public class CatalogActivity extends Activity {
         });
     }
     private void downloadsPage() {
+        if (!jobsLoaded) {
+            ScrollView scroll = new ScrollView(this);
+            LinearLayout panel = column();
+            panel.addView(loadingCaption(tr("Загружаем список…", "Loading downloads…")), match());
+            gap(panel, 12);
+            for (int i = 0; i < 3; i++) placeholder(panel, ReaderSkeleton.Layout.DOWNLOAD, 80);
+            scroll.addView(panel);
+            content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            return;
+        }
         if (jobs.isEmpty()) {
             empty(tr("Загрузок пока нет", "No downloads yet"), tr("Откройте книгу в каталоге и нажмите «Скачать».", "Choose a book in the catalog and tap Download."));
             return;
@@ -1094,9 +1172,14 @@ public class CatalogActivity extends Activity {
         ListView list = list(); downloadsList = list;
         int columns = catalogColumns();
         adapter = new BaseAdapter() {
+            private List<JSONObject> visibleJobs = orderedDownloads();
+            @Override public void notifyDataSetChanged() {
+                visibleJobs = orderedDownloads();
+                super.notifyDataSetChanged();
+            }
             public boolean hasStableIds() { return true; }
-            public int getCount() { return (jobs.size() + columns - 1) / columns; }
-            public JSONObject getItem(int row) { return jobs.get(row * columns); }
+            public int getCount() { return (visibleJobs.size() + columns - 1) / columns; }
+            public JSONObject getItem(int row) { return visibleJobs.get(row * columns); }
             public long getItemId(int row) { return getItem(row).optString("id").hashCode(); }
             public View getView(int row, View convert, ViewGroup parent) {
                 LinearLayout line = convert == null ? row() : (LinearLayout) convert;
@@ -1111,7 +1194,7 @@ public class CatalogActivity extends Activity {
                         if (col > 0) params.setMarginStart(dp(12));
                         line.addView(cell, params);
                     } else cell = (FrameLayout) line.getChildAt(col);
-                    if (index < jobs.size()) bindDownload(cell, jobs.get(index));
+                    if (index < visibleJobs.size()) bindDownload(cell, visibleJobs.get(index));
                     else cell.removeAllViews();
                 }
                 return line;
@@ -1132,12 +1215,25 @@ public class CatalogActivity extends Activity {
             cell.removeAllViews();
             card = card();
             GradientDrawable surface = shape(theme.surface(), 16);
-            surface.setStroke(dp(1), theme.surfaceHigh());
+            surface.setStroke(dp(1), BookDownloads.pending(state) ? theme.outline() : theme.surfaceHigh());
             card.setBackground(surface); card.setTag(identity);
             boolean pending = BookDownloads.pending(state);
             LinearLayout header = row();
+            header.setGravity(Gravity.TOP);
+            View symbol = new View(this);
+            symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            symbol.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
+                    shape(pending ? theme.selection() : theme.surfaceHigh(), 12),
+                    new ReaderIcon(this, pending ? "download" : "book", pending ? theme.onSelection() : theme.muted())
+            }));
+            android.graphics.drawable.LayerDrawable symbolLayers = (android.graphics.drawable.LayerDrawable) symbol.getBackground();
+            symbolLayers.setLayerSize(1, dp(22), dp(22));
+            symbolLayers.setLayerGravity(1, Gravity.CENTER);
+            header.addView(symbol, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            space(header);
             LinearLayout book = column();
-            TextView stage = text(downloadStage(state), 12, state.equals("error") ? theme.error() : theme.accent());
+            TextView stage = text(downloadStage(state), 12, state.equals("error") ? theme.error()
+                    : pending ? theme.accent() : theme.muted());
             stage.setTypeface(Typeface.DEFAULT_BOLD);
             stage.setTag("download-stage");
             stage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -1160,13 +1256,18 @@ public class CatalogActivity extends Activity {
             status.setTag("download-status");
             if (!state.equals("downloading")) status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             card.addView(status);
+            if (pending) {
+                ReaderSkeleton placeholder = ReaderSkeleton.add(card, theme, ReaderSkeleton.Layout.TRACK, 6);
+                placeholder.setTag("download-skeleton");
+                ((LinearLayout.LayoutParams) placeholder.getLayoutParams()).topMargin = dp(8);
+            }
             if (state.equals("downloading")) {
                 ProgressBar display = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
                 display.setTag("download-progress");
                 display.setProgressTintList(ColorStateList.valueOf(theme.accent()));
                 display.setProgressBackgroundTintList(ColorStateList.valueOf(theme.background()));
                 display.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                LinearLayout.LayoutParams track = new LinearLayout.LayoutParams(-1, dp(4));
+                LinearLayout.LayoutParams track = new LinearLayout.LayoutParams(-1, dp(6));
                 track.topMargin = dp(8);
                 card.addView(display, track);
             }
@@ -1177,12 +1278,12 @@ public class CatalogActivity extends Activity {
             if (state.equals("complete")) action = control(tr("Читать", "Read"), "book", true, () -> readDownload(job));
             else if (pending) action = control(tr("Отменить", "Cancel"), "close", false, () -> command("cancel", id));
             else action = control(tr("Повторить", "Retry"), "refresh", false, () -> command("start", id));
-            if (!state.equals("complete")) {
-                action.setBackground(theme.tonalFeedback(shape(theme.selection(), 16), getResources().getDisplayMetrics().density));
-                action.setTextColor(theme.onSelection());
-            }
             action.setGravity(Gravity.CENTER);
-            gap(card, 12); card.addView(action, match()); cell.addView(card);
+            gap(card, 8);
+            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-2, -2);
+            actionParams.gravity = Gravity.END;
+            card.addView(action, actionParams);
+            cell.addView(card);
         }
         long done = job.optLong("done"), total = job.optLong("total", -1);
         int percent = total > 0 ? (int) Math.min(100, done * 100 / total) : 0;
@@ -1206,7 +1307,13 @@ public class CatalogActivity extends Activity {
         status.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
         if (!label.contentEquals(status.getText())) status.setText(label);
         ProgressBar progress = card.findViewWithTag("download-progress");
-        if (progress != null) { progress.setIndeterminate(total <= 0); if (total > 0) progress.setProgress(percent); }
+        boolean known = state.equals("downloading") && total > 0;
+        View placeholder = card.findViewWithTag("download-skeleton");
+        if (placeholder != null) placeholder.setVisibility(known ? View.GONE : View.VISIBLE);
+        if (progress != null) {
+            progress.setVisibility(known ? View.VISIBLE : View.GONE);
+            if (known) progress.setProgress(percent);
+        }
     }
     private String downloadStage(String state) {
         return switch (state) {
@@ -1229,20 +1336,31 @@ public class CatalogActivity extends Activity {
     }
     private void command(String action, String id) { try { BookDownloadService.command(this, action, id); } catch (RuntimeException error) { error(error); } }
     private void error(Throwable error) { new ReaderDialogs(this, theme).setTitle(tr("Не получилось", "Something went wrong")).setMessage(Objects.toString(error.getMessage(), error.toString())).setPositiveButton("OK", null).show(); }
+    private TextView loadingCaption(String message) {
+        TextView label = text(message, 14, theme.muted());
+        label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        return label;
+    }
+    private void placeholder(LinearLayout panel, ReaderSkeleton.Layout layout, int height) {
+        LinearLayout surface = card();
+        ReaderSkeleton.add(surface, theme, layout, height);
+        panel.addView(surface, match());
+        gap(panel, 8);
+    }
     private void loading() {
         ScrollView scroll = new ScrollView(this);
-        LinearLayout panel = card();
-        LinearLayout line = row();
-        ProgressBar spinner = new ProgressBar(this); spinner.setIndeterminateTintList(ColorStateList.valueOf(theme.accent()));
-        spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        line.addView(spinner, new LinearLayout.LayoutParams(dp(24), dp(24))); space(line);
-        loadingLabel = text(message, 16, theme.ink()); loadingLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        line.addView(loadingLabel, weight());
-        panel.addView(line); gap(panel, 8);
-        Button cancel = control(tr("Отмена", "Cancel"), "close", false, this::cancel);
-        cancel.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
-        panel.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
-        scroll.addView(panel); content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout panel = column();
+        LinearLayout header = row();
+        loadingLabel = loadingCaption(message);
+        header.addView(loadingLabel, weight());
+        space(header);
+        header.addView(control(tr("Отмена", "Cancel"), "close", false, this::cancel));
+        panel.addView(header, match());
+        gap(panel, 8);
+        for (int i = 0; i < 3; i++) placeholder(panel,
+                editions ? ReaderSkeleton.Layout.DOWNLOAD : ReaderSkeleton.Layout.BOOK, 84);
+        scroll.addView(panel);
+        content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
     }
     private void empty(String title, String detail) {
         ScrollView scroll = new ScrollView(this); LinearLayout page = takeHeader(); LinearLayout panel = card();
