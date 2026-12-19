@@ -43,6 +43,7 @@ public class ReaderSmokeTest extends Instrumentation {
         try {
             Context context = getTargetContext();
             AppUpdates.prefs(context).edit().putBoolean("automatic", false).commit();
+            seedDiscovery(context);
             if (updatesOnly) { new UpdateCheck(this).run(updateFixture); result.putString("stream", "PASS: OTA release selection, checksum/signature/version rejection, daily check limit, themed UI and persisted download cancellation\n"); finish(Activity.RESULT_OK, result); return; }
             if (showcaseOnly) { showcase(); result.putString("stream", "PASS: original demonstration screenshots\n"); finish(Activity.RESULT_OK, result); return; }
             if (motionOnly) { startupCheck(context); bookTransitionCheck(context); navigationMotionCheck(context); pagesCheck(); result.putString("stream", "PASS: startup reveal, book opening and closing, tab motion, reader controls motion, rapid reversals, anchors, page swipes, edge taps, page slides, phone/spread, light/dark, large fonts and reduced motion\n"); finish(Activity.RESULT_OK, result); return; }
@@ -287,7 +288,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 throw new AssertionError("Collection icon was not saved");
             runOnMainSync(() -> invoke(activity, "filterDialog"));
             clickSystem(collection);
-            click(activity, collection);
+            click(activity, "Shelves");
             clickSystem("Change icon");
             clickSystem("Globe");
             if (!prefs.getString("collection.icon." + collection, "").equals("globe"))
@@ -303,9 +304,9 @@ public class ReaderSmokeTest extends Instrumentation {
                 throw new AssertionError("Adding an existing collection must save without a confirmation step");
             sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, english));
-            clickSystem("Add to favorites");
-            if (!prefs.getBoolean("favorite.demo-en", false)) throw new AssertionError("Favorite not saved");
-            runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, english));
+            var bookActions = getUiAutomation().getRootInActiveWindow();
+            if (bookActions != null && !bookActions.findAccessibilityNodeInfosByText("Add to favorites").isEmpty())
+                throw new AssertionError("Removed Favorites action is still available");
             clickSystem("Reading status"); clickSystem("Finished");
             if (!prefs.getString("status.demo-en", "").equals("done")) throw new AssertionError("Reading status not saved");
             runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, english));
@@ -379,7 +380,7 @@ public class ReaderSmokeTest extends Instrumentation {
             runOnMainSync(reopened::finish);
             mainNavigationCheck(context);
             libraryShelvesCheck(context);
-            result.putString("stream", "PASS: batch/invalid-file imports, targeted reimport menu/cancel/wrong file, duplicates, FB2/FB2.ZIP encodings/images/chapters/repair/XML rejection, EPUB covers/navigation, rename/collections/favorite/status, Trash/restore/permanent deletion/reimport, in-book search, RU/EN RSVP and Back to text, search library, bookmark, reflow anchor, per-book settings, relaunch position\n");
+            result.putString("stream", "PASS: batch/invalid-file imports, targeted reimport menu/cancel/wrong file, duplicates, FB2/FB2.ZIP encodings/images/chapters/repair/XML rejection, EPUB covers/navigation, rename/collections/status, Trash/restore/permanent deletion/reimport, in-book search, RU/EN RSVP and Back to text, search library, bookmark, reflow anchor, per-book settings, relaunch position\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {
             result.putString("stream", android.util.Log.getStackTraceString(error));
@@ -406,13 +407,12 @@ public class ReaderSmokeTest extends Instrumentation {
         MainActivity screen = startStableMain(context);
         try {
             runOnMainSync(() -> ((EditText) field(screen, "librarySearch")).setText(book.title()));
-            click(screen, "All books");
+            click(screen, "Shelves");
             clickSystem("Trash check collection");
             if (!field(screen, "filter").equals("collection")) throw new AssertionError("Collection shelf did not open");
-            click(screen, "Favorites");
             awaitText(screen, book.title());
-            if (!field(screen, "filter").equals("favorite") || !((View) screen.getWindow().getDecorView().findViewWithTag("shelf-favorite")).isSelected())
-                throw new AssertionError("Favorites shortcut did not select its shelf");
+            if (screen.getWindow().getDecorView().findViewWithTag("shelf-favorite") != null)
+                throw new AssertionError("Removed Favorites shortcut is still visible");
             click(screen, "Book actions for " + book.title());
             clickSystem("Move to Trash");
             clickSystem("Close");
@@ -421,7 +421,8 @@ public class ReaderSmokeTest extends Instrumentation {
             click(screen, "Restore: " + book.title());
             if (prefs.getBoolean("deleted." + id, false) || !stored.isFile() || prefs.getInt("anchor." + id, 0) != 3)
                 throw new AssertionError("Restoring from Trash lost the book or its progress");
-            click(screen, "Favorites");
+            click(screen, "Shelves");
+            clickSystem("Trash check collection");
             click(screen, "Book actions for " + book.title());
             clickSystem("Move to Trash");
             clickSystem("Close");
@@ -450,6 +451,20 @@ public class ReaderSmokeTest extends Instrumentation {
             prefs.edit().putString("last", previousLast).putString("options", previousOptions).apply();
         }
     }
+    private void seedDiscovery(Context context) throws Exception {
+        String fixture = "{\"docs\":[{\"key\":\"/works/OL52267W\",\"title\":\"The Time Machine\",\"author_name\":[\"H. G. Wells\"],\"first_publish_year\":1895},"
+                + "{\"key\":\"OL12W\",\"title\":\"The Lighthouse\",\"first_publish_year\":1901},"
+                + "{\"key\":\"https://example.test/unsafe\",\"title\":\"Invalid external link\"}]}";
+        var books = OpenLibrary.works(new JSONObject(fixture));
+        if (books.size() != 2 || !books.get(0).url().equals("https://openlibrary.org/works/OL52267W")
+                || !books.get(1).coverUrl().isEmpty()) throw new AssertionError("Invalid Open Library work parsing");
+        var cache = context.getSharedPreferences("reader", 0).edit();
+        for (String language : new String[]{"en", "ru"}) {
+            String key = "openlibrary.ADVENTURE." + language;
+            cache.putString(key, fixture).putLong(key + ".time", System.currentTimeMillis());
+        }
+        cache.commit();
+    }
     private void mainNavigationCheck(Context context) throws Exception {
         var prefs = context.getSharedPreferences("reader", 0);
         String saved = prefs.getString("options", "{}");
@@ -458,24 +473,38 @@ public class ReaderSmokeTest extends Instrumentation {
         try {
             search = openSearchTab(home);
             CatalogActivity first = search;
+            awaitText(first, "Find books");
+            awaitText(first, "The Time Machine");
             runOnMainSync(() -> {
+                setField(first, "work", new OpenLibrary.Work("OL52267W", "The Time Machine", "H. G. Wells", 1895, 0));
+                setField(first, "workDetail", new OpenLibrary.Detail("A journey through time.", "Science fiction"));
+                invoke(first, "render");
+            });
+            awaitText(first, "Find a file in OPDS");
+            runOnMainSync(() -> {
+                String epub = "https://example.test/book.epub", fb2 = "https://example.test/book.fb2";
+                var item = new Flibusta.Entry("The Time Machine", "H. G. Wells", "", epub, "epub", true,
+                        java.util.List.of(new Flibusta.Acquisition(fb2, "fb2")));
+                var matched = CatalogActivity.editionFormats(item, "fb2");
+                if (matched.size() != 1 || !matched.get(0).format().equals("fb2") || !matched.get(0).url().equals(fb2)
+                        || !matched.get(0).alternatives().isEmpty())
+                    throw new AssertionError("Selected edition must use exactly its matching acquisition link");
+                invoke(first, "openOpds", new Class[]{boolean.class}, false);
                 ((EditText) field(first, "input")).setText("  Saved draft ");
                 var entries = (java.util.List<Flibusta.Entry>) field(first, "entries");
                 entries.add(new Flibusta.Entry("Saved result", "MJReader", "", "https://example.test/book.epub", "epub", true));
             });
-            clickTab(search, ReaderNavigation.Tab.LIBRARY);
-            awaitDestination(home, ReaderNavigation.Tab.LIBRARY);
-            click(home, "Library menu");
+            clickTab(search, ReaderNavigation.Tab.HOME);
+            awaitDestination(home, ReaderNavigation.Tab.HOME);
             ActivityMonitor downloadsMonitor = addMonitor(CatalogActivity.class.getName(), null, false);
-            clickSystem("Downloads");
+            clickTab(home, ReaderNavigation.Tab.DOWNLOADS);
             CatalogActivity downloads = (CatalogActivity) waitForMonitorWithTimeout(downloadsMonitor, 5000);
             removeMonitor(downloadsMonitor);
-            if (downloads == null) throw new AssertionError("Downloads missing from the library menu");
+            if (downloads == null) throw new AssertionError("Downloads destination did not open");
             awaitText(downloads, "Downloads");
-            if (downloads.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG) != null)
-                throw new AssertionError("Downloads must be a library subpage");
-            runOnMainSync(downloads::onBackPressed);
-            awaitDestination(home, ReaderNavigation.Tab.LIBRARY);
+            awaitDestination(downloads, ReaderNavigation.Tab.DOWNLOADS);
+            clickTab(downloads, ReaderNavigation.Tab.HOME);
+            awaitDestination(home, ReaderNavigation.Tab.HOME);
             clickTab(home, ReaderNavigation.Tab.SETTINGS);
             awaitText(home, "Font & size");
             if (!((View) home.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.SETTINGS)).isSelected())
@@ -794,7 +823,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (!((Books.Book) field(screen, "current")).id().equals("demo-en") || Math.abs((int) field(screen, "anchor") - savedAnchor) > 100)
                 throw new AssertionError("Resume did not restore the saved book/position");
             runOnMainSync(() -> invoke(screen, "library")); waitForIdleSync();
-            click(screen, "All books"); clickSystem("Reading"); waitForIdleSync();
+            click(screen, "Shelves"); clickSystem("Reading"); waitForIdleSync();
             if (!field(screen, "filter").equals("reading")) throw new AssertionError("Reading shelf failed");
             runOnMainSync(() -> {
                 setField(screen, "filter", "all"); invoke(screen, "library");
@@ -1134,9 +1163,8 @@ public class ReaderSmokeTest extends Instrumentation {
                         throw new AssertionError("Catalog details must keep Download visible without scrolling");
                     waitForIdleSync(); capture("chrome-book-details-" + scenario);
                     clickSystem(russian ? "Закрыть" : "Close");
-                    if (find(catalog.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG),
-                            russian ? "Загрузки" : "Downloads") != null)
-                        throw new AssertionError("Downloads still present in top-level navigation");
+                    if (catalog.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.DOWNLOADS) == null)
+                        throw new AssertionError("Downloads missing from top-level navigation");
                 } finally { runOnMainSync(catalog::finish); }
             }
         } finally {
@@ -1160,7 +1188,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 new Books.Book("showcase-stars", "Город между звёздами", "MJReader Originals", ru.text()));
         MainActivity activity = null;
         try {
-            prefs.edit().putString("options", "{\"theme\":0,\"size\":21,\"countdown\":false,\"pages\":true}").putBoolean("grid", true)
+            prefs.edit().putString("options", "{\"theme\":0,\"size\":21,\"countdown\":false,\"pages\":true}").putBoolean("grid", context.getResources().getConfiguration().screenWidthDp >= 600)
                     .putLong("opened.showcase-ru", System.currentTimeMillis()).putString("status.showcase-ru", "reading").putInt("anchor.showcase-ru", ru.text().length() / 3).apply();
             activity = startStableMain(context);
             awaitField(activity, "librarySearch"); MainActivity screen = activity;
@@ -1211,8 +1239,9 @@ public class ReaderSmokeTest extends Instrumentation {
     }
     private void readerPanelStates(MainActivity screen, String theme) throws Exception {
         LinearLayout footer = (LinearLayout) field(screen, "footer");
-        panelStates((LinearLayout) footer.getChildAt(0), 2, 2, "reader-panel-" + theme,
-                "bookmark", "rsvp");
+        View actions = footer.findViewWithTag("reader-panel-actions");
+        if (actions instanceof LinearLayout row) panelStates(row, 1, 2, "reader-panel-" + theme, "bookmark", "rsvp");
+        else panelStates((LinearLayout) footer.getChildAt(0), 2, 2, "reader-panel-" + theme, "bookmark", "rsvp");
     }
     private void panelStates(LinearLayout tools, int first, int stride, String prefix, String... actions) throws Exception {
         setInTouchMode(true);
@@ -1574,7 +1603,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (!loading[0]) throw new AssertionError("Slow startup must use the normal library loading indicator");
             capture("startup-slow-loading");
             gate.countDown();
-            awaitField(slow, "homeScroll");
+            awaitField(slow, "libraryList");
         } finally { gate.countDown(); runOnMainSync(slow::finish); }
     }
     private void bookTransitionCheck(Context context) throws Exception {
@@ -1614,9 +1643,16 @@ public class ReaderSmokeTest extends Instrumentation {
                     if (rsvp == null) throw new AssertionError("Missing RSVP action");
                     runOnMainSync(() -> {
                         ViewGroup row = (ViewGroup) rsvp.getParent();
-                        if (footer.getChildCount() != 1 || row.getChildAt(row.getChildCount() - 3) != find(footer, "Add bookmark"))
-                            throw new AssertionError("RSVP must sit directly beside the bookmark in the only footer row");
-                        assertIconButton(rsvp);
+                        if ("reader-panel-actions".equals(row.getTag())) {
+                            if (footer.getChildCount() != 2 || row.getChildCount() != 4
+                                    || row.getChildAt(1) != find(footer, "Add bookmark")
+                                    || row.getChildAt(3) != rsvp || rsvp.getHeight() < Math.round(48 * activity.getResources().getDisplayMetrics().density))
+                                throw new AssertionError("Expanded reader dock must keep the progress row and four accessible actions");
+                        } else {
+                            if (footer.getChildCount() != 1 || row.getChildAt(row.getChildCount() - 3) != find(footer, "Add bookmark"))
+                                throw new AssertionError("Compact reader dock must keep RSVP beside the bookmark");
+                            assertIconButton(rsvp);
+                        }
                         rsvp.performClick();
                     });
                     waitForIdleSync();
@@ -1688,9 +1724,9 @@ public class ReaderSmokeTest extends Instrumentation {
                         || next.getAlpha() != 1 || next.getTranslationY() != 0
                         || dock.getAlpha() != 1 || dock.getTranslationY() != 0)
                     throw new AssertionError("Tab entrance must animate only the incoming content");
-                dock.findViewWithTag(ReaderNavigation.Tab.LIBRARY).performClick();
+                dock.findViewWithTag(ReaderNavigation.Tab.HOME).performClick();
                 View library = (View) field(activity, "root");
-                if (!library.findViewWithTag(ReaderNavigation.Tab.LIBRARY).isSelected())
+                if (!library.findViewWithTag(ReaderNavigation.Tab.HOME).isSelected())
                     throw new AssertionError("A rapid tab switch left the wrong destination selected");
             });
             try {
@@ -1758,8 +1794,10 @@ public class ReaderSmokeTest extends Instrumentation {
             awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
             runOnMainSync(() -> ((EditText) field(catalog, "input")).setText("A draft from Search"));
             swipeDestination(catalog, -.50f, 0);
-            awaitDestination(library, ReaderNavigation.Tab.LIBRARY);
-            CatalogActivity restored = openSearchTab(library);
+            awaitDestination(catalog, ReaderNavigation.Tab.DOWNLOADS);
+            swipeDestination(catalog, .50f, 0);
+            awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
+            CatalogActivity restored = catalog;
             try {
                 if (!((EditText) field(restored, "input")).getText().toString().equals("A draft from Search"))
                     throw new AssertionError("A destination swipe lost the search draft");
@@ -1769,7 +1807,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     ViewGroup root = (ViewGroup) field(library, "root");
                     View dock = root.findViewWithTag(ReaderNavigation.TAG);
                     View content = ((ViewGroup) dock.getParent()).getChildAt(0);
-                    ReaderNavigation.arrive(root, (View) field(library, "homeScroll"), new ReaderNavigation.Motion(
+                    ReaderNavigation.arrive(root, (View) field(library, "libraryList"), new ReaderNavigation.Motion(
                             ReaderNavigation.Tab.SEARCH, true, android.os.SystemClock.uptimeMillis() - 90));
                     if (content.getTranslationX() >= -content.getWidth() * .2f || content.getTranslationY() != 0
                             || root.getChildAt(0).getTranslationX() != content.getTranslationX()

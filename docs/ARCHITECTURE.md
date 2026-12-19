@@ -22,6 +22,7 @@ page uses MJ Base's Kotlin and Compose layout. Application code lives in the `:a
 | `ReaderDialogs` / `ReaderIcon` | Branded native menus and vector-drawn symbols | Scrolling actions, keyboard and accessibility |
 | `CatalogActivity` | Query, tabs, results, pagination, download status | No duplicate page loads; stale request generations ignored |
 | `Flibusta` | HTTPS, OPDS, known/custom mirrors, bounded retries | Atom/XML validation; no HTML scraping or browser execution |
+| `OpenLibrary` | Recommendations, search and work metadata | Fixed HTTPS endpoints, bounded JSON, cached feeds, no acquisition URLs |
 | `BookDownloads` | Atomic transfer records | One lock for record updates; SHA-256 URL identity |
 | `AppUpdates` / `UpdateActivity` / `ReaderUpdatePage` | GitHub releases, APK validation and the shared MJ Base updates page | Android DownloadManager persists transfers; Package Installer requires user confirmation |
 | `BookDownloadService` | Serial background downloads and import | Foreground data-sync service; cancel closes the connection |
@@ -30,6 +31,8 @@ page uses MJ Base's Kotlin and Compose layout. Application code lives in the `:a
 
 ```mermaid
 flowchart LR
+    Discovery[Open Library metadata] --> Work[Work details]
+    Work --> OPDS
     File[Android file picker] --> Books[Books: import and validate]
     OPDS[HTTPS OPDS] --> Catalog[CatalogActivity]
     Catalog --> Service[BookDownloadService]
@@ -74,9 +77,10 @@ skip the custom banner.
 The navigation dock and text reader footer use the larger of the system bottom inset and 8 dp.
 At 600 dp width and 320 dp height, the top-level shell places a rail beside the masthead
 and content. Library and OPDS column counts use the space available beside the rail.
-The keyboard hides either navigation variant. Home shows a small preview and My library owns
-shelf filters and scroll state. Downloads is a library child screen. Opening it preserves the
-separate OPDS search session. On short, wide windows, RSVP places the word and playback controls side by side.
+The keyboard hides either navigation variant. Library search and sorting stay above the scrolling
+continue-reading card, shelf, and Open Library recommendations. Shelves owns the reading states,
+collections, and Trash. Downloads is a top-level destination. Returning from it preserves the
+active discovery or OPDS session. On short, wide windows, RSVP places the word and playback controls side by side.
 Columns depend on window width and font scale. Paged reading uses one page on phones
 and two pages from 640 dp of available reader width (more for large system fonts).
 Each page lays out at most 18k characters, and only visible illustrations decode pixels.

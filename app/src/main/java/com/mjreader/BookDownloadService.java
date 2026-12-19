@@ -140,9 +140,11 @@ public class BookDownloadService extends Service {
                             || part.length() >= job.optLong("partialTotal", -1)) {
                         discard(part);
                         job.put("done", 0);
+                    } else {
+                        job.put("done", part.length());
                     }
                     job.put("state", transfer.cancelled || closing ? "cancelled" : "error")
-                            .put("rate", 0).put("error", Objects.toString(error.getMessage(), error.toString()));
+                            .put("retryAttempt", 0).put("rate", 0).put("error", Objects.toString(error.getMessage(), error.toString()));
                     BookDownloads.save(this, job);
                 }
             }
@@ -173,7 +175,7 @@ public class BookDownloadService extends Service {
             transfer.check();
             String format = link.format();
             if (!Set.of("epub", "fb2", "txt").contains(format)) throw new IOException("Unsupported format");
-            job.put("state", "downloading").put("downloadFormat", format).put("error", "").put("rate", 0).put("done", 0).put("total", -1);
+            job.put("state", "downloading").put("downloadFormat", format).put("error", "").put("retryAttempt", 0).put("rate", 0).put("done", 0).put("total", -1);
             BookDownloads.save(this, job);
             File temporary;
             try { temporary = transferFile(job, directory, transfer, link.url()); }
@@ -215,6 +217,9 @@ public class BookDownloadService extends Service {
                 ? Flibusta.mirrors(getSharedPreferences("reader", 0)) : Collections.emptyList();
         Deque<String> pending = new ArrayDeque<>(Flibusta.bookUrls(url, mirrors));
         File partial = new File(directory, "book.part");
+        String previousMirror = job.optString("partialRequestUrl");
+        if (partial.length() > 0 && strongETag(job.optString("partialETag")) && pending.remove(previousMirror))
+            pending.addFirst(previousMirror);
         for (int attempt = 0; ; attempt++) {
             transfer.check();
             String address = pending.remove();
@@ -244,14 +249,15 @@ public class BookDownloadService extends Service {
                 if (mime.contains("text/html") || mime.contains("application/xhtml+xml") || mime.contains("application/json"))
                     throw new WebPageResponse();
                 long done = append ? offset : 0;
-                try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(partial, append)) {
+                try (InputStream input = connection.getInputStream(); FileOutputStream file = new FileOutputStream(partial, append);
+                     BufferedOutputStream output = new BufferedOutputStream(file, 64 * 1024)) {
                     // Truncate before publishing a new validator so a killed process cannot join different editions.
-                    job.put("partialUrl", connection.getURL().toString()).put("partialTotal", total)
+                    job.put("partialUrl", connection.getURL().toString()).put("partialRequestUrl", address).put("partialTotal", total)
                             .put("partialETag", append ? validator : etag)
                             .put("total", total).put("done", done).put("rate", 0);
                     BookDownloads.save(this, job);
                     long last = android.os.SystemClock.elapsedRealtime(), lastBytes = done;
-                    byte[] buffer = new byte[32768]; int count;
+                    byte[] buffer = new byte[64 * 1024]; int count;
                     while ((count = input.read(buffer)) != -1) {
                         transfer.check();
                         if (count > Flibusta.BOOK_LIMIT - done) throw new IOException("Книга больше 32 МБ / Book exceeds 32 MB");
@@ -262,13 +268,15 @@ public class BookDownloadService extends Service {
                             long sample = (done - lastBytes) * 1000 / Math.max(1, now - last);
                             long previous = job.optLong("rate");
                             long rate = previous > 0 ? (previous * 7 + sample * 3) / 10 : sample;
-                            job.put("done", done).put("rate", rate);
+                            output.flush();
+                            job.put("done", done).put("rate", rate).put("retryAttempt", 0);
                             BookDownloads.save(this, job);
                             getSystemService(NotificationManager.class).notify(26, notification(this, job.optString("title"), done, total, rate));
                             last = now; lastBytes = done;
                         }
                     }
-                    output.getFD().sync();
+                    output.flush();
+                    file.getFD().sync();
                 }
                 transfer.check();
                 if (done == 0 || (total >= 0 && done != total)) throw new EOFException("Неполная загрузка / Incomplete download");
@@ -287,6 +295,8 @@ public class BookDownloadService extends Service {
             } finally {
                 if (connection != null) connection.disconnect(); transfer.connection = null;
             }
+            job.put("retryAttempt", attempt + 1).put("rate", 0).put("done", partial.length());
+            BookDownloads.save(this, job);
             Thread.sleep(300L * (attempt + 1));
         }
     }

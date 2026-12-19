@@ -1,11 +1,13 @@
 package com.mjreader
 
+import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LinearProgressIndicator
@@ -18,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -52,6 +55,8 @@ internal class ReaderUpdatePage(
         val ready: Boolean,
         val failed: Boolean,
         val progress: Int,
+        val bytes: Long,
+        val verifying: Boolean,
         val eta: String,
         val message: String,
         val primaryLabel: String?,
@@ -103,9 +108,16 @@ internal class ReaderUpdatePage(
                             current.checking -> MjAction(stringResource(MjResources.string.mj_update_checking),
                                 {}, width, loading = true)
                             downloading -> {
-                                if (current.progress < 0) LinearProgressIndicator(width)
-                                else LinearProgressIndicator({ current.progress.coerceIn(0, 100) / 100f }, width)
+                                if (current.progress < 0) LinearProgressIndicator(width.height(8.dp))
+                                else {
+                                    Text("${current.progress}%", style = MaterialTheme.typography.headlineMedium)
+                                    LinearProgressIndicator({ current.progress.coerceIn(0, 100) / 100f }, width.height(8.dp))
+                                }
+                                if (current.bytes >= 0 && release != null)
+                                    Text("${Formatter.formatShortFileSize(activity, current.bytes)} / ${Formatter.formatShortFileSize(activity, release.bytes)}")
                                 if (current.eta.isNotBlank()) Text(current.eta, style = MaterialTheme.typography.bodyMedium)
+                                Text(stringResource(if (current.verifying) MjResources.string.mj_update_verifying
+                                    else MjResources.string.mj_update_will_verify), style = MaterialTheme.typography.bodyMedium)
                             }
                             release == null -> MjAction(checkLabel, check::run, width, enabled = !current.busy)
                             else -> MjAction(current.primaryLabel ?: stringResource(MjResources.string.mj_update_action),

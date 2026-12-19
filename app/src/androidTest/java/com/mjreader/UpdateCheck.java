@@ -120,7 +120,7 @@ final class UpdateCheck {
             });
             if (prefs.contains("download")) throw new AssertionError("Manual Updates entry started a download");
             test.runOnMainSync(screen::finish); screen = null;
-            test.runOnMainSync(() -> main.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.LIBRARY).performClick());
+            test.runOnMainSync(() -> main.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.HOME).performClick());
             for (int theme : new int[]{0, 2}) {
                 reader.edit().putString("options", "{\"theme\":" + theme + "}").commit();
                 screen = (UpdateActivity) test.startActivitySync(new Intent(context, UpdateActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

@@ -137,3 +137,10 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Leave 8 dp between the step buttons and slider. In the quick appearance sheet, the full text settings action uses a tonal row with a leading type icon and trailing chevron.
 - On compact windows, follow MJWatch's horizontal exit and entrance for destination swipes. The leading edge of the dock indicator moves first, then the trailing edge catches up. Continue that motion across the library and catalog. Keep system back edges, keyboard editing and reader page gestures available.
 - The laid-out reader slides in from the trailing edge over 220 ms and slides back to it over 180 ms when leaving. The library stays stationary. No cover zoom, text scaling, or screen fade. Reduced motion switches immediately, and slow loading falls back to the standard indicator.
+
+## Навигация и поиск, 0.11.0
+
+- В нижней навигации четыре иконки: библиотека, поиск, загрузки и настройки. Широкий экран использует рейку MJ с тонким разделителем.
+- Поиск и сортировка закреплены над библиотекой. Продолжение и личные книги предшествуют подборке. Корзина открывается через «Полки».
+- Open Library предоставляет подборки и сведения о произведениях, OPDS предоставляет издания и прямые ссылки. Язык и формат пользователь выбирает перед скачиванием.
+- В загрузках очередь, восстановление, скачивание, импорт, завершение и сбой видны текстом. Прогресс показывает байты, процент и оценку времени при известном размере.

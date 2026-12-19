@@ -174,10 +174,10 @@ public class UpdateActivity extends ComponentActivity {
             String secondaryLabel = ready ? tr("Скачать заново", "Download again")
                     : tr("Отменить загрузку", "Cancel download");
             updatePage.render(new ReaderUpdatePage.State(release, AppUpdates.prefs(this).getBoolean("automatic", true),
-                    checking, busy, hasDownload, ready, failed, percent, etaLabel(), message, primaryLabel,
+                    checking, busy, hasDownload, ready, failed, percent, bytes, verifying, etaLabel(), message, primaryLabel,
                     secondaryLabel, !UpdateBackground.notificationsAllowed(this)));
         }
-        if (resumed && !isFinishing() && fixateTransfer() && release != null && !openCompletedOffer) {
+        if (offerOnly && resumed && !isFinishing() && fixateTransfer() && release != null && !openCompletedOffer) {
             if (transferDialog == null || dialogIsReady != ready) showTransfer();
             if (!ready) {
                 transferPercent.setText(Math.max(0, percent) + "%");
@@ -331,7 +331,7 @@ public class UpdateActivity extends ComponentActivity {
                     verifiedId = -1; percent = -1; bytes = -1; etaSeconds = -1;
                     openCompletedOffer = state == DownloadManager.STATUS_SUCCESSFUL;
                     manualTransfer = true;
-                    message = tr("Загрузка обновления…", "Downloading update…");
+                    message = "";
                     update(); poll();
                 });
             } catch (Exception e) {

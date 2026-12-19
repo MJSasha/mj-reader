@@ -1,0 +1,146 @@
+package com.mjreader;
+
+import android.content.SharedPreferences;
+import android.net.Uri;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+
+/** Bibliographic data only. File availability and downloads belong to OPDS. */
+final class OpenLibrary {
+    private static final String HOST = "https://openlibrary.org";
+    private static final String FIELDS = "key,title,author_name,first_publish_year,cover_i";
+    private static final int RESPONSE_LIMIT = 512_000;
+    private static final long DAY = 86_400_000L;
+    private static final LinkedHashMap<String, List<Work>> searches = new LinkedHashMap<>(16, .75f, true);
+    private static long lastRequest;
+
+    enum Scope { ALL, TITLE, AUTHOR }
+    enum Topic {
+        ADVENTURE("adventure"), FANTASY("fantasy"), CLASSICS("classics"), MYSTERY("mystery and detective stories");
+        final String subject;
+        Topic(String subject) { this.subject = subject; }
+    }
+
+    record Work(String key, String title, String author, int year, int cover) {
+        String url() { return key.isEmpty() ? "" : HOST + "/works/" + key; }
+        String coverUrl() { return cover <= 0 ? "" : "https://covers.openlibrary.org/b/id/" + cover + "-M.jpg?default=false"; }
+    }
+
+    record Detail(String description, String subject) {}
+
+    private OpenLibrary() {}
+
+    static List<Work> search(String raw, Scope scope, Locale locale) throws Exception {
+        String query = raw.strip();
+        if (query.isEmpty() || query.length() > 200) return List.of();
+        String parameter = switch (scope) { case ALL -> "q"; case TITLE -> "title"; case AUTHOR -> "author"; };
+        return search(searchUri(locale).appendQueryParameter(parameter, query).appendQueryParameter("limit", "16").toString());
+    }
+
+    static List<Work> recommendations(SharedPreferences prefs, Topic topic, Locale locale) throws Exception {
+        String cache = "openlibrary." + topic.name() + "." + locale.getLanguage();
+        String saved = prefs.getString(cache, "");
+        long age = System.currentTimeMillis() - prefs.getLong(cache + ".time", 0);
+        List<Work> previous = cachedWorks(saved);
+        if (!previous.isEmpty() && age >= 0 && age < DAY) return previous;
+        try {
+            String address = searchUri(locale).appendQueryParameter("subject", topic.subject)
+                    .appendQueryParameter("sort", "rating").appendQueryParameter("limit", "8").toString();
+            JSONObject response = get(address);
+            List<Work> result = works(response);
+            if (result.isEmpty() && !previous.isEmpty()) return previous;
+            if (!result.isEmpty()) prefs.edit().putString(cache, response.toString())
+                    .putLong(cache + ".time", System.currentTimeMillis()).apply();
+            return result;
+        } catch (IOException | JSONException failure) {
+            if (!previous.isEmpty()) return previous;
+            throw failure;
+        }
+    }
+
+    static Detail detail(Work work) throws Exception {
+        if (work.url().isEmpty()) return new Detail("", "");
+        JSONObject item = get(work.url() + ".json");
+        Object raw = item.opt("description");
+        String description = raw instanceof JSONObject value ? clean(value, "value", 2000)
+                : raw instanceof String value ? value.strip() : "";
+        JSONArray subjects = item.optJSONArray("subjects");
+        return new Detail(description.substring(0, Math.min(2000, description.length())),
+                subjects == null ? "" : subjects.optString(0, "").strip());
+    }
+
+    private static Uri.Builder searchUri(Locale locale) {
+        return Uri.parse(HOST + "/search.json").buildUpon().appendQueryParameter("fields", FIELDS)
+                .appendQueryParameter("lang", locale.getLanguage());
+    }
+
+    private static List<Work> search(String address) throws Exception {
+        synchronized (searches) {
+            List<Work> cached = searches.get(address);
+            if (cached != null) return cached;
+        }
+        List<Work> result = works(get(address));
+        synchronized (searches) {
+            searches.put(address, result);
+            if (searches.size() > 16) searches.remove(searches.keySet().iterator().next());
+        }
+        return result;
+    }
+
+    private static List<Work> cachedWorks(String saved) {
+        if (saved.isEmpty()) return List.of();
+        try { return works(new JSONObject(saved)); }
+        catch (JSONException invalid) { return List.of(); }
+    }
+
+    static List<Work> works(JSONObject value) throws JSONException {
+        JSONArray docs = value.getJSONArray("docs");
+        List<Work> books = new ArrayList<>();
+        for (int i = 0; i < Math.min(docs.length(), 20); i++) {
+            JSONObject row = docs.optJSONObject(i);
+            if (row == null) continue;
+            String key = row.optString("key").replaceFirst("^/works/", "");
+            String title = clean(row, "title", 240);
+            if (!key.matches("OL[0-9]+W") || title.isEmpty()) continue;
+            JSONArray authors = row.optJSONArray("author_name");
+            String author = authors == null ? "" : authors.optString(0, "").strip();
+            books.add(new Work(key, title, author.substring(0, Math.min(160, author.length())),
+                    Math.max(0, row.optInt("first_publish_year")), Math.max(0, row.optInt("cover_i"))));
+        }
+        return List.copyOf(books);
+    }
+
+    private static String clean(JSONObject item, String field, int limit) {
+        String value = item.opt(field) instanceof String text ? text.strip() : "";
+        return value.substring(0, Math.min(limit, value.length()));
+    }
+
+    private static synchronized JSONObject get(String address) throws IOException, JSONException {
+        long wait = 1100 - (android.os.SystemClock.elapsedRealtime() - lastRequest);
+        if (wait > 0) android.os.SystemClock.sleep(wait);
+        if (Thread.currentThread().isInterrupted()) throw new IOException("Request cancelled");
+        lastRequest = android.os.SystemClock.elapsedRealtime();
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(6500);
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("User-Agent", "MJReader (https://github.com/MJSasha/mj-reader)");
+        try {
+            if (connection.getResponseCode() != 200 || connection.getContentLengthLong() > RESPONSE_LIMIT)
+                throw new IOException("Open Library request failed");
+            try (var input = connection.getInputStream()) {
+                return new JSONObject(new String(Flibusta.read(input, RESPONSE_LIMIT), StandardCharsets.UTF_8));
+            }
+        } finally { connection.disconnect(); }
+    }
+}

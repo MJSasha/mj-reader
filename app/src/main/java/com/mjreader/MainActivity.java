@@ -68,9 +68,12 @@ public class MainActivity extends Activity {
     private BookTransition bookTransition;
     private android.animation.ValueAnimator controlsAnimation;
     private ListView libraryList;
-    private ScrollView homeScroll;
     private boolean homeSelected = true;
-    private LinearLayout resumeSection;
+    private LinearLayout resumeSection, featuredSection, libraryCategories;
+    private List<OpenLibrary.Work> featuredBooks;
+    private boolean featuredLoading, featuredFailed;
+    private final CatalogCovers discoveryCovers = new CatalogCovers();
+    private final ExecutorService discoveryWorker = Executors.newSingleThreadExecutor();
     private BookAdapter adapter;
     private EditText librarySearch;
     private String query = "", filter = "all", collectionFilter = "";
@@ -88,6 +91,7 @@ public class MainActivity extends Activity {
     private FocusView focusView;
     private Button play, previousPageButton, nextPageButton;
     private SeekBar progress;
+    private ProgressBar textProgress;
     private int renderVersion, textStart, textEnd;
     private enum SettingsSection { TEXT, LAYOUT, PAGING, DISPLAY, RSVP, LIBRARY }
     private SettingsSection settingsSection = SettingsSection.TEXT;
@@ -145,6 +149,7 @@ public class MainActivity extends Activity {
             reimportId = state.getString("reimportId");
             query = state.getString("query", "");
             filter = state.getString("filter", "all");
+            if (filter.equals("favorite")) filter = "all";
             collectionFilter = state.getString("collection", "");
             libraryRow = state.getInt("libraryRow");
             libraryBookIndex = state.getInt("libraryBookIndex", -1);
@@ -335,6 +340,8 @@ public class MainActivity extends Activity {
         unregisterReceiver(downloadedBooks);
         handler.removeCallbacksAndMessages(null);
         worker.shutdown();
+        discoveryWorker.shutdownNow();
+        discoveryCovers.close();
         if (active.get() == this) {
             if (isFinishing()) CatalogActivity.clearSession();
             active.clear();
@@ -366,7 +373,7 @@ public class MainActivity extends Activity {
         if (current != null) leaveBook();
         else if (libraryLoaded && !homeSelected) {
             if (!filter.equals("all")) showShelf("all");
-            else navigate(ReaderNavigation.Tab.HOME, null);
+            else finish();
         }
         else finish();
     }
@@ -567,48 +574,33 @@ public class MainActivity extends Activity {
         pageReader = null;
         body = null;
         shell(closingBook);
-        homeScroll = null;
         LinearLayout mast = row();
         TextView brand = label("", 26, options.ink());
         brand.setTag("library-heading");
-        SpannableString wordmark = new SpannableString(getString(homeSelected ? R.string.startup_title : R.string.my_library));
-        if (homeSelected) wordmark.setSpan(new android.text.style.ForegroundColorSpan(options.brand()), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        SpannableString wordmark = new SpannableString(filter.equals("trash") ? filterLabel() : getString(R.string.startup_title));
+        if (!filter.equals("trash")) wordmark.setSpan(new android.text.style.ForegroundColorSpan(options.brand()), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         brand.setText(wordmark);
         brand.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) brand.setAccessibilityHeading(true);
-        mast.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-        Button add = readerAction("plus", getString(R.string.add_book), this::pickBooks);
-        add.setEnabled(!importing);
-        mast.addView(add, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        if (!homeSelected) {
-            space(mast);
-            mast.addView(readerAction("more", tr("Меню библиотеки", "Library menu"), this::libraryMenu),
+        if (filter.equals("trash")) {
+            mast.addView(readerAction("back", tr("Назад", "Back"), () -> showShelf("all")),
                     new LinearLayout.LayoutParams(dp(48), dp(48)));
+            space(mast);
+        }
+        mast.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!filter.equals("trash")) {
+            Button add = readerAction("plus", getString(R.string.add_book), this::pickBooks);
+            add.setEnabled(!importing);
+            mast.addView(add, new LinearLayout.LayoutParams(dp(48), dp(48)));
         }
         root.addView(mast);
-        gap(root, 8);
-        if (homeSelected) { homeContent(); return; }
-        LinearLayout shelves = row();
-        Button shelf = button(filterLabel(), options.onSelection(), options.selection(), 12, this::filterDialog);
-        shelf.setTag("library-shelf");
-        shelf.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        shelf.setContentDescription(filterLabel() + ". " + tr("Выбрать полку", "Choose shelf"));
-        String activeIcon = filter.equals("collection") ? collectionIcon(collectionFilter) : shelfIcon(filter);
-        shelf.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, activeIcon, options.onSelection()),
-                null, new ReaderIcon(this, "down", options.muted()), null);
-        shelves.addView(shelf, weight());
-        space(shelves);
-        addShelfShortcut(shelves, "favorite", "star");
-        space(shelves);
-        shelves.addView(readerAction("sort", tr("Вид и порядок", "View & sort"), this::sortDialog),
-                new LinearLayout.LayoutParams(dp(48), dp(48)));
-        root.addView(shelves, matchWrap());
-        gap(root, 8);
+        gap(root, 10);
         librarySearch = field(query);
-        librarySearch.setHint(tr("Поиск по полке", "Search shelf"));
+        librarySearch.setHint(tr("Название или автор", "Title or author"));
         librarySearch.setContentDescription(tr("Поиск по полке: название или автор", "Search shelf by title or author"));
         librarySearch.setSingleLine(true);
-        librarySearch.setMinHeight(dp(56));
+        librarySearch.setMinHeight(dp(52));
+        librarySearch.setTextSize(14);
         librarySearch.setBackgroundColor(Color.TRANSPARENT);
         librarySearch.setOnClickListener(v -> {
             librarySearch.requestFocus();
@@ -618,7 +610,7 @@ public class MainActivity extends Activity {
         librarySearch.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "search", options.muted()), null, null, null);
         librarySearch.setCompoundDrawablePadding(dp(12));
         LinearLayout searchField = row();
-        GradientDrawable searchSurface = shape(options.background(), 28);
+        GradientDrawable searchSurface = shape(options.surface(), 28);
         searchSurface.setStroke(dp(1), options.outline());
         searchField.setBackground(searchSurface);
         librarySearch.setOnFocusChangeListener((view, focused) -> searchSurface.setStroke(dp(focused ? 2 : 1),
@@ -633,6 +625,14 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(dp(48), dp(48));
         clearParams.setMarginEnd(dp(4));
         searchField.addView(clear, clearParams);
+        LinearLayout searchBar = row();
+        searchBar.addView(searchField, weight());
+        space(searchBar);
+        searchBar.addView(readerAction("sort", tr("Вид и порядок", "View & sort"), this::sortDialog),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+        root.addView(searchBar, matchWrap());
+        gap(root, 12);
+
         resumeSection = column();
         resumeSection.setTag("resume-section");
         resumeSection.setPadding(0, dp(4), 0, dp(16));
@@ -645,15 +645,31 @@ public class MainActivity extends Activity {
         libraryList.setClipToPadding(false);
         LinearLayout libraryHeader = column();
         libraryHeader.addView(resumeSection, matchWrap());
-        libraryHeader.addView(searchField, matchWrap());
-        LinearLayout categories = libraryCategories();
-        categories.setVisibility(filter.equals("all") && query.isBlank() ? View.VISIBLE : View.GONE);
-        libraryHeader.addView(categories, matchWrap());
-        gap(libraryHeader, 4);
+        LinearLayout shelfHeading = row();
+        TextView shelfTitle = label(filter.equals("all") ? getString(R.string.my_library) : filterLabel(), 22, options.ink());
+        shelfTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        if (Build.VERSION.SDK_INT >= 28) shelfTitle.setAccessibilityHeading(true);
+        shelfHeading.addView(shelfTitle, weight());
+        space(shelfHeading);
+        Button shelfButton = libraryCategory(tr("Полки", "Shelves"), "folder", this::filterDialog);
+        shelfButton.setTag("library-shelf");
+        shelfHeading.addView(shelfButton, new LinearLayout.LayoutParams(-2, -2));
+        libraryHeader.addView(shelfHeading, matchWrap());
+        libraryCategories = row();
+        libraryCategories.addView(libraryCategory(filterLabel("all"), "library", () -> showShelf("all")), new LinearLayout.LayoutParams(-2, -2));
+        space(libraryCategories);
+        libraryCategories.addView(libraryCategory(filterLabel("reading"), "book", () -> showShelf("reading")), new LinearLayout.LayoutParams(-2, -2));
+        libraryHeader.addView(libraryCategories, matchWrap());
+        updateLibraryCategories();
         libraryList.addHeaderView(libraryHeader, null, false);
+        LinearLayout libraryFooter = column();
         libraryUpdate = column();
-        libraryList.addFooterView(libraryUpdate, null, false);
+        featuredSection = column();
+        libraryFooter.addView(libraryUpdate, matchWrap());
+        libraryFooter.addView(featuredSection, matchWrap());
+        libraryList.addFooterView(libraryFooter, null, false);
         refreshLibraryUpdate();
+        renderFeatured();
         adapter = new BookAdapter();
         libraryList.setAdapter(adapter);
         LinearLayout body = column();
@@ -663,11 +679,14 @@ public class MainActivity extends Activity {
             query = librarySearch.getText().toString();
             clear.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
             updateResumeVisibility();
-            categories.setVisibility(filter.equals("all") && query.isBlank() ? View.VISIBLE : View.GONE);
+            updateLibraryCategories();
+            renderFeatured();
+            requestFeatured();
             refreshLibraryUpdate();
             libraryRow = 0;
             libraryBookIndex = -1; libraryOffset = 0;
             adapter.refresh();
+            libraryList.setSelection(0);
         }));
         adapter.refresh();
         ListView list = libraryList;
@@ -678,7 +697,7 @@ public class MainActivity extends Activity {
             public void onScroll(AbsListView view, int first, int visible, int total) {
                 if (list != libraryList || !list.isAttachedToWindow() || list.getChildCount() == 0) return;
                 libraryRow = first;
-                libraryBookIndex = first == 0 ? -1 : (first - 1) * adapter.columns();
+                libraryBookIndex = first == 0 ? -1 : Math.min(first - 1, Math.max(0, adapter.getCount() - 1)) * adapter.columns();
                 libraryOffset = list.getChildAt(0).getTop();
             }
         }));
@@ -691,84 +710,93 @@ public class MainActivity extends Activity {
             status.addView(importStatus, weight());
             body.addView(status, matchWrap()); gap(body, 8);
         }
-        ReaderNavigation.add(root, body, importing ? body : libraryList, options, ReaderNavigation.Tab.LIBRARY, this::navigate);
+        if (!filter.equals("trash"))
+            ReaderNavigation.add(root, body, importing ? body : libraryList, options, ReaderNavigation.Tab.HOME, this::navigate);
+        else {
+            int gutter = Math.max(20, (getResources().getConfiguration().screenWidthDp - ReaderNavigation.MAX_WIDTH) / 2);
+            root.setPadding(dp(gutter), root.getPaddingTop(), dp(gutter), root.getPaddingBottom());
+        }
+        requestFeatured();
     }
-    private View shelfViewport() { return homeSelected ? homeScroll : libraryList; }
-    private void homeContent() {
-        librarySearch = null;
-        libraryList = null;
-        adapter = null;
-        homeScroll = new ScrollView(this);
-        homeScroll.setFillViewport(false);
-        LinearLayout content = column();
-        homeScroll.addView(content);
-        root.addView(homeScroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        resumeSection = column();
-        content.addView(resumeSection, matchWrap());
-        refreshResume();
-        if (resumeSection.getChildCount() > 0) gap(content, 20);
-        List<Books.Book> recent = books.stream().filter(book -> !prefs.getBoolean(key(book, "deleted"), false))
-                .limit(3).collect(java.util.stream.Collectors.toList());
-        if (!recent.isEmpty()) {
-            TextView heading = label(tr("На полке", "On your shelf"), 20, options.ink());
-            heading.setTypeface(Typeface.DEFAULT_BOLD);
-            content.addView(heading, matchWrap());
-            gap(content, 8);
-            boolean narrow = getResources().getConfiguration().fontScale >= 1.6f || libraryWidth() < 340;
-            LinearLayout previews = narrow ? column() : row();
-            int posterWidth = dp(Math.min(168, (libraryWidth() - 16) / 3));
-            for (Books.Book book : recent.subList(0, Math.min(recent.size(), narrow ? 2 : 3))) {
-                if (previews.getChildCount() > 0) { if (narrow) gap(previews, 8); else space(previews); }
-                previews.addView(bookCard(book, !narrow), narrow ? matchWrap() : new LinearLayout.LayoutParams(posterWidth, -2));
+    private View shelfViewport() { return libraryList; }
+    private void updateLibraryCategories() {
+        libraryCategories.setVisibility((filter.equals("all") || filter.equals("reading")) && query.isBlank() ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < libraryCategories.getChildCount(); i++) {
+            if (libraryCategories.getChildAt(i) instanceof Button chip) {
+                boolean selected = i == (filter.equals("reading") ? 2 : 0);
+                chip.setSelected(selected);
+                chip.setTextColor(selected ? options.onSelection() : options.muted());
+                chip.setBackground(options.tonalFeedback(shape(selected ? options.selection() : options.surface(), 12),
+                        getResources().getDisplayMetrics().density));
+                chip.setCompoundDrawablesRelative(null, null, null, null);
             }
-            content.addView(previews, matchWrap());
-            gap(content, 12);
-            content.addView(button(getString(R.string.my_library), false, () -> navigate(ReaderNavigation.Tab.LIBRARY, null)), matchWrap());
-        } else {
-            content.addView(button(tr("Найти книгу", "Find a book"), true, () -> showCatalog(false, null)), matchWrap());
         }
-        libraryUpdate = column();
-        content.addView(libraryUpdate, matchWrap());
-        refreshLibraryUpdate();
-        importStatus = null;
-        if (importing) {
-            gap(content, 12);
-            importStatus = label(tr("Обрабатываем файлы…", "Processing files…"), 14, options.muted());
-            content.addView(importStatus, matchWrap());
-        }
-        ReaderNavigation.add(root, homeScroll, homeScroll, options, ReaderNavigation.Tab.HOME, this::navigate);
     }
-    private LinearLayout libraryCategories() {
-        LinearLayout sections = column();
-        gap(sections, 12);
-        List<String> shelves = List.of("reading", "want", "done", "favorite");
-        boolean single = getResources().getConfiguration().fontScale >= 1.6f;
-        LinearLayout pair = null;
-        for (int i = 0; i < shelves.size(); i++) {
-            if (i % 2 == 0 || single) {
-                if (i > 0) gap(sections, 8);
-                pair = row();
-                sections.addView(pair, matchWrap());
-            } else space(pair);
-            String shelf = shelves.get(i);
-            pair.addView(libraryCategory(filterLabel(shelf), shelfIcon(shelf), () -> showShelf(shelf)), weight());
+    private boolean showFeatured() { return filter.equals("all") && query.isBlank(); }
+    private void requestFeatured() {
+        if (!showFeatured() || featuredBooks != null || featuredLoading || featuredFailed) return;
+        featuredLoading = true;
+        Locale locale = getResources().getConfiguration().getLocales().get(0);
+        discoveryWorker.execute(() -> {
+            List<OpenLibrary.Work> result = null;
+            try { result = OpenLibrary.recommendations(prefs, OpenLibrary.Topic.ADVENTURE, locale); }
+            catch (Exception ignored) { /* The personal library stays usable offline. */ }
+            List<OpenLibrary.Work> loaded = result;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                featuredLoading = false;
+                featuredFailed = loaded == null;
+                featuredBooks = loaded;
+                if (current == null && !settingsOpen && featuredSection != null && featuredSection.isAttachedToWindow()) renderFeatured();
+            });
+        });
+    }
+    private void renderFeatured() {
+        featuredSection.removeAllViews();
+        if (!showFeatured()) return;
+        gap(featuredSection, 20);
+        TextView title = label(tr("Топ книг", "Featured books"), 21, options.ink());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        featuredSection.addView(title);
+        gap(featuredSection, 6);
+        if (featuredBooks == null || featuredBooks.isEmpty()) {
+            Button action = libraryCategory(tr("Найти книги", "Find books"), "globe", () -> showCatalog(false, null));
+            featuredSection.addView(action, matchWrap());
+            gap(featuredSection, 12);
+            return;
         }
-        List<String> names = new ArrayList<>(collectionNames());
-        if (!names.isEmpty()) {
-            gap(sections, 16);
-            TextView heading = label(tr("Коллекции", "Collections"), 18, options.ink());
-            heading.setTypeface(Typeface.DEFAULT_BOLD);
-            sections.addView(heading, matchWrap());
-            for (String name : names.subList(0, Math.min(3, names.size()))) {
-                gap(sections, 8);
-                sections.addView(libraryCategory(name, collectionIcon(name), () -> showCollection(name)), matchWrap());
-            }
-            if (names.size() > 3) {
-                gap(sections, 8);
-                sections.addView(libraryCategory(tr("Все коллекции", "All collections"), "folder", this::filterDialog), matchWrap());
-            }
+        boolean stacked = getResources().getConfiguration().fontScale >= 1.6f;
+        LinearLayout booksRow = stacked ? column() : row();
+        booksRow.setGravity(Gravity.TOP);
+        int width = Math.min(140, Math.max(64, (libraryWidth() - 16) / 3));
+        for (OpenLibrary.Work work : featuredBooks.subList(0, Math.min(3, featuredBooks.size()))) {
+            if (booksRow.getChildCount() > 0) { if (stacked) gap(booksRow, 8); else space(booksRow); }
+            LinearLayout tile = stacked ? row() : column();
+            tile.setMinimumHeight(dp(48));
+            tile.setFocusable(true);
+            tile.setOnClickListener(v -> startCatalog(false, work, null));
+            tile.setContentDescription(work.title() + ", " + work.author());
+            ImageView art = new ImageView(this);
+            art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            art.setBackground(shape(options.surfaceHigh(), 8)); art.setClipToOutline(true);
+            art.setImageDrawable(new CoverArt(work.title(), work.key().hashCode()));
+            discoveryCovers.bind(work.coverUrl(), art);
+            int coverWidth = stacked ? 48 : width;
+            tile.addView(art, new LinearLayout.LayoutParams(dp(coverWidth), dp(coverWidth * 3 / 2)));
+            LinearLayout text = column();
+            if (stacked) space(tile); else gap(tile, 5);
+            TextView name = label(work.title(), 14, options.ink());
+            name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END);
+            name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            text.addView(name);
+            TextView author = label(work.author(), 12, options.muted());
+            author.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            text.addView(author);
+            tile.addView(text, stacked ? weight() : matchWrap());
+            booksRow.addView(tile, stacked ? matchWrap() : new LinearLayout.LayoutParams(dp(width), -2));
         }
-        return sections;
+        featuredSection.addView(booksRow, matchWrap());
+        gap(featuredSection, 16);
     }
     private Button libraryCategory(String title, String icon, Runnable action) {
         Button item = button(title, false, action);
@@ -776,15 +804,8 @@ public class MainActivity extends Activity {
         item.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, icon, options.accent()), null, null, null);
         return item;
     }
-    private void libraryMenu() {
-        dialogs().setTitle(tr("Моя библиотека", "My library"))
-                .setItemIcons(new String[]{"download", "trash"})
-                .setItems(new String[]{getString(R.string.downloads), filterLabel("trash")}, (d, which) -> {
-                    if (which == 0) showCatalog(true, null); else showShelf("trash");
-                }).show();
-    }
     private void refreshLibraryUpdate() {
-        AppUpdates.Release update = homeSelected || filter.equals("all") && query.isBlank() ? AppUpdates.available(this) : null;
+        AppUpdates.Release update = filter.equals("all") && query.isBlank() ? AppUpdates.available(this) : null;
         libraryUpdate.removeAllViews();
         if (update == null) return;
         gap(libraryUpdate, 12);
@@ -823,14 +844,14 @@ public class MainActivity extends Activity {
     }
     private void navigate(ReaderNavigation.Tab tab, ReaderNavigation.Motion motion) {
         switch (tab) {
-            case HOME, LIBRARY -> {
-                boolean selectedHome = tab == ReaderNavigation.Tab.HOME;
-                if (settingsOpen || homeSelected != selectedHome) {
-                    homeSelected = selectedHome;
+            case HOME -> {
+                if (settingsOpen || !homeSelected) {
+                    homeSelected = true;
                     library();
                     ReaderNavigation.arrive(root, shelfViewport(), motion);
                 }
             }
+            case DOWNLOADS -> showCatalog(true, motion);
             case SETTINGS -> {
                 if (!settingsOverview) {
                     settingsY = 0;
@@ -842,7 +863,12 @@ public class MainActivity extends Activity {
         }
     }
     private void showCatalog(boolean downloads, ReaderNavigation.Motion motion) {
-        Intent intent = new Intent(this, CatalogActivity.class).putExtra(CatalogActivity.EXTRA_DOWNLOADS, downloads);
+        startCatalog(downloads, null, motion);
+    }
+    private void startCatalog(boolean downloads, OpenLibrary.Work work, ReaderNavigation.Motion motion) {
+        Intent intent = new Intent(this, CatalogActivity.class).putExtra(CatalogActivity.EXTRA_DOWNLOADS, downloads)
+                .putExtra(CatalogActivity.EXTRA_DISCOVERY, !downloads);
+        if (work != null) CatalogActivity.putWork(intent, work);
         if (motion != null) motion.put(intent);
         startActivityForResult(intent, CATALOG_REQUEST, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle());
     }
@@ -884,14 +910,14 @@ public class MainActivity extends Activity {
     }
     private void refreshResume() {
         resumeSection.removeAllViews();
-        if (homeSelected || filter.equals("all")) books.stream()
+        if (filter.equals("all")) books.stream()
                 .filter(book -> !prefs.getBoolean(key(book, "deleted"), false)
                         && prefs.getString(key(book, "status"), "want").equals("reading")
                         && prefs.getLong(key(book, "opened"), 0) > 0)
                 .max(Comparator.comparingLong(book -> prefs.getLong(key(book, "opened"), 0)))
                 .ifPresent(book -> {
                     boolean compact = getResources().getConfiguration().screenHeightDp < 400;
-                    TextView heading = label(tr("Продолжить чтение", "Continue reading"), compact ? 16 : 20, options.ink());
+                    TextView heading = label(tr("Продолжить чтение", "Continue reading"), compact ? 12 : 13, options.ink());
                     heading.setTypeface(Typeface.DEFAULT_BOLD);
                     if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
                     resumeSection.addView(heading, matchWrap());
@@ -901,39 +927,51 @@ public class MainActivity extends Activity {
         updateResumeVisibility();
     }
     private void updateResumeVisibility() {
-        resumeSection.setVisibility((homeSelected || query.isBlank()) && resumeSection.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        resumeSection.setVisibility(query.isBlank() && resumeSection.getChildCount() > 0 ? View.VISIBLE : View.GONE);
     }
     private void refreshShelf() {
-        if (homeSelected) { library(); return; }
+        if (adapter == null) { library(); return; }
         refreshResume();
         adapter.refresh();
     }
     private View continueCard(Books.Book book) {
+        var configuration = getResources().getConfiguration();
+        boolean wide = libraryWidth() >= 620 && configuration.fontScale < 1.6f;
+        boolean roomy = !wide && libraryWidth() >= 320 && configuration.fontScale < 1.6f
+                && configuration.screenHeightDp >= 540;
         LinearLayout card = row();
         card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        card.setBackground(feedback(shape(options.surface(), 16)));
-        ImageView image = new ImageView(this); image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        GradientDrawable surface = shape(options.surface(), 20);
+        surface.setStroke(dp(1), options.surfaceHigh());
+        card.setBackground(feedback(surface));
+        ImageView image = bookArtwork(book);
         image.setBackground(shape(options.background(), 8)); image.setClipToOutline(true);
-        Bitmap bitmap = cover(book);
-        if (bitmap != null) image.setImageBitmap(bitmap); else image.setImageDrawable(new CoverArt(title(book), book.id().hashCode()));
-        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        card.addView(image, new LinearLayout.LayoutParams(dp(56), dp(84))); space(card);
-        LinearLayout detail = column(); detail.setPadding(dp(4), 0, dp(8), 0);
+        int width = roomy ? 112 : wide ? 60 : 48;
+        card.addView(image, new LinearLayout.LayoutParams(dp(width), dp(width * 3 / 2))); space(card);
+        LinearLayout detail = column();
+        detail.setPaddingRelative(dp(4), 0, dp(4), 0);
+        if (!author(book).isBlank()) detail.addView(label(author(book), 12, options.muted()));
         int percent = Math.min(100, (int) (100L * prefs.getInt(key(book, "anchor"), 0) / Math.max(1, book.text().length() - 1)));
-        TextView title = label(title(book), 18, options.ink()); title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setMaxLines(2); title.setEllipsize(TextUtils.TruncateAt.END); detail.addView(title);
-        gap(detail, 4);
-        if (!author(book).isBlank()) detail.addView(label(author(book), 14, options.muted()));
-        TextView caption = label(percent + "%", 13, options.muted());
-        detail.addView(caption);
-        gap(detail, 8);
+        TextView name = label(title(book), roomy ? 23 : wide ? 20 : 17, options.ink());
+        name.setTypeface(roomy || wide ? Typeface.create("serif", Typeface.BOLD) : Typeface.DEFAULT_BOLD);
+        name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END); detail.addView(name);
+        gap(detail, 6); detail.addView(label(percent + "%", 12, options.muted())); gap(detail, 6);
         ProgressBar progress = libraryProgress(percent);
         progress.setTag("continue-progress");
         detail.addView(progress, new LinearLayout.LayoutParams(-1, dp(4)));
+        if (roomy) {
+            gap(detail, 8);
+            Button read = button(tr("Читать дальше", "Continue reading"), options.onAccent(), options.accent(), 16, () -> open(book, false, true));
+            read.setMinHeight(dp(52)); detail.addView(read, matchWrap());
+        }
         card.addView(detail, weight());
-        ImageView arrow = new ImageView(this); arrow.setImageDrawable(new ReaderIcon(this, "forward", options.onSelection()));
-        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        card.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        if (wide) {
+            space(card);
+            Button read = button(tr("Читать дальше", "Continue reading"), options.onAccent(), options.accent(), 16,
+                    () -> open(book, false, true));
+            read.setMinHeight(dp(52));
+            card.addView(read, new LinearLayout.LayoutParams(dp(172), -2));
+        }
         card.setContentDescription(tr("Продолжить чтение: ", "Continue reading: ") + title(book) + ", " + percent + "%");
         card.setTag("continue-reading"); card.setFocusable(true); card.setOnClickListener(v -> open(book, false, true));
         return card;
@@ -946,14 +984,12 @@ public class MainActivity extends Activity {
             case "reading" -> tr("Читаю", "Reading");
             case "want" -> tr("Хочу прочитать", "Want to read");
             case "done" -> tr("Прочитано", "Finished");
-            case "favorite" -> tr("Избранное", "Favorites");
             case "trash" -> tr("Корзина", "Trash");
             default -> tr("Все книги", "All books");
         };
     }
     private String shelfIcon(String shelf) {
         return switch (shelf) {
-            case "favorite" -> "star";
             case "reading" -> "book";
             case "want" -> "clock";
             case "done" -> "check";
@@ -961,14 +997,8 @@ public class MainActivity extends Activity {
             default -> "library";
         };
     }
-    private void addShelfShortcut(LinearLayout row, String shelf, String icon) {
-        Button shortcut = ReaderNavigation.toolbarItem(this, options, filterLabel(shelf), icon, filter.equals(shelf),
-                () -> showShelf(filter.equals(shelf) ? "all" : shelf));
-        shortcut.setTag("shelf-" + shelf);
-        row.addView(shortcut, new LinearLayout.LayoutParams(dp(48), dp(48)));
-    }
     private void filterDialog() {
-        List<String> filters = List.of("all", "favorite", "reading", "want", "done", "trash");
+        List<String> filters = List.of("all", "reading", "want", "done", "trash");
         List<String> items = new ArrayList<>();
         List<String> icons = new ArrayList<>();
         for (String shelf : filters) {
@@ -1001,7 +1031,7 @@ public class MainActivity extends Activity {
         picker.show();
     }
     private void showShelf(String shelf) {
-        homeSelected = false;
+        homeSelected = shelf.equals("all");
         filter = shelf;
         libraryRow = 0;
         libraryBookIndex = -1;
@@ -1086,7 +1116,7 @@ public class MainActivity extends Activity {
     }
     private class BookAdapter extends BaseAdapter {
         final List<Books.Book> visible = new ArrayList<>();
-        final int columnCount = grid && !filter.equals("trash") ? Math.max(1, Math.min(6, (libraryWidth() + 12) /
+        final int columnCount = grid && !filter.equals("trash") && (libraryWidth() >= 540 || prefs.contains("grid")) ? Math.max(1, Math.min(6, (libraryWidth() + 12) /
                 (getResources().getConfiguration().fontScale >= 1.6f ? 320 : 145))) : 1;
         int columns() {
             return columnCount;
@@ -1101,7 +1131,6 @@ public class MainActivity extends Activity {
                     String searchable = (title(book) + " " + author(book)).toLowerCase(Locale.ROOT).replace('ё', 'е');
                     if (!Arrays.stream(terms).allMatch(searchable::contains)) continue;
                 }
-                if (filter.equals("favorite") && !prefs.getBoolean(key(book, "favorite"), false)) continue;
                 if (filter.equals("collection") && !prefs.getStringSet(key(book, "collections"), Collections.emptySet()).contains(collectionFilter)) continue;
                 if (Arrays.asList("reading", "want", "done").contains(filter) && !prefs.getString(key(book, "status"), "want").equals(filter)) continue;
                 visible.add(book);
@@ -1118,16 +1147,12 @@ public class MainActivity extends Activity {
                 LinearLayout empty = column(); empty.setPadding(dp(16), dp(28), dp(16), dp(28));
                 String emptyTitle = switch (filter) {
                     case "trash" -> tr("Корзина пуста", "Trash is empty");
-                    case "favorite" -> tr("В избранном пока пусто", "No favorites yet");
                     default -> tr("Полка пока пуста", "This shelf is empty");
                 };
                 TextView heading = label(query.isBlank() ? emptyTitle : tr("Ничего не найдено", "No matching books"), 22, options.ink());
                 heading.setTypeface(Typeface.DEFAULT_BOLD); empty.addView(heading); gap(empty, 8);
                 if (!query.isBlank())
                     empty.addView(label(tr("Попробуйте другое название или имя автора.", "Try another title or author."), 15, options.muted()));
-                else if (filter.equals("favorite"))
-                    empty.addView(label(tr("Добавьте книгу в избранное через меню на её карточке.",
-                            "Add a book to Favorites from its card menu."), 15, options.muted()));
                 gap(empty, 20);
                 boolean emptyLibrary = query.isBlank() && filter.equals("all");
                 Button emptyAction = button(emptyLibrary ? getString(R.string.add_book)
@@ -1138,6 +1163,10 @@ public class MainActivity extends Activity {
                 });
                 emptyAction.setEnabled(!emptyLibrary || !importing);
                 empty.addView(emptyAction, matchWrap());
+                if (emptyLibrary) {
+                    gap(empty, 8);
+                    empty.addView(libraryCategory(tr("Найти книги", "Find books"), "globe", () -> showCatalog(false, null)), matchWrap());
+                }
                 return empty;
             }
             boolean tiles = columns() > 1;
@@ -1150,7 +1179,7 @@ public class MainActivity extends Activity {
             } : row();
             line.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             if (tiles) line.setTag("library-grid-row");
-            line.setPadding(0, dp(6), 0, dp(6));
+            line.setPadding(0, dp(4), 0, dp(4));
             for (int i = 0; i < columns(); i++) {
                 int item = index * columns() + i;
                 if (i > 0) line.addView(new View(MainActivity.this), new LinearLayout.LayoutParams(dp(12), 1));
@@ -1171,12 +1200,12 @@ public class MainActivity extends Activity {
         String status = state.equals("reading") ? tr("Читаю", "Reading") : state.equals("done") ? tr("Прочитано", "Finished") : tr("В планах", "To read");
         if (state.equals("done")) percent = 100;
         String progressText = state.equals("want") ? status : status + " · " + percent + "%";
-        if (prefs.getBoolean(key(book, "favorite"), false)) progressText += tr(" · Избранное", " · Favorite");
         if (tile) {
             View poster = posterCard(book, progressText, state.equals("reading") ? percent : -1);
             bindBookCard(poster, book, progressText);
             return poster;
         }
+        if (!deleted) return shelfBookRow(book, progressText);
         LinearLayout card = column();
         card.setPadding(dp(12), dp(12), dp(12), dp(12));
         card.setClipToOutline(true);
@@ -1198,27 +1227,29 @@ public class MainActivity extends Activity {
             gap(detail, 4);
             detail.addView(authorView);
         }
-        if (deleted) {
-            info.addView(detail, weight());
-            card.addView(info);
-            trashBookActions(card, book);
-            return card;
-        }
-        gap(detail, 4);
-        LinearLayout meta = row();
-        TextView progressLabel = label(progressText, 12, options.muted());
-        meta.addView(progressLabel, weight());
-        Button more = readerAction("more", tr("Действия с книгой ", "Book actions for ") + title(book), () -> bookMenu(book));
-        meta.addView(more, new LinearLayout.LayoutParams(dp(48), -2));
-        detail.addView(meta);
         info.addView(detail, weight());
         card.addView(info);
-        bindBookCard(card, book, progressText);
-        for (TextView label : new TextView[]{titleView, authorView, progressLabel})
-            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        if (state.equals("reading")) {
-            card.addView(libraryProgress(percent), new LinearLayout.LayoutParams(-1, dp(4)));
-        }
+        trashBookActions(card, book);
+        return card;
+    }
+    private View shelfBookRow(Books.Book book, String status) {
+        LinearLayout card = row();
+        card.setPaddingRelative(dp(10), 0, 0, 0);
+        card.setMinimumHeight(dp(48));
+        card.setBackground(options.tonalFeedback(shape(options.surface(), 12), getResources().getDisplayMetrics().density));
+        ImageView art = bookArtwork(book);
+        art.setBackground(shape(options.surfaceHigh(), 6)); art.setClipToOutline(true);
+        card.addView(art, new LinearLayout.LayoutParams(dp(28), dp(42))); space(card);
+        LinearLayout captions = column();
+        TextView name = label(title(book), 14, options.ink()); name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        captions.addView(name);
+        if (!author(book).isBlank()) captions.addView(label(author(book), 12, options.muted()));
+        captions.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        card.addView(captions, weight());
+        Button actions = ReaderNavigation.toolbarItem(this, options, tr("Действия с книгой ", "Book actions for ") + title(book),
+                "more", false, () -> bookMenu(book));
+        card.addView(actions, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bindBookCard(card, book, status);
         return card;
     }
     private ImageView bookArtwork(Books.Book book) {
@@ -1370,10 +1401,8 @@ public class MainActivity extends Activity {
         return result;
     }
     private void bookMenu(Books.Book book) {
-        boolean favorite = prefs.getBoolean(key(book, "favorite"), false);
         String[] actions = {
                 tr("Коллекции", "Collections"), tr("Статус чтения", "Reading status"),
-                favorite ? tr("Убрать из избранного", "Remove from favorites") : tr("Добавить в избранное", "Add to favorites"),
                 tr("Управление книгой", "Manage book"), tr("В корзину", "Move to Trash")
         };
         dialogs().setTitle(title(book)).setItems(actions, (dialog, index) -> {
@@ -1388,9 +1417,8 @@ public class MainActivity extends Activity {
                         refreshShelf();
                     }).show();
                 }
-                case 2 -> { prefs.edit().putBoolean(key(book, "favorite"), !favorite).apply(); refreshShelf(); }
-                case 3 -> manageBook(book);
-                case 4 -> {
+                case 2 -> manageBook(book);
+                case 3 -> {
                     prefs.edit().putBoolean(key(book, "deleted"), true).apply();
                     refreshShelf();
                     dialogs().setTitle(tr("Книга в корзине", "Book moved to Trash"))
@@ -1466,13 +1494,15 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == CATALOG_REQUEST) {
+            if (result == RESULT_OK && data != null && data.getBooleanExtra(CatalogActivity.EXTRA_DISCOVERY, false)) {
+                showCatalog(false, ReaderNavigation.Motion.take(data));
+                return;
+            }
             if (result == RESULT_OK && data != null && data.hasExtra(CatalogActivity.EXTRA_SETTINGS)) {
                 ReaderNavigation.Motion motion = ReaderNavigation.Motion.take(data);
                 if (data.getBooleanExtra(CatalogActivity.EXTRA_SETTINGS, false)) navigate(ReaderNavigation.Tab.SETTINGS, motion);
                 else {
-                    ReaderNavigation.Tab tab = data.getBooleanExtra(CatalogActivity.EXTRA_LIBRARY, false)
-                            ? ReaderNavigation.Tab.LIBRARY : ReaderNavigation.Tab.HOME;
-                    if (settingsOpen || homeSelected != (tab == ReaderNavigation.Tab.HOME)) navigate(tab, motion);
+                    if (settingsOpen || !homeSelected) navigate(ReaderNavigation.Tab.HOME, motion);
                     else ReaderNavigation.arrive(root, shelfViewport(), motion);
                 }
             }
@@ -1663,7 +1693,14 @@ public class MainActivity extends Activity {
         Button menu = ReaderNavigation.readingItem(this, options, tr("Меню чтения", "Reading menu"), "more", this::readerMenu);
         top.addView(menu, new LinearLayout.LayoutParams(dp(48), controlHeight));
         header.addView(top);
-        if (!compact) gap(header, 8);
+        if (!compact) {
+            gap(header, 8);
+            if (!focus) {
+                View divider = new View(this);
+                divider.setBackgroundColor(options.surfaceHigh());
+                header.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+            }
+        }
         updateChapterLabel();
         root.addView(header);
         if (focus) focusScreen(); else textScreen();
@@ -1780,9 +1817,15 @@ public class MainActivity extends Activity {
         });
     }
     private void readingFooter() {
-        boolean compact = getResources().getConfiguration().screenHeightDp < 400;
+        var configuration = getResources().getConfiguration();
+        boolean compact = configuration.screenHeightDp < 400;
         boolean pages = options.flag("pages", false);
         footer = column();
+        textProgress = null;
+        if (!pages && configuration.screenHeightDp >= 610 && configuration.fontScale < 1.6f) {
+            readingDock();
+            return;
+        }
         footer.setPadding(dp(8), compact ? 0 : dp(4), dp(8), compact ? 0 : dp(4));
         footer.setBackground(compact ? shape(options.surface(), 20) : ReaderNavigation.panel(this, options));
         LinearLayout navigation = row();
@@ -1821,6 +1864,67 @@ public class MainActivity extends Activity {
         dock.topMargin = dp(8);
         root.addView(footer, dock);
         updateTextProgress();
+    }
+    private void readingDock() {
+        previousPageButton = nextPageButton = null;
+        footer.setPadding(dp(8), dp(6), dp(8), dp(3));
+        footer.setBackground(ReaderNavigation.panel(this, options));
+        LinearLayout summary = column();
+        summary.setPaddingRelative(dp(12), dp(7), dp(12), 0);
+        summary.setMinimumHeight(dp(48));
+        summary.setGravity(Gravity.CENTER_VERTICAL);
+        summary.setFocusable(true);
+        summary.setBackground(options.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
+        summary.setOnClickListener(v -> chooseReadingPosition());
+        textProgress = libraryProgress(0);
+        summary.addView(textProgress, new LinearLayout.LayoutParams(-1, dp(4)));
+        gap(summary, 4);
+        LinearLayout line = row();
+        counter = label("", 12, options.muted()); counter.setMaxLines(1); counter.setEllipsize(TextUtils.TruncateAt.END);
+        line.addView(counter, weight());
+        ImageView next = new ImageView(this);
+        next.setImageDrawable(new ReaderIcon(this, "next", options.muted()));
+        next.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        line.addView(next, new LinearLayout.LayoutParams(dp(16), dp(16)));
+        summary.addView(line, matchWrap());
+        footer.addView(summary, matchWrap());
+        LinearLayout actions = row();
+        actions.setTag("reader-panel-actions");
+        actions.addView(dockAction(tr("Главы", "Chapters"), tr("Оглавление", "Contents"), "list", this::contents), weight());
+        actions.addView(dockAction(tr("Закладка", "Bookmark"), tr("Добавить закладку", "Add bookmark"), "bookmark", this::addBookmark), weight());
+        actions.addView(dockAction(tr("Тема", "Theme"), tr("Тема чтения", "Reading theme"), "sun", this::toggleReadingTheme), weight());
+        if (!reading.words.isEmpty()) actions.addView(dockAction(tr("По слову", "One word"),
+                getString(R.string.rsvp_action), "rsvp", () -> { focus = true; reader(); }), weight());
+        footer.addView(actions, matchWrap());
+        LinearLayout.LayoutParams dock = new LinearLayout.LayoutParams(-1, -2);
+        dock.topMargin = dp(8);
+        root.addView(footer, dock);
+        updateTextProgress();
+    }
+    private Button dockAction(String caption, String description, String icon, Runnable action) {
+        Button button = ReaderNavigation.readingItem(this, options, description, icon, action);
+        button.setText(caption); button.setTextSize(11); button.setAllCaps(false);
+        button.setTextColor(icon.equals("rsvp") ? options.accent() : options.muted());
+        button.setGravity(Gravity.CENTER); button.setPadding(0, dp(4), 0, 0);
+        ReaderIcon glyph = new ReaderIcon(this, icon, icon.equals("rsvp") ? options.accent() : options.ink());
+        glyph.setBounds(0, 0, dp(20), dp(20));
+        button.setCompoundDrawablesRelative(null, glyph, null, null);
+        button.setBackground(options.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
+        return button;
+    }
+    private void chooseReadingPosition() {
+        int initial = (int) (100L * anchor / Math.max(1, current.text().length() - 1));
+        int[] selected = {initial};
+        LinearLayout content = column();
+        range(content, tr("Процент книги", "Book percentage"), 0, 100, initial, p -> selected[0] = p);
+        dialogs().setTitle(tr("Позиция в книге", "Position in book")).setView(content)
+                .setNegativeButton(tr("Отмена", "Cancel"), null)
+                .setPositiveButton(tr("Перейти", "Go to"), (d, which) ->
+                        jump((int) ((current.text().length() - 1L) * selected[0] / 100))).show();
+    }
+    private void toggleReadingTheme() {
+        options.put("theme", options.light() ? 0 : 2);
+        changedOptions();
     }
     private Button readerAction(String icon, String description, Runnable action) {
         Button button = button("", false, action);
@@ -2245,9 +2349,14 @@ public class MainActivity extends Activity {
         int minutes = readingPace.minutesLeft(boundary - position);
         String progress = percent + "%  ·  " + tr("≈ " + minutes + " мин до конца главы", "≈ " + minutes + " min left in chapter");
         var configuration = getResources().getConfiguration();
-        counter.setText(!options.flag("pages", false) || configuration.screenHeightDp < 400
-                || configuration.screenWidthDp < 600 || configuration.fontScale >= 1.6f
-                ? percent + "%  ·  " + tr("≈ " + minutes + " мин", "≈ " + minutes + " min") : progress);
+        boolean shortStatus = textProgress == null && (!options.flag("pages", false) || configuration.screenHeightDp < 400
+                || configuration.screenWidthDp < 600 || configuration.fontScale >= 1.6f);
+        counter.setText(shortStatus ? percent + "%  ·  " + tr("≈ " + minutes + " мин", "≈ " + minutes + " min") : progress);
+        if (textProgress != null) {
+            textProgress.setProgress(percent);
+            if (counter.getParent() instanceof View line && line.getParent() instanceof View summary)
+                summary.setContentDescription(progress + ". " + tr("Перейти к позиции", "Go to position"));
+        }
         counter.setContentDescription(progress);
         if (chapterLabel != null) updateChapterLabel();
     }
@@ -2338,7 +2447,7 @@ public class MainActivity extends Activity {
             switch (index) {
                 case 0 -> searchBook();
                 case 1 -> bookmarks();
-                case 2 -> { options.put("theme", options.light() ? 0 : 2); changedOptions(); }
+                case 2 -> toggleReadingTheme();
                 case 3 -> {
                     settingsY = 0;
                     settingsOverview();
@@ -2502,7 +2611,7 @@ public class MainActivity extends Activity {
             wordPanel.addView(mode, matchWrap());
         }
         focusView = new FocusView();
-        wordPanel.addView(focusView, new LinearLayout.LayoutParams(-1, dp(sideBySide ? 132 : 180)));
+        wordPanel.addView(focusView, new LinearLayout.LayoutParams(-1, dp(sideBySide ? 132 : config.screenHeightDp >= 760 ? 232 : 160)));
         focusView.setOnClickListener(v -> setFullscreen(!fullscreen));
         contextLabel = label("", 15, options.muted());
         contextLabel.setGravity(Gravity.CENTER);
@@ -2511,13 +2620,18 @@ public class MainActivity extends Activity {
         counter = label("", 13, options.muted());
         counter.setGravity(Gravity.CENTER);
         wordPanel.addView(counter);
-        play = button(getString(R.string.start), options.onAccent(), options.accent(), 26, this::togglePlayback);
-        play.setMinHeight(dp(52));
-        content.addView(play, matchWrap());
-        gap(content, 16);
-        range(content, getString(R.string.speed), 100, 900, speed, value -> {
+        LinearLayout pace = column();
+        pace.setPadding(dp(12), dp(10), dp(12), 0);
+        pace.setBackground(shape(options.surface(), 20));
+        range(pace, getString(R.string.speed), 100, 900, speed, value -> {
             speed = value; options.put("speed", speed); persistOptions(); updateFocus();
         });
+        content.addView(pace, matchWrap());
+        gap(content, 12);
+        play = button(getString(R.string.start), options.onAccent(), options.accent(), 16, this::togglePlayback);
+        play.setMinHeight(dp(52));
+        content.addView(play, matchWrap());
+        gap(content, 12);
         LinearLayout navigation = column();
         navigation.setTag("rsvp-navigation");
         navigation.setVisibility(View.GONE);

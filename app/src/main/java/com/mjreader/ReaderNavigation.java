@@ -43,8 +43,8 @@ final class ReaderNavigation {
     static final int MAX_WIDTH = 1040;
 
     enum Tab {
-        HOME(R.string.home, "home-filled"), SEARCH(R.string.search, "search"),
-        LIBRARY(R.string.my_library, "library"), SETTINGS(R.string.settings, "settings");
+        HOME(R.string.my_library, "library"), SEARCH(R.string.find_books, "search"),
+        DOWNLOADS(R.string.downloads, "download"), SETTINGS(R.string.settings, "settings");
 
         final int title;
         final String icon;
@@ -336,6 +336,17 @@ final class ReaderNavigation {
                     if (child != this) action.accept(child);
                 }
             }
+        }
+
+        @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+            if (child != body || dock.getVisibility() != VISIBLE || dock.getBottom() <= 0)
+                return super.drawChild(canvas, child, drawingTime);
+            int saved = canvas.save();
+            // Content can move behind the dock, but never reappear below it in the system gesture area.
+            canvas.clipRect(0, 0, getWidth(), dock.getBottom());
+            boolean drawn = super.drawChild(canvas, child, drawingTime);
+            canvas.restoreToCount(saved);
+            return drawn;
         }
 
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {

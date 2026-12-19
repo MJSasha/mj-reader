@@ -3,6 +3,7 @@
     <string name="home">Главная</string>
     <string name="my_library">Моя библиотека</string>
     <string name="search">Поиск</string>
+    <string name="find_books">Найти книги</string>
     <string name="downloads">Загрузки</string>
     <string name="settings">Настройки</string>
     <string name="loading_books">Загружаем книги…</string>
