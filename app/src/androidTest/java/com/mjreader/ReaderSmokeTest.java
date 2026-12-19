@@ -798,14 +798,18 @@ public class ReaderSmokeTest extends Instrumentation {
                 if (progress == null || progress.getMax() != 100 || progress.getProgress() != expectedProgress)
                     throw new AssertionError("Resume progress differs from the saved position");
                 View shelf = screen.getWindow().getDecorView().findViewWithTag("library-shelf");
+                ListView list = (ListView) field(screen, "libraryList");
                 int[] position = new int[2]; shelf.getLocationOnScreen(position);
-                if (position[1] >= 360 * screen.getResources().getDisplayMetrics().density)
-                    throw new AssertionError("Library header leaves too little space for the shelf");
+                int shelfTop = position[1];
+                list.getLocationOnScreen(position);
+                if (shelfTop >= position[1] + list.getHeight() - list.getPaddingBottom() - shelf.getHeight())
+                    throw new AssertionError("The Shelves action must remain visible above the dock");
                 EditText search = (EditText) field(screen, "librarySearch");
                 search.getLocationOnScreen(position);
                 int searchTop = position[1];
                 resume.getLocationOnScreen(position);
-                if (position[1] >= searchTop) throw new AssertionError("Resume should precede search on phones");
+                if (searchTop + search.getHeight() > position[1])
+                    throw new AssertionError("The fixed search field must precede the scrolling resume card");
                 search.setText("no-matching-book-qa");
                 if (resume.isShown()) throw new AssertionError("Resume card obscures search results");
                 invoke(screen, "library"); // The same rebuild also runs when a Fold window changes size.
