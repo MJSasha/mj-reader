@@ -316,15 +316,38 @@ final class CatalogCheck {
                     Thread.sleep(1300); capture("catalog-complete");
                     test.runOnMainSync(() -> {
                         View ready = taskScreen.getWindow().getDecorView();
-                        require(ready.findViewWithTag("download-status") != null && ready.findViewWithTag("download-progress") == null,
-                                "Completed cards show status without a transfer meter");
+                        require(ready.findViewWithTag("download-group-COMPLETE") != null
+                                        && ready.findViewWithTag("download-status") != null && ready.findViewWithTag("download-progress") == null,
+                                "Completed books have a separate group with no transfer meter");
                     });
                     var slowEntry = failover.feed().entries().get(1); String slowId = BookDownloads.create(context, slowEntry); jobs.add(slowId);
                     test.runOnMainSync(() -> BookDownloadService.command(context, "start", slowId));
                     long deadline = System.currentTimeMillis() + 10000;
                     while (BookDownloads.get(context, slowId).optLong("done") == 0 && System.currentTimeMillis() < deadline) Thread.sleep(100);
                     require(BookDownloads.get(context, slowId).optLong("done") > 0, "Stream progress persisted");
-                    test.runOnMainSync(() -> BookDownloadService.command(context, "cancel", slowId)); waitState(slowId, "cancelled", 10000);
+                    ListView downloadsList = (ListView) field(taskScreen, "downloadsList");
+                    Button[] cancelTransfer = {null};
+                    long progressUntil = System.currentTimeMillis() + 5000;
+                    do {
+                        test.runOnMainSync(() -> {
+                            View screenView = taskScreen.getWindow().getDecorView();
+                            android.widget.ProgressBar progress = screenView.findViewWithTag("download-progress");
+                            if (progress == null || !progress.isShown() || progress.getProgress() <= 0) return;
+                            require(downloadsList == uncheckedField(taskScreen, "downloadsList")
+                                            && screenView.findViewWithTag("download-group-ACTIVE") != null,
+                                    "Active transfers appear first while the list and its navigation stay mounted");
+                            Button cancel = screenView.findViewWithTag("download-cancel");
+                            require(cancel != null && cancel.getWidth() >= Math.round(48 * context.getResources().getDisplayMetrics().density)
+                                            && cancel.getContentDescription() != null,
+                                    "Active transfer has an accessible 48 dp cancel target");
+                            cancelTransfer[0] = cancel;
+                        });
+                        if (cancelTransfer[0] == null) Thread.sleep(100);
+                    } while (cancelTransfer[0] == null && System.currentTimeMillis() < progressUntil);
+                    require(cancelTransfer[0] != null, "Visible transfer shows determinate progress");
+                    capture("downloads-transfer");
+                    test.runOnMainSync(() -> require(cancelTransfer[0].performClick(), "Cancel from the active transfer row"));
+                    waitState(slowId, "cancelled", 10000);
                     test.runOnMainSync(() -> BookDownloadService.command(context, "start", slowId));
                     Instrumentation.ActivityMonitor readerMonitor = test.addMonitor(MainActivity.class.getName(), null, false);
                     test.runOnMainSync(() -> invoke(taskScreen, "readDownload", new Class[]{JSONObject.class}, complete));

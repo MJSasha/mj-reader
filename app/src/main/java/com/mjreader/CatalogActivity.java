@@ -3,7 +3,6 @@ package com.mjreader;
 import android.Manifest;
 import android.app.*;
 import android.content.*;
-import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.os.*;
@@ -68,9 +67,17 @@ public class CatalogActivity extends Activity {
     private int catalogItem = -1, catalogTop;
     private int resultColumns = 1;
     private int downloadRow, downloadTop;
+    private String downloadAnchor = "";
+    private enum DownloadGroup { ACTIVE, RETRY, COMPLETE }
+    private record DownloadRow(DownloadGroup group, List<JSONObject> jobs) {
+        String key() { return jobs.isEmpty() ? group.name() : jobs.get(0).optString("id"); }
+        boolean contains(String key) {
+            return key().equals(key) || jobs.stream().anyMatch(job -> job.optString("id").equals(key));
+        }
+    }
     private boolean askDownloadNotifications;
     private String pendingUrl = "";
-    private record Retained(List<Flibusta.Entry> entries, Set<String> pages, List<JSONObject> jobs, boolean jobsLoaded,
+    private record Retained(List<Flibusta.Entry> entries, Set<String> pages, List<JSONObject> jobs, Set<String> activeJobs, boolean jobsLoaded,
             String url, String next, String title, String message, String pending, String failed, boolean pagingFailed,
             List<OpenLibrary.Work> discoveryBooks, OpenLibrary.Detail workDetail, String discoveryError) {}
     private record Session(Bundle frame, Retained data) {}
@@ -80,11 +87,6 @@ public class CatalogActivity extends Activity {
     private final List<Flibusta.Entry> entries = new ArrayList<>();
     private final Deque<String> history = new ArrayDeque<>();
     private List<JSONObject> jobs = new ArrayList<>();
-    private List<JSONObject> orderedDownloads() {
-        List<JSONObject> ordered = new ArrayList<>(jobs);
-        ordered.sort(Comparator.comparing(job -> !activeJobs.contains(job.optString("id"))));
-        return ordered;
-    }
     private Set<String> activeJobs = Set.of();
     private BaseAdapter adapter;
     private final Runnable refresh = new Runnable() {
@@ -106,6 +108,7 @@ public class CatalogActivity extends Activity {
                     jobs = updated; activeJobs = active;
                     if (structure) {
                         downloadRow = downloadTop = 0;
+                        downloadAnchor = "";
                         content.removeAllViews();
                         downloadsList = null; adapter = null;
                         downloadsPage();
@@ -148,6 +151,7 @@ public class CatalogActivity extends Activity {
             languageFilter = state.getString("languageFilter", "");
             catalogItem = state.getInt("catalogItem"); catalogTop = state.getInt("catalogTop");
             downloadRow = state.getInt("downloadRow"); downloadTop = state.getInt("downloadTop");
+            downloadAnchor = state.getString("downloadAnchor", "");
             ArrayList<String> saved = state.getStringArrayList("history"); if (saved != null) history.addAll(saved);
         }
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::back);
@@ -155,6 +159,7 @@ public class CatalogActivity extends Activity {
         Retained retained = previous == null ? (Retained) getLastNonConfigurationInstance() : previous.data();
         if (retained != null) {
             entries.addAll(retained.entries()); loadedPages.addAll(retained.pages()); jobs = retained.jobs(); jobsLoaded = retained.jobsLoaded();
+            activeJobs = retained.activeJobs();
             currentUrl = retained.url(); next = retained.next(); feedTitle = retained.title(); message = retained.message();
             restoreUrl = retained.pending();
             failedUrl = retained.failed(); pagingFailed = retained.pagingFailed();
@@ -192,10 +197,11 @@ public class CatalogActivity extends Activity {
         state.putBoolean("openedForDownloads", openedForDownloads);
         rememberScroll(); state.putInt("catalogItem", catalogItem); state.putInt("catalogTop", catalogTop);
         state.putInt("downloadRow", downloadRow); state.putInt("downloadTop", downloadTop);
+        state.putString("downloadAnchor", downloadAnchor);
         state.putString("url", pendingUrl.isEmpty() ? currentUrl : pendingUrl); state.putStringArrayList("history", new ArrayList<>(history));
     }
     @Override public Object onRetainNonConfigurationInstance() {
-        return new Retained(new ArrayList<>(entries), new HashSet<>(loadedPages), new ArrayList<>(jobs), jobsLoaded,
+        return new Retained(new ArrayList<>(entries), new HashSet<>(loadedPages), new ArrayList<>(jobs), activeJobs, jobsLoaded,
                 currentUrl, next, feedTitle, message, pendingUrl, failedUrl, pagingFailed, discoveryBooks, workDetail, discoveryError);
     }
     @Override public void finish() {
@@ -208,9 +214,11 @@ public class CatalogActivity extends Activity {
         if (Build.VERSION.SDK_INT < 34 && getCallingActivity() != null) overridePendingTransition(0, 0);
     }
     private void rememberScroll() {
-        if (downloads && downloadsList != null && downloadsList.isAttachedToWindow() && downloadsList.getChildCount() > 0) {
-            downloadRow = downloadsList.getFirstVisiblePosition() * catalogColumns();
+        if (downloads && adapter instanceof DownloadsAdapter downloadAdapter && downloadsList != null && downloadsList.isAttachedToWindow()
+                && downloadsList.getChildCount() > 0 && downloadsList.getFirstVisiblePosition() < adapter.getCount()) {
+            downloadRow = downloadsList.getFirstVisiblePosition();
             downloadTop = downloadsList.getChildAt(0).getTop();
+            downloadAnchor = downloadRow == 0 && downloadTop == 0 ? "" : downloadAdapter.getItem(downloadRow).key();
         }
         if (!downloads && resultsList != null && resultsList.isAttachedToWindow() && resultsList.getChildCount() > 0) {
             int row = resultsList.getFirstVisiblePosition();
@@ -270,14 +278,14 @@ public class CatalogActivity extends Activity {
         setContentView(root); root.requestApplyInsets();
         LinearLayout mast = row();
         mast.setMinimumHeight(dp(48));
-        if (downloads || editions || discovery && work != null || !history.isEmpty() || !discovery && getIntent().getBooleanExtra(EXTRA_DISCOVERY, false)) {
+        if (!downloads && (editions || discovery && work != null || !history.isEmpty() || !discovery && getIntent().getBooleanExtra(EXTRA_DISCOVERY, false))) {
             mast.addView(iconButton(tr("Назад", "Back"), "back", this::back)); space(mast);
         }
         String heading = downloads ? getString(R.string.downloads)
                 : editions ? tr("Файлы в OPDS", "Files in OPDS")
                 : discovery ? work == null ? tr("Найти книги", "Find books") : tr("О книге", "About the book")
                 : tr("Каталог OPDS", "OPDS catalog");
-        TextView title = text(heading, 28, theme.ink());
+        TextView title = text(heading, downloads ? 32 : 28, theme.ink());
         title.setTag("catalog-heading");
         title.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
@@ -1166,165 +1174,309 @@ public class CatalogActivity extends Activity {
             return;
         }
         if (jobs.isEmpty()) {
-            empty(tr("Загрузок пока нет", "No downloads yet"), tr("Откройте книгу в каталоге и нажмите «Скачать».", "Choose a book in the catalog and tap Download."));
+            emptyDownloads();
             return;
         }
         ListView list = list(); downloadsList = list;
-        int columns = catalogColumns();
-        adapter = new BaseAdapter() {
-            private List<JSONObject> visibleJobs = orderedDownloads();
-            @Override public void notifyDataSetChanged() {
-                visibleJobs = orderedDownloads();
-                super.notifyDataSetChanged();
-            }
-            public boolean hasStableIds() { return true; }
-            public int getCount() { return (visibleJobs.size() + columns - 1) / columns; }
-            public JSONObject getItem(int row) { return visibleJobs.get(row * columns); }
-            public long getItemId(int row) { return getItem(row).optString("id").hashCode(); }
-            public View getView(int row, View convert, ViewGroup parent) {
-                LinearLayout line = convert == null ? row() : (LinearLayout) convert;
-                line.setGravity(Gravity.TOP);
-                line.setPadding(0, 0, 0, dp(12));
-                for (int col = 0; col < columns; col++) {
-                    int index = row * columns + col;
-                    FrameLayout cell;
-                    if (col >= line.getChildCount()) {
-                        cell = new FrameLayout(CatalogActivity.this);
-                        LinearLayout.LayoutParams params = weight();
-                        if (col > 0) params.setMarginStart(dp(12));
-                        line.addView(cell, params);
-                    } else cell = (FrameLayout) line.getChildAt(col);
-                    if (index < visibleJobs.size()) bindDownload(cell, visibleJobs.get(index));
-                    else cell.removeAllViews();
-                }
-                return line;
-            }
-        };
-        list.setAdapter(adapter); content.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
-        list.setSelectionFromTop(downloadRow / columns, downloadTop);
+        DownloadsAdapter downloadsAdapter = new DownloadsAdapter();
+        adapter = downloadsAdapter;
+        list.setAdapter(downloadsAdapter);
+        content.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        int position = Math.min(downloadRow, downloadsAdapter.getCount() - 1);
+        for (int i = 0; !downloadAnchor.isEmpty() && i < downloadsAdapter.getCount(); i++) {
+            if (downloadsAdapter.getItem(i).contains(downloadAnchor)) { position = i; break; }
+        }
+        list.setSelectionFromTop(position, downloadTop);
     }
+
+    private final class DownloadsAdapter extends BaseAdapter {
+        private final int columns = resultColumns;
+        private List<DownloadRow> rows = rows();
+
+        private List<DownloadRow> rows() {
+            EnumMap<DownloadGroup, List<JSONObject>> groups = new EnumMap<>(DownloadGroup.class);
+            for (JSONObject job : jobs) {
+                String state = downloadState(job);
+                DownloadGroup group = BookDownloads.pending(state) ? DownloadGroup.ACTIVE
+                        : state.equals("complete") ? DownloadGroup.COMPLETE : DownloadGroup.RETRY;
+                groups.computeIfAbsent(group, ignored -> new ArrayList<>()).add(job);
+            }
+            List<DownloadRow> result = new ArrayList<>();
+            for (var entry : groups.entrySet()) {
+                DownloadGroup group = entry.getKey();
+                List<JSONObject> items = entry.getValue();
+                if (group == DownloadGroup.ACTIVE) items.sort(Comparator.comparing(j -> downloadState(j).equals("queued")));
+                result.add(new DownloadRow(group, List.of()));
+                for (int i = 0; i < items.size(); i += columns)
+                    result.add(new DownloadRow(group, items.subList(i, Math.min(i + columns, items.size()))));
+            }
+            return result;
+        }
+
+        @Override public void notifyDataSetChanged() {
+            List<DownloadRow> next = rows();
+            View first = downloadsList == null ? null : downloadsList.getChildAt(0);
+            boolean keepTop = first != null && first.getTop() >= 0 && downloadsList.getFirstVisiblePosition() == 0
+                    && !rows.isEmpty() && !next.isEmpty() && !rows.get(0).key().equals(next.get(0).key());
+            rows = next;
+            super.notifyDataSetChanged();
+            if (keepTop) downloadsList.setSelectionFromTop(0, 0);
+        }
+        @Override public int getCount() { return rows.size(); }
+        @Override public DownloadRow getItem(int position) { return rows.get(position); }
+        @Override public long getItemId(int position) {
+            DownloadRow item = getItem(position);
+            return item.jobs().isEmpty() ? item.group().ordinal() : item.key().hashCode();
+        }
+        @Override public boolean hasStableIds() { return true; }
+        @Override public int getViewTypeCount() { return 2; }
+        @Override public int getItemViewType(int position) { return getItem(position).jobs().isEmpty() ? 0 : 1; }
+        @Override public boolean isEnabled(int position) { return getItemViewType(position) != 0; }
+        @Override public boolean areAllItemsEnabled() { return false; }
+
+        @Override public View getView(int position, View convert, ViewGroup parent) {
+            DownloadRow item = getItem(position);
+            if (item.jobs().isEmpty()) {
+                TextView title = convert == null ? downloadText("", 15, theme.ink(), true) : (TextView) convert;
+                title.setText(switch (item.group()) {
+                    case ACTIVE -> tr("В процессе", "In progress");
+                    case RETRY -> jobs.stream().anyMatch(job -> downloadState(job).equals("cancelled"))
+                            ? tr("Для повтора", "Available to retry") : tr("Не удалось скачать", "Download failed");
+                    case COMPLETE -> tr("В библиотеке", "In your library");
+                });
+                title.setTag("download-group-" + item.group().name());
+                title.setPadding(0, dp(position == 0 ? 0 : 13), 0, dp(8));
+                if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+                return title;
+            }
+            LinearLayout line = convert == null ? row() : (LinearLayout) convert;
+            line.setGravity(Gravity.TOP);
+            line.setPadding(0, 0, 0, dp(8));
+            for (int col = 0; col < columns; col++) {
+                FrameLayout cell;
+                if (col >= line.getChildCount()) {
+                    cell = new FrameLayout(CatalogActivity.this);
+                    LinearLayout.LayoutParams params = weight();
+                    if (col > 0) params.setMarginStart(dp(12));
+                    line.addView(cell, params);
+                } else cell = (FrameLayout) line.getChildAt(col);
+                if (col < item.jobs().size()) bindDownload(cell, item.jobs().get(col));
+                else cell.removeAllViews();
+            }
+            return line;
+        }
+    }
+
+    private String downloadState(JSONObject job) {
+        String state = job.optString("state");
+        boolean active = activeJobs.contains(job.optString("id"));
+        if (!active && BookDownloads.pending(state)) return "interrupted";
+        if (active && (state.equals("error") || state.equals("cancelled"))) return "queued";
+        return state;
+    }
+
+    private void emptyDownloads() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout panel = column();
+        panel.setGravity(Gravity.CENTER);
+        panel.setPadding(dp(14), dp(16), dp(14), dp(24));
+        panel.addView(downloadIcon("download", 64, 28, true));
+        gap(panel, 14);
+        TextView heading = downloadText(tr("Загрузок пока нет", "No downloads yet"), 22, theme.ink(), true);
+        heading.setGravity(Gravity.CENTER);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        panel.addView(heading, match());
+        gap(panel, 6);
+        TextView detail = downloadText(tr("Выберите книгу в каталоге. Здесь будет видно, как идёт скачивание.",
+                "Choose a book in the catalog to see its download progress here."), 14, theme.muted(), false);
+        detail.setGravity(Gravity.CENTER); detail.setMaxWidth(dp(276));
+        panel.addView(detail, new LinearLayout.LayoutParams(-2, -2));
+        gap(panel, 14);
+        Button find = control(getString(R.string.find_books), "search", true, () -> navigate(ReaderNavigation.Tab.SEARCH, null));
+        find.setGravity(Gravity.CENTER);
+        panel.addView(find, new LinearLayout.LayoutParams(-2, -2));
+        scroll.addView(panel);
+        content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
     private void bindDownload(FrameLayout cell, JSONObject job) {
-        String id = job.optString("id"), state = job.optString("state");
-        boolean active = BookDownloadService.active(id);
-        if (!active && BookDownloads.pending(state)) state = "interrupted";
-        if (active && (state.equals("error") || state.equals("cancelled"))) state = "queued";
-        String author = job.optString("author"), format = job.optString("downloadFormat", job.optString("format")).toUpperCase(Locale.ROOT);
-        List<String> identity = List.of(id, state, job.optString("title"), author, format, job.optString("error"), job.optString("book"));
+        String id = job.optString("id"), state = downloadState(job);
+        String name = job.optString("title"), author = job.optString("author");
+        String format = job.optString("downloadFormat", job.optString("format")).toUpperCase(Locale.ROOT);
+        boolean transfer = state.equals("downloading") || state.equals("importing"), queued = state.equals("queued");
+        boolean complete = state.equals("complete"), pending = transfer || queued;
+        List<String> identity = List.of(id, state, name, author, format, job.optString("error"), job.optString("book"));
         LinearLayout card = (LinearLayout) cell.getChildAt(0);
         if (card == null || !identity.equals(card.getTag())) {
             cell.removeAllViews();
-            card = card();
-            GradientDrawable surface = shape(theme.surface(), 16);
-            surface.setStroke(dp(1), BookDownloads.pending(state) ? theme.outline() : theme.surfaceHigh());
-            card.setBackground(surface); card.setTag(identity);
-            boolean pending = BookDownloads.pending(state);
+            card = column(); card.setTag(identity);
+            int horizontal = dp(transfer ? 14 : 12), vertical = dp(transfer ? 12 : queued ? 5 : 10);
+            card.setPadding(horizontal, vertical, horizontal, vertical);
+            GradientDrawable surface = shape(theme.surface(), transfer ? 20 : 16);
+            if (transfer) surface.setStroke(dp(1), theme.surfaceHigh());
+            card.setBackground(surface);
             LinearLayout header = row();
-            header.setGravity(Gravity.TOP);
-            View symbol = new View(this);
-            symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            symbol.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
-                    shape(pending ? theme.selection() : theme.surfaceHigh(), 12),
-                    new ReaderIcon(this, pending ? "download" : "book", pending ? theme.onSelection() : theme.muted())
-            }));
-            android.graphics.drawable.LayerDrawable symbolLayers = (android.graphics.drawable.LayerDrawable) symbol.getBackground();
-            symbolLayers.setLayerSize(1, dp(22), dp(22));
-            symbolLayers.setLayerGravity(1, Gravity.CENTER);
-            header.addView(symbol, new LinearLayout.LayoutParams(dp(44), dp(44)));
-            space(header);
-            LinearLayout book = column();
-            TextView stage = text(downloadStage(state), 12, state.equals("error") ? theme.error()
-                    : pending ? theme.accent() : theme.muted());
-            stage.setTypeface(Typeface.DEFAULT_BOLD);
-            stage.setTag("download-stage");
-            stage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            book.addView(stage); gap(book, 4);
-            TextView title = preview(job.optString("title"), 17, theme.ink(), 2);
-            title.setTypeface(Typeface.DEFAULT_BOLD); book.addView(title);
-            String subtitle = author.isEmpty() ? format : format.isEmpty() ? author : author + " · " + format;
-            if (!subtitle.isEmpty()) { gap(book, 4); book.addView(preview(subtitle, 12, theme.muted(), 2)); }
-            header.addView(book, weight());
-            if (!pending) {
+            boolean stackAction = !pending && getResources().getConfiguration().fontScale >= 1.6f;
+            if (pending || complete) {
+                header.addView(downloadIcon(transfer ? "download" : queued ? "clock" : "book",
+                        transfer ? 40 : queued ? 36 : 34, 20, transfer));
                 space(header);
-                header.addView(iconButton(tr("Убрать загрузку", "Remove download"), "more", () -> new ReaderDialogs(this, theme)
-                        .setTitle(tr("Убрать загрузку?", "Remove download?"))
-                        .setMessage(job.optString("title") + "\n" + tr("Добавленная в библиотеку книга останется.", "The imported book will stay in your library."))
-                        .setNegativeButton(tr("Отмена", "Cancel"), null)
-                        .setPositiveButton(tr("Убрать загрузку", "Remove download"), (d, w) -> command("delete", id)).show()));
             }
-            card.addView(header); gap(card, 6);
-            TextView status = text("", 13, theme.muted());
-            status.setTag("download-status");
-            if (!state.equals("downloading")) status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            card.addView(status);
-            if (pending) {
-                ReaderSkeleton placeholder = ReaderSkeleton.add(card, theme, ReaderSkeleton.Layout.TRACK, 6);
-                placeholder.setTag("download-skeleton");
-                ((LinearLayout.LayoutParams) placeholder.getLayoutParams()).topMargin = dp(8);
-            }
-            if (state.equals("downloading")) {
-                ProgressBar display = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-                display.setTag("download-progress");
-                display.setProgressTintList(ColorStateList.valueOf(theme.accent()));
-                display.setProgressBackgroundTintList(ColorStateList.valueOf(theme.background()));
-                display.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                LinearLayout.LayoutParams track = new LinearLayout.LayoutParams(-1, dp(6));
-                track.topMargin = dp(8);
-                card.addView(display, track);
-            }
-            if (state.equals("error") && !job.optString("error").isEmpty()) {
-                gap(card, 4); card.addView(text(job.optString("error"), 13, theme.error()));
-            }
+            LinearLayout book = column();
+            TextView title = downloadText(name, transfer ? 17 : queued ? 16 : 15, theme.ink(), true);
+            book.addView(title, match()); gap(book, 2);
+            String metadata = transfer ? downloadFacts(author, format) : queued ? downloadFacts(tr("В очереди", "Queued"), format) : "";
+            TextView status = downloadText(metadata, 13, theme.muted(), false);
+            status.setTag(transfer || queued ? "download-stage" : "download-status");
+            status.setVisibility(metadata.isEmpty() && pending ? View.GONE : View.VISIBLE);
+            book.addView(status, match());
+            header.addView(book, weight());
             Button action;
-            if (state.equals("complete")) action = control(tr("Читать", "Read"), "book", true, () -> readDownload(job));
-            else if (pending) action = control(tr("Отменить", "Cancel"), "close", false, () -> command("cancel", id));
-            else action = control(tr("Повторить", "Retry"), "refresh", false, () -> command("start", id));
-            action.setGravity(Gravity.CENTER);
-            gap(card, 8);
-            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-2, -2);
-            actionParams.gravity = Gravity.END;
-            card.addView(action, actionParams);
+            if (pending) {
+                action = iconButton(tr("Отменить загрузку", "Cancel download"), "close", () -> command("cancel", id));
+                action.setTag("download-cancel");
+                action.setText(null);
+                ReaderIcon icon = new ReaderIcon(this, "close", theme.muted());
+                icon.setBounds(0, 0, dp(19), dp(19));
+                action.setCompoundDrawablesRelative(icon, null, null, null);
+                action.setPadding(dp(14), 0, dp(14), 0);
+                action.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 14), getResources().getDisplayMetrics().density));
+            } else {
+                String label = complete ? tr("Читать", "Read") : tr("Повторить", "Retry");
+                action = control(label, "", false, () -> { if (complete) readDownload(job); else command("start", id); });
+                action.setTextSize(13); action.setTypeface(Typeface.DEFAULT_BOLD); action.setGravity(Gravity.CENTER);
+                action.setMinWidth(dp(48)); action.setMinimumWidth(dp(48));
+                action.setBackground(theme.tonalFeedback(shape(theme.selection(), 14), getResources().getDisplayMetrics().density));
+                action.setTextColor(theme.light() ? theme.ink() : theme.accent());
+                // Keep history removal separate from retry and reading, with a named accessibility action.
+                View.OnLongClickListener remove = view -> { confirmRemoveDownload(id, name); return true; };
+                card.setOnLongClickListener(remove);
+                action.setOnLongClickListener(remove);
+                action.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                    @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(view, info);
+                        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                                android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK, tr("Убрать загрузку", "Remove download")));
+                    }
+                });
+            }
+            if (stackAction) {
+                card.addView(header, match()); gap(card, 8);
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+                params.gravity = Gravity.END; card.addView(action, params);
+            } else {
+                space(header); header.addView(action); card.addView(header, match());
+            }
+            if (transfer) addDownloadProgress(card);
             cell.addView(card);
         }
+        if (queued) return;
         long done = job.optLong("done"), total = job.optLong("total", -1);
-        int percent = total > 0 ? (int) Math.min(100, done * 100 / total) : 0;
-        long rate = job.optLong("rate");
-        int retryAttempt = job.optInt("retryAttempt");
-        TextView stage = card.findViewWithTag("download-stage");
-        String stageText = retryAttempt > 0 && state.equals("downloading")
-                ? tr("Восстанавливаем соединение…", "Reconnecting…") : downloadStage(state);
-        if (!stageText.contentEquals(stage.getText())) stage.setText(stageText);
-        String label = switch (state) {
-            case "complete" -> BookDownloads.size(done);
-            case "downloading" -> (total > 0 ? percent + "% · " : "") + BookDownloads.size(done)
-                    + (total > 0 ? " / " + BookDownloads.size(total) : "")
-                    + (rate > 0 ? " · " + BookDownloads.size(rate) + tr("/с", "/s") : "")
-                    + (total > done && rate > 0 && percent > 0 ? " · " + tr("осталось ", "left ")
-                    + android.text.format.DateUtils.formatElapsedTime((total - done + rate - 1) / rate) : "");
-            case "interrupted", "error" -> done > 0 ? tr("Сохранено ", "Kept ") + BookDownloads.size(done) : "";
-            default -> "";
-        };
-        TextView status = card.findViewWithTag("download-status");
-        status.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
-        if (!label.contentEquals(status.getText())) status.setText(label);
-        ProgressBar progress = card.findViewWithTag("download-progress");
-        boolean known = state.equals("downloading") && total > 0;
-        View placeholder = card.findViewWithTag("download-skeleton");
-        if (placeholder != null) placeholder.setVisibility(known ? View.GONE : View.VISIBLE);
-        if (progress != null) {
-            progress.setVisibility(known ? View.VISIBLE : View.GONE);
-            if (known) progress.setProgress(percent);
+        if (transfer) {
+            updateDownloadProgress(card, job, state, done, total);
+        } else {
+            String error = job.optString("error");
+            String reason = state.equals("cancelled") ? tr("Отменено", "Cancelled") : state.equals("interrupted")
+                    ? tr("Загрузка прервана", "Download interrupted") : error.isEmpty() ? tr("Не удалось скачать", "Download failed") : error;
+            String detail = complete ? downloadFacts(format, downloadBytes(done)) : reason;
+            if (!complete && done > 0) detail += "\n" + tr("Сохранено ", "Kept ") + downloadBytes(done);
+            setDownloadText(card.findViewWithTag("download-status"), detail);
         }
     }
-    private String downloadStage(String state) {
-        return switch (state) {
-            case "complete" -> tr("В библиотеке", "In your library");
-            case "cancelled" -> tr("Отменено", "Cancelled");
-            case "interrupted" -> tr("Загрузка прервана", "Download interrupted");
-            case "error" -> tr("Не удалось скачать", "Download failed");
-            case "importing" -> tr("Добавляем в библиотеку…", "Adding to library…");
-            case "queued" -> tr("В очереди", "Queued");
-            default -> tr("Загружается", "Downloading");
-        };
+
+    private void addDownloadProgress(LinearLayout card) {
+        gap(card, 11);
+        LinearLayout metrics = row(); metrics.setGravity(Gravity.BOTTOM);
+        TextView percent = downloadText("", 28, theme.accent(), true); percent.setTag("download-percent");
+        metrics.addView(percent, weight());
+        TextView eta = downloadText("", 13, theme.ink(), false); eta.setTag("download-eta");
+        eta.setGravity(Gravity.END); eta.setPadding(dp(8), 0, 0, dp(2));
+        metrics.addView(eta, weight()); card.addView(metrics, match());
+        FrameLayout track = new FrameLayout(this);
+        track.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        ReaderSkeleton placeholder = new ReaderSkeleton(this, theme, ReaderSkeleton.Layout.TRACK);
+        placeholder.setTag("download-skeleton"); track.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        Drawable fill = new ScaleDrawable(shape(theme.accent(), 3), Gravity.START, 1f, -1f);
+        LayerDrawable meter = new LayerDrawable(new Drawable[]{shape(theme.surfaceHigh(), 3), fill});
+        meter.setId(0, android.R.id.background); meter.setId(1, android.R.id.progress);
+        progress.setProgressDrawable(meter); progress.setTag("download-progress");
+        track.addView(progress, new FrameLayout.LayoutParams(-1, -1));
+        gap(card, 5); card.addView(track, new LinearLayout.LayoutParams(-1, dp(6)));
+        TextView bytes = downloadText("", 12, theme.muted(), false); bytes.setTag("download-status");
+        gap(card, 5); card.addView(bytes, match());
+    }
+
+    private void updateDownloadProgress(LinearLayout card, JSONObject job, String state, long done, long total) {
+        boolean known = state.equals("downloading") && total > 0;
+        View skeleton = card.findViewWithTag("download-skeleton");
+        ProgressBar track = card.findViewWithTag("download-progress");
+        skeleton.setVisibility(known ? View.GONE : View.VISIBLE); track.setVisibility(known ? View.VISIBLE : View.GONE);
+        long rate = job.optLong("rate");
+        int percent = known ? (int) Math.min(100, Math.max(0, done) * 100 / total) : 0;
+        track.setProgress(percent);
+        Locale locale = getResources().getConfiguration().getLocales().get(0);
+        String progress = java.text.NumberFormat.getPercentInstance(locale).format(percent / 100.0);
+        boolean reconnecting = state.equals("downloading") && job.optInt("retryAttempt") > 0;
+        String phase = state.equals("importing") ? tr("Добавляем в библиотеку…", "Adding to library…")
+                : reconnecting ? tr("Восстанавливаем соединение…", "Reconnecting…") : tr("Скачивается…", "Downloading…");
+        String eta = "";
+        if (known && !reconnecting && total > done && rate > 0) {
+            long seconds = 1 + (total - done - 1) / rate;
+            String time = seconds < 60 ? java.text.NumberFormat.getIntegerInstance(locale).format(seconds) + tr(" с", " s")
+                    : android.text.format.DateUtils.formatElapsedTime(seconds);
+            eta = tr("Осталось ≈ ", "≈ ") + time + tr("", " left");
+        }
+        TextView value = card.findViewWithTag("download-percent");
+        LinearLayout metrics = (LinearLayout) value.getParent();
+        boolean sideBySide = known && getResources().getConfiguration().fontScale < 1.6f;
+        TextView estimate = card.findViewWithTag("download-eta");
+        int orientation = sideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
+        if (metrics.getOrientation() != orientation) {
+            metrics.setOrientation(orientation);
+            value.setLayoutParams(sideBySide ? weight() : match());
+            estimate.setLayoutParams(sideBySide ? weight() : match());
+            estimate.setGravity(sideBySide ? Gravity.END : Gravity.START);
+            estimate.setPadding(sideBySide ? dp(8) : 0, 0, 0, sideBySide ? dp(2) : 0);
+        }
+        value.setTextSize(known ? 28 : 15);
+        setDownloadText(value, known ? progress : phase);
+        setDownloadText(estimate, known && reconnecting ? phase : eta);
+        String bytes = downloadBytes(done);
+        setDownloadText(card.findViewWithTag("download-status"), known ? bytes + tr(" из ", " of ") + downloadBytes(total) : bytes);
+    }
+
+    private void confirmRemoveDownload(String id, String name) {
+        new ReaderDialogs(this, theme).setTitle(tr("Убрать загрузку?", "Remove download?"))
+                .setMessage(name + "\n" + tr("Добавленная в библиотеку книга останется.", "The imported book will stay in your library."))
+                .setNegativeButton(tr("Отмена", "Cancel"), null)
+                .setPositiveButton(tr("Убрать загрузку", "Remove download"), (dialog, which) -> command("delete", id)).show();
+    }
+
+    private View downloadIcon(String kind, int size, int glyph, boolean accent) {
+        FrameLayout tile = new FrameLayout(this);
+        tile.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
+        tile.setBackground(shape(accent ? theme.selection() : theme.surfaceHigh(), 12));
+        tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        View icon = new View(this);
+        icon.setBackground(new ReaderIcon(this, kind, accent ? theme.onSelection() : theme.muted()));
+        tile.addView(icon, new FrameLayout.LayoutParams(dp(glyph), dp(glyph), Gravity.CENTER));
+        return tile;
+    }
+    private TextView downloadText(String copy, int size, int color, boolean bold) {
+        TextView value = text(copy, size, color);
+        value.setIncludeFontPadding(false);
+        if (bold) value.setTypeface(Typeface.DEFAULT_BOLD);
+        return value;
+    }
+    private void setDownloadText(TextView view, String copy) {
+        view.setVisibility(copy.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!copy.contentEquals(view.getText())) view.setText(copy);
+    }
+    private String downloadBytes(long value) { return android.text.format.Formatter.formatShortFileSize(this, Math.max(0, value)); }
+    private String downloadFacts(String first, String second) {
+        return first.isEmpty() ? second : second.isEmpty() ? first : first + " · " + second;
     }
     private void readDownload(JSONObject job) {
         String id = job.optString("book");
@@ -1367,10 +1519,9 @@ public class CatalogActivity extends Activity {
         TextView heading = text(title, 22, theme.ink()); heading.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         panel.addView(heading); gap(panel, 4); panel.addView(text(detail, 14, theme.muted()));
-        if (downloads || !currentUrl.isEmpty() || !failedUrl.isEmpty()) {
+        if (!currentUrl.isEmpty() || !failedUrl.isEmpty()) {
             gap(panel, 12);
-            String label = downloads ? tr("Найти книги", "Find books") : tr("Изменить запрос", "Change query");
-            panel.addView(control(label, "search", true, downloads ? () -> switchTab(false) : this::focusSearch),
+            panel.addView(control(tr("Изменить запрос", "Change query"), "search", true, this::focusSearch),
                     new LinearLayout.LayoutParams(-2, -2));
         }
         page.addView(panel); scroll.addView(page); content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));

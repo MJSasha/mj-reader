@@ -128,8 +128,9 @@ Up to three attempts per format recover transient network errors and truncated s
 mode only the built-in Flibusta hosts share Flibusta book paths. A partial file can resume from the
 same final URL with a strong ETag and an exact Content-Range. An ordinary full response replaces it,
 and an invalid range restarts the transfer. The downloads screen can recover persisted interrupted jobs
-while visible. A completed import notifies the library by local broadcast and supplies its book ID to
-the Read action.
+while visible. The virtualized list groups transfers in progress, jobs available to retry, and imported
+books. Window reflow restores the visible row by download ID when possible. A completed import notifies
+the library by local broadcast and supplies its book ID to the Read action.
 
 ## Dependencies and changes
 

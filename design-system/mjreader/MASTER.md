@@ -152,3 +152,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Downloads keep the navigation and incoming transition in place when the list refreshes. Active transfers appear first. Each card distinguishes its stage, book details, byte count and available action.
 - Contents opens a bottom sheet with the book title, scrollable chapter rows and a check next to the current chapter. Chapter rows use a page icon and number and can grow with the system font.
 - A long press in either reading layout opens the excerpt with the touched word selected. Drag over words or use native handles to change the range. Keep Translate visible in the dialog actions and ask for the target language before opening the selected text in the browser.
+
+## Загрузки книг
+
+- Закрепите заголовок и нижнюю навигацию. В списке сначала идут активное скачивание или импорт и очередь, затем загрузки для повтора и готовые книги. Активная карточка показывает крупный процент, объём и оценку времени при известном размере; при неизвестном размере показывайте этап и скачанные байты. Быстрые действия находятся у своей книги. Долгое нажатие на строку истории или её кнопку открывает подтверждение удаления записи. Пустой экран ведёт к поиску книг.
