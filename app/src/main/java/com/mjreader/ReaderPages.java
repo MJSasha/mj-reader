@@ -40,6 +40,11 @@ final class ReaderPages extends View {
         super(context);
         this.book = book; this.options = options; this.anchor = anchor; this.end = anchor;
         this.note = note;
+        setOnLongClickListener(view -> {
+            if (!ready()) return false;
+            paragraph.accept(anchor);
+            return true;
+        });
         this.worker = worker; this.style = style; this.moved = moved;
         paint.setColor(options.ink());
         paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
@@ -308,7 +313,7 @@ final class ReaderPages extends View {
         }
         return result;
     }
-    private int offsetAt(float x, float y) {
+    int offsetAt(float x, float y) {
         if (pages.isEmpty()) return anchor;
         int stride = pageWidth() + margin() * 2 + dp(32);
         int index = Math.max(0, Math.min(pages.size() - 1, (int) x / stride));

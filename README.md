@@ -11,3 +11,5 @@
 <p align="center"><a href="docs/images/showcase-1.png">Библиотека</a> · <a href="docs/images/showcase-2.png">Экран чтения</a></p>
 
 <p align="center"><a href="https://github.com/MJSasha/mj-reader/wiki"><b>Wiki</b></a> · <a href="https://github.com/MJSasha/mj-watch">MJWatch</a> · <a href="https://github.com/MJSasha/mj-anime">MJAnime</a></p>
+
+Фрагменты на русском и английском можно переводить прямо в читалке. Перевод выполняет [Google Translate через локальную модель ML Kit](https://developers.google.com/ml-kit/language/translation). Интернет нужен при первой загрузке модели.

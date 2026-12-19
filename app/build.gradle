@@ -8,6 +8,8 @@ dependencies {
     implementation 'dev.mjbase:mj-foundation:0.1.0'
     implementation 'dev.mjbase:mj-ui:0.1.0'
     implementation 'androidx.activity:activity-compose:1.12.2'
+    implementation 'com.google.mlkit:translate:17.0.3'
+
 }
 def releaseVersion = new Properties()
 rootProject.file('version.properties').withInputStream { releaseVersion.load(it) }

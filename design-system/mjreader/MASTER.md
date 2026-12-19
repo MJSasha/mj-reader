@@ -151,7 +151,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - Use a slow tonal sweep over content placeholders in library, discovery, OPDS, Downloads and Updates. Replace the track with actual transfer progress when the size becomes known. Disable the sweep with Android animations and keep placeholders out of the accessibility order.
 - Downloads keep the navigation and incoming transition in place when the list refreshes. Active transfers appear first. Each card distinguishes its stage, book details, byte count and available action.
 - Contents opens a bottom sheet with the book title, scrollable chapter rows and a check next to the current chapter. Chapter rows use a page icon and number and can grow with the system font.
-- A long press in either reading layout opens the excerpt with the touched word selected. Drag over words or use native handles to change the range. Keep Translate visible in the dialog actions and ask for the target language before opening the selected text in the browser.
+- A long press selects the touched word in the reading viewport. The handles adjust the range and the contextual bar offers Copy, Save quote and Translate. The bottom translation card keeps the selection and reading position visible and supports loading, a result and retry.
 
 ## Загрузки книг
 

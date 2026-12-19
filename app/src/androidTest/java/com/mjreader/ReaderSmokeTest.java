@@ -648,56 +648,55 @@ public class ReaderSmokeTest extends Instrumentation {
         if (first < 0) throw new AssertionError("Missing translation fixture in the original demo story");
         float[] initial = textPoint(body, first + 1);
         touchRange(initial, initial, ViewConfiguration.getLongPressTimeout() + 170, 1);
-        ReaderPassage excerpt = null;
-        for (int attempt = 0; attempt < 25 && excerpt == null; attempt++) {
-            ReaderPassage[] current = {null};
-            runOnMainSync(() -> current[0] = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
-                    .map(window -> window.<ReaderPassage>findViewWithTag("selectable-passage"))
-                    .filter(Objects::nonNull).findFirst().orElse(null));
-            excerpt = current[0];
-            if (excerpt == null) Thread.sleep(40);
-        }
-        if (excerpt == null || !excerpt.selected().equals("Maya"))
-            throw new AssertionError("Holding a word must open an excerpt and select the touched word");
-        assertPassageHighlight(excerpt);
-        waitForIdleSync();
-        touchRange(textPoint(excerpt, 1), textPoint(excerpt, 7), 180, 8);
-        if (!excerpt.selected().equals("Maya closed"))
-            throw new AssertionError("Dragging over two words did not adjust the selected range: " + excerpt.selected());
-        assertPassageHighlight(excerpt);
-        java.util.concurrent.atomic.AtomicReference<Uri> sent = new java.util.concurrent.atomic.AtomicReference<>();
-        ActivityMonitor browser = new ActivityMonitor() {
-            @Override public ActivityResult onStartActivity(Intent intent) {
-                Uri data = intent.getData();
-                if (!Intent.ACTION_VIEW.equals(intent.getAction()) || data == null
-                        || !"translate.google.com".equals(data.getHost())) return null;
-                sent.set(data);
-                return new ActivityResult(Activity.RESULT_CANCELED, null);
-            }
-        };
-        addMonitor(browser);
-        try {
-            clickSystem("Translate");
-            if (sent.get() != null) throw new AssertionError("Excerpt left the app before a translation language was chosen");
-            clickSystem("Into Russian");
-            Uri request = sent.get();
-            if (request == null || !"https".equals(request.getScheme()) || !"ru".equals(request.getQueryParameter("tl"))
-                    || !"Maya closed".equals(request.getQueryParameter("text")))
-                throw new AssertionError("Translation did not open the exact selected fragment in the requested language");
-        } finally {
-            removeMonitor(browser);
-            runOnMainSync(() -> invoke(screen, "jump", new Class[]{int.class}, originalAnchor));
-        }
-    }
-    private void assertPassageHighlight(ReaderPassage excerpt) {
+        Thread.sleep(160);
+        ReadingSelection selection = screen.findViewById(android.R.id.content).findViewWithTag("reader-selection");
+        if (selection == null || !selection.selected().equals("Maya"))
+            throw new AssertionError("Holding a word must select it in the live reading viewport");
+        float[] end = new float[2];
         runOnMainSync(() -> {
-            var text = (android.text.Spanned) excerpt.getText();
-            var range = excerpt.range();
-            var highlights = text.getSpans(0, text.length(), android.text.style.BackgroundColorSpan.class);
-            if (highlights.length != 1 || text.getSpanStart(highlights[0]) != range.start()
-                    || text.getSpanEnd(highlights[0]) != range.end())
-                throw new AssertionError("The exact selection must stay highlighted independently of Android action mode");
+            int[] location = new int[2];
+            selection.getLocationOnScreen(location);
+            float[] handle = selection.handle(false);
+            end[0] = handle[0] + location[0];
+            end[1] = handle[1] + location[1];
         });
+        touchRange(end, textPoint(body, first + 7), 220, 8);
+        if (!selection.selected().equals("Maya closed"))
+            throw new AssertionError("Dragging the end handle did not select the exact words: " + selection.selected());
+        int[] calls = {0};
+        ReaderTranslation.Engine fixture = (text, source, target, result, failure) -> {
+            if (!text.equals("Maya closed") || !source.equals("en") || !target.equals("ru"))
+                throw new AssertionError("In-reader translation requested the wrong range or language");
+            boolean firstCall = calls[0]++ == 0;
+            screen.getWindow().getDecorView().postDelayed(() -> {
+                if (firstCall) failure.run(); else result.accept("Майя закрыла");
+            }, 400);
+            return () -> {};
+        };
+        try {
+            runOnMainSync(() -> {
+                // The existing overlay uses its captured provider. Use a new real gesture with the fixture installed.
+                invoke(screen, "closeReadingSelection");
+                setField(screen, "translationEngine", fixture);
+            });
+            touchRange(initial, initial, ViewConfiguration.getLongPressTimeout() + 170, 1);
+            Thread.sleep(160);
+            touchRange(end, textPoint(body, first + 7), 220, 8);
+            clickSystem("Translate");
+            awaitText(screen, "Could not translate");
+            clickSystem("Retry");
+            awaitText(screen, "Майя закрыла");
+            if (calls[0] != 2 || field(screen, "body") != body || (int) field(screen, "anchor") != 0)
+                throw new AssertionError("Translation changed the reading viewport or lost the selection during retry");
+            clickSystem("Close translation");
+            if (field(screen, "readingSelection") != null || field(screen, "body") != body)
+                throw new AssertionError("Closing translation must leave the original viewport in place");
+        } finally {
+            runOnMainSync(() -> {
+                setField(screen, "translationEngine", (ReaderTranslation.Engine) ReaderTranslation::translate);
+                invoke(screen, "jump", new Class[]{int.class}, originalAnchor);
+            });
+        }
     }
     private float[] textPoint(TextView view, int offset) {
         float[] point = new float[2];
@@ -787,12 +786,8 @@ public class ReaderSmokeTest extends Instrumentation {
         getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
         waitForIdleSync();
         runOnMainSync(() -> invoke(activity, "paragraphActions", new Class[]{int.class}, book.chapters().get(1).offset() + 200));
-        runOnMainSync(() -> {
-            TextView excerpt = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
-                    .map(window -> (TextView) window.findViewWithTag("selectable-passage")).filter(Objects::nonNull).findFirst().orElseThrow();
-            if (!excerpt.isTextSelectable() || !(excerpt instanceof ReaderPassage passage) || passage.selected().isBlank())
-                throw new AssertionError("Long press must expose an excerpt with an initial selection");
-        });
+        if (field(activity, "readingSelection") == null)
+            throw new AssertionError("Reader must open the inline selection controls");
         boolean russian = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
         clickSystem(russian ? "Сохранить цитату" : "Save quote");
         typeSystem(0, "Reader QA quote");

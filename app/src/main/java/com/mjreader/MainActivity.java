@@ -64,6 +64,9 @@ public class MainActivity extends Activity {
     private ReadingText reading;
     private ReaderOptions options;
     private LinearLayout root, header, footer;
+    private ReadingSelection readingSelection;
+    private ReaderTranslation.Engine translationEngine = ReaderTranslation::translate;
+    private int readerAccessibility;
     private StartupBanner startup;
     private BookTransition bookTransition;
     private android.animation.ValueAnimator controlsAnimation;
@@ -336,6 +339,7 @@ public class MainActivity extends Activity {
         rebaseReadingPace(focused && (pageReader != null ? pageReader.ready() : textScroll != null && !restoring));
     }
     @Override protected void onDestroy() {
+        closeReadingSelection();
         AppUpdates.prefs(this).unregisterOnSharedPreferenceChangeListener(updateChanges);
         unregisterReceiver(downloadedBooks);
         handler.removeCallbacksAndMessages(null);
@@ -351,6 +355,7 @@ public class MainActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { back(); }
     private void back() {
+        if (readingSelection != null) { closeReadingSelection(); return; }
         if (settingsOpen) {
             settingsOpen = false;
             settingsY = 0;
@@ -409,6 +414,7 @@ public class MainActivity extends Activity {
     }
     private void shell() { shell(false); }
     private void shell(boolean movingBook) {
+        closeReadingSelection();
         rebaseReadingPace(false);
         if (!movingBook) stopBookTransition();
         if (notePopup != null) notePopup.dismiss();
@@ -2013,64 +2019,58 @@ public class MainActivity extends Activity {
     }
     private void paragraphActions(int offset) {
         Books.Book book = current;
-        if (book == null || book.text().isEmpty() || offset < 0) return;
-        String text = book.text();
-        offset = Math.min(text.length() - 1, offset);
-        while (offset < text.length() - 1 && Character.isWhitespace(text.charAt(offset))) offset++;
-        int start = text.lastIndexOf('\n', offset - 1) + 1;
-        int next = text.indexOf('\n', offset);
-        int end = next < 0 ? text.length() : next;
-        if (end <= start) return;
-        int from = Math.max(start, offset - 240);
-        int to = Math.min(end, from + 600);
-        if (Character.isLowSurrogate(text.charAt(from))) from++;
-        if (to < end && Character.isLowSurrogate(text.charAt(to))) to--;
-        int excerptStart = from;
-        String sample = text.substring(from, to);
-        if (sample.isBlank()) return;
-        ReaderPassage excerpt = new ReaderPassage(this, options, sample, offset - from, ReaderText.language(sample));
-        LinearLayout content = column();
-        content.addView(label(tr("Проведите пальцем по словам или измените границы выделения.",
-                "Drag across words or adjust the selection handles."), 13, options.muted()));
-        gap(content, 8);
-        content.addView(excerpt, matchWrap());
-        dialogs().setTitle(tr("Выделение текста", "Select text")).setView(content)
-                .setProminentAction()
-                .setPositiveButton(tr("Перевести", "Translate"), (d, which) -> {
-                    String selection = excerpt.selected().strip();
-                    if (!selection.isEmpty()) translatePassage(book, selection);
-                }).setNeutralButton(tr("Копировать", "Copy"), (d, which) -> copyPassage(book, excerpt.selected()))
-                .setNegativeButton(tr("Сохранить цитату", "Save quote"), (d, which) -> {
-                    ReaderPassage.Range range = excerpt.range();
-                    if (current == book) addBookmark(excerptStart + range.start(), excerptStart + range.end());
-                }).show();
-        excerpt.requestFocus();
+        if (book == null || offset < 0 || offset >= book.text().length()) return;
+        ReaderPages pages = pageReader;
+        TextView textView = body;
+        View source = pages != null ? pages : textView != null ? textView : focusView;
+        if (source == null || !source.isAttachedToWindow()) return;
+        int min = pages != null ? pages.start() : textView != null ? textStart : 0;
+        int max = pages != null ? pages.end() : textView != null ? textEnd : book.text().length();
+        int from = Math.max(min, offset - 720), to = Math.min(max, offset + 720);
+        if (to <= from) return;
+        String bookText = book.text();
+        if (Character.isLowSurrogate(bookText.charAt(from))) from++;
+        if (to < bookText.length() && Character.isLowSurrogate(bookText.charAt(to))) to--;
+        String excerpt = bookText.substring(from, to);
+        if (excerpt.isBlank()) return;
+        int windowStart = textStart;
+        ReadingSelection.Geometry geometry = new ReadingSelection.Geometry() {
+            @Override public Path path(int start, int end) {
+                if (pages != null) return pages.selection(start, end);
+                Path selection = new Path();
+                if (textView != null && textView.getLayout() != null) {
+                    textView.getLayout().getSelectionPath(start - windowStart, end - windowStart, selection);
+                    selection.offset(textView.getTotalPaddingLeft(), textView.getTotalPaddingTop());
+                }
+                return selection;
+            }
+            @Override public int offset(float x, float y) {
+                if (pages != null) return pages.offsetAt(x, y);
+                return textView == null ? -1 : textView.getOffsetForPosition(x, y) + windowStart;
+            }
+        };
+        closeReadingSelection();
+        readingSelection = new ReadingSelection(this, source, geometry, options, excerpt, from, offset,
+                translationEngine, passage -> copyPassage(book, passage), (start, end) -> {
+                    closeReadingSelection();
+                    if (current == book) addBookmark(start, end);
+                }, this::closeReadingSelection);
+        readerAccessibility = root.getImportantForAccessibility();
+        root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        FrameLayout host = findViewById(android.R.id.content);
+        readingSelection.setPadding(0, root.getPaddingTop(), 0, root.getPaddingBottom());
+        host.addView(readingSelection, new FrameLayout.LayoutParams(-1, -1));
+    }
+    private void closeReadingSelection() {
+        if (readingSelection == null) return;
+        if (readingSelection.getParent() instanceof ViewGroup parent) parent.removeView(readingSelection);
+        readingSelection = null;
+        if (root != null) root.setImportantForAccessibility(readerAccessibility);
     }
     private void copyPassage(Books.Book book, String passage) {
         ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(
                 ClipData.newPlainText(title(book), passage));
         Toast.makeText(this, tr("Текст скопирован", "Text copied"), Toast.LENGTH_SHORT).show();
-    }
-    private void translatePassage(Books.Book book, String passage) {
-        dialogs().setTitle(tr("Перевести в браузере", "Translate in browser"))
-                .setMessage(tr("Выберите язык перевода. Только выделенный фрагмент откроется в Google Переводчике.",
-                        "Choose a language. Only the selected text will open in Google Translate."))
-                .setNegativeButton(android.R.string.cancel, null)
-                .setNeutralButton(tr("На английский", "Into English"), (dialog, which) -> openTranslation(book, passage, "en"))
-                .setPositiveButton(tr("На русский", "Into Russian"), (dialog, which) -> openTranslation(book, passage, "ru"))
-                .show();
-    }
-    private void openTranslation(Books.Book book, String passage, String target) {
-        Uri address = Uri.parse("https://translate.google.com/").buildUpon().appendQueryParameter("sl", "auto")
-                .appendQueryParameter("tl", target).appendQueryParameter("text", passage)
-                .appendQueryParameter("op", "translate").build();
-        try { startActivity(new Intent(Intent.ACTION_VIEW, address).addCategory(Intent.CATEGORY_BROWSABLE)); }
-        catch (ActivityNotFoundException | SecurityException unavailable) {
-            dialogs().setTitle(tr("Браузер недоступен", "No browser available"))
-                    .setMessage(tr("Можно скопировать выделенный текст.", "You can copy the selected text."))
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(tr("Копировать", "Copy"), (dialog, which) -> copyPassage(book, passage)).show();
-        }
     }
     private SeekBar textSizeControl(LinearLayout parent, QuickTextDrag drag) {
         boolean quick = drag != null;
