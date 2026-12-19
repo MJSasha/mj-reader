@@ -2380,7 +2380,7 @@ public class ReaderSmokeTest extends Instrumentation {
         View decor = activity.getWindow().getDecorView();
         ThemeTransition[] wipe = {null};
         runOnMainSync(() -> decor.findViewWithTag("reader-menu").performClick());
-        View menuChoice = awaitThemeDialogItem(2);
+        View menuChoice = awaitThemeControl("dialog-item-2");
         runOnMainSync(() -> wipe[0] = assertThemeSource(activity, menuChoice, 2));
         if (awaitPages(activity).start() != anchor) throw new AssertionError("Theme menu moved the page anchor");
         awaitThemeWipe(activity, wipe[0]);
@@ -2388,16 +2388,15 @@ public class ReaderSmokeTest extends Instrumentation {
         runOnMainSync(() -> invoke(activity, "settingsOverview"));
         click(activity, "Theme & screen");
         runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
-        View sepia = awaitThemeDialogItem(3);
+        View sepia = awaitThemeControl("dialog-item-3");
         runOnMainSync(() -> wipe[0] = assertThemeSource(activity, sepia, 3));
         awaitThemeWipe(activity, wipe[0]);
         shell("settings put global animator_duration_scale 0");
         try {
+            awaitAnimatorState(false);
             runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
-            View dark = awaitThemeDialogItem(0);
+            View dark = awaitThemeControl("dialog-item-0");
             runOnMainSync(() -> {
-                if (android.animation.ValueAnimator.areAnimatorsEnabled())
-                    throw new AssertionError("Reduced motion setting was not applied");
                 dark.performClick();
                 if (field(activity, "themeTransition") != null
                         || ((ReaderOptions) field(activity, "options")).number("theme", -1) != 0)
@@ -2406,6 +2405,7 @@ public class ReaderSmokeTest extends Instrumentation {
         } finally {
             shell("settings put global animator_duration_scale 1");
         }
+        awaitAnimatorState(true);
         runOnMainSync(activity::onBackPressed);
         runOnMainSync(activity::onBackPressed);
         if (awaitPages(activity).start() != anchor) throw new AssertionError("Theme settings moved the page anchor");
@@ -2414,8 +2414,8 @@ public class ReaderSmokeTest extends Instrumentation {
             ((ReaderOptions) field(activity, "options")).put("pages", false);
             invoke(activity, "reader");
         });
-        awaitText(activity, "Theme");
-        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, decor.findViewWithTag("theme-control"), 2));
+        View footerTheme = awaitThemeControl("theme-control");
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, footerTheme, 2));
         awaitThemeWipe(activity, wipe[0]);
         if ((int) field(activity, "anchor") != anchor) throw new AssertionError("Theme button moved the scroll anchor");
         runOnMainSync(() -> {
@@ -2433,17 +2433,27 @@ public class ReaderSmokeTest extends Instrumentation {
         if (field(activity, "themeTransition") != null) throw new AssertionError("Theme wipe overlay did not clear");
     }
 
-    private View awaitThemeDialogItem(int index) throws InterruptedException {
+    private void awaitAnimatorState(boolean enabled) throws InterruptedException {
+        boolean[] matched = {false};
+        for (int attempt = 0; attempt < 60; attempt++) {
+            runOnMainSync(() -> matched[0] = android.animation.ValueAnimator.areAnimatorsEnabled() == enabled);
+            if (matched[0]) return;
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Android animator setting did not change to " + enabled);
+    }
+
+    private View awaitThemeControl(String tag) throws InterruptedException {
         View[] result = {null};
         for (int attempt = 0; attempt < 60; attempt++) {
             runOnMainSync(() -> result[0] = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
-                    .map(window -> window.<View>findViewWithTag("dialog-item-" + index))
+                    .map(window -> window.<View>findViewWithTag(tag))
                     .filter(view -> view != null && view.isShown() && view.isLaidOut() && view.hasWindowFocus())
                     .findFirst().orElse(null));
             if (result[0] != null) return result[0];
             Thread.sleep(50);
         }
-        throw new AssertionError("Missing theme dialog choice " + index);
+        throw new AssertionError("Theme control was not laid out: " + tag);
     }
 
     private ThemeTransition assertThemeSource(MainActivity activity, View control, int theme) {
