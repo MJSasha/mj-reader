@@ -1807,7 +1807,7 @@ public class ReaderSmokeTest extends Instrumentation {
         var gate = holdLibrary;
         if (gate != null && activity instanceof MainActivity) {
             ((java.util.concurrent.ExecutorService) field(activity, "worker")).execute(() -> {
-                try { gate.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+                try { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); }
                 catch (InterruptedException error) { Thread.currentThread().interrupt(); }
             });
         }
@@ -1909,15 +1909,60 @@ public class ReaderSmokeTest extends Instrumentation {
             for (int attempt = 0; attempt < 125 && !loading[0]; attempt++) {
                 runOnMainSync(() -> loading[0] = field(slow, "startup") == null
                         && find(slow.getWindow().getDecorView(), context.getString(R.string.loading_books)) != null
-                        && slow.getWindow().getDecorView().findViewWithTag("reader-loading-skeleton") instanceof ReaderSkeleton);
+                        && slow.getWindow().getDecorView().findViewWithTag("reader-loading-skeleton") instanceof ReaderSkeleton skeleton
+                        && skeleton.isLaidOut());
                 if (!loading[0]) Thread.sleep(20);
             }
             if (!loading[0]) throw new AssertionError("Slow startup must use the normal library loading indicator");
+            checkSkeletonPulse(slow);
             capture("startup-slow-loading");
             gate.countDown();
             awaitField(slow, "libraryList");
         } finally { gate.countDown(); runOnMainSync(slow::finish); }
     }
+
+    private void checkSkeletonPulse(MainActivity activity) throws Exception {
+        ReaderSkeleton skeleton = activity.getWindow().getDecorView().findViewWithTag("reader-loading-skeleton");
+        int initial = skeletonCoverColor(skeleton);
+        boolean changed = false;
+        for (int attempt = 0; attempt < 15 && !changed; attempt++) {
+            Thread.sleep(100);
+            changed = skeletonCoverColor(skeleton) != initial;
+        }
+        if (!changed) throw new AssertionError("The loading skeleton must pulse");
+
+        try {
+            shell("settings put global animator_duration_scale 0");
+            awaitAnimatorState(false);
+            int base = ((ReaderOptions) field(activity, "options")).surfaceHigh();
+            if (skeletonCoverColor(skeleton) != base)
+                throw new AssertionError("The loading skeleton must use its resting tone with animations disabled");
+        } finally {
+            shell("settings put global animator_duration_scale 1");
+            awaitAnimatorState(true);
+        }
+    }
+
+    private int skeletonCoverColor(ReaderSkeleton skeleton) {
+        int[] color = new int[1];
+        runOnMainSync(() -> {
+            int height = skeleton.getHeight();
+            int cover = (int) Math.min(height * .66f, skeleton.getWidth() * .36f);
+            var bitmap = android.graphics.Bitmap.createBitmap(skeleton.getWidth(), height,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            try {
+                skeleton.draw(new android.graphics.Canvas(bitmap));
+                int start = skeleton.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? bitmap.getWidth() - cover : 0;
+                color[0] = bitmap.getPixel(start + cover / 4, height / 2);
+                if (color[0] != bitmap.getPixel(start + cover * 3 / 4, height / 2))
+                    throw new AssertionError("The skeleton must pulse evenly across the whole cover shape");
+            } finally {
+                bitmap.recycle();
+            }
+        });
+        return color[0];
+    }
+
     private void bookTransitionCheck(Context context) throws Exception {
         var prefs = context.getSharedPreferences("reader", 0);
         boolean grid = prefs.getBoolean("grid", true);

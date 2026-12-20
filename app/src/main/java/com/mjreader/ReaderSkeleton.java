@@ -3,33 +3,29 @@ package com.mjreader;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.LinearGradient;
-import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Shader;
-import android.os.SystemClock;
 import android.view.View;
 import android.widget.LinearLayout;
+
+import androidx.core.graphics.ColorUtils;
+
+import dev.mjbase.foundation.MjSkeletonMotion;
 
 /** Theme-aware placeholders for content and transfers whose progress isn't known yet. */
 final class ReaderSkeleton extends View {
     enum Layout { TRACK, COVER, TEXT, BOOK, FEATURED, SHELF, DOWNLOAD }
-    private static final long PERIOD_MS = 1500;
     private final Layout layout;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Matrix sweep = new Matrix();
-    private final LinearGradient highlight;
     private final int base;
+    private final int ink;
     private final float density;
 
     ReaderSkeleton(Context context, ReaderOptions theme, Layout layout) {
         super(context);
         this.layout = layout;
         density = getResources().getDisplayMetrics().density;
-        base = blend(theme.surfaceHigh(), theme.muted(), .16f);
-        int peak = blend(base, theme.accent(), .36f);
-        highlight = new LinearGradient(0, 0, 1, 0, new int[]{base, peak, base}, null, Shader.TileMode.CLAMP);
+        base = theme.surfaceHigh();
+        ink = theme.ink();
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -37,12 +33,6 @@ final class ReaderSkeleton extends View {
         ReaderSkeleton placeholder = new ReaderSkeleton(parent.getContext(), theme, layout);
         parent.addView(placeholder, new LinearLayout.LayoutParams(-1, Math.round(heightDp * placeholder.density)));
         return placeholder;
-    }
-
-    private static int blend(int from, int to, float fraction) {
-        return Color.rgb(Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * fraction),
-                Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * fraction),
-                Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * fraction));
     }
 
     boolean isAnimating() {
@@ -55,16 +45,14 @@ final class ReaderSkeleton extends View {
         float width = getWidth(), height = getHeight();
         if (width <= 0 || height <= 0) return;
         boolean animated = isAnimating();
-        paint.setColor(base);
+        int color = base;
         if (animated) {
-            float band = Math.min(200 * density, width * .7f);
-            float phase = (SystemClock.uptimeMillis() % PERIOD_MS) / (float) PERIOD_MS;
-            sweep.setScale(band, 1);
-            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
-            sweep.postTranslate((rtl ? 1 - phase : phase) * (width + band) - band, 0);
-            highlight.setLocalMatrix(sweep);
+            int period = MjSkeletonMotion.PERIOD_MS;
+            float fraction = (getDrawingTime() % period) / (float) period;
+            color = ColorUtils.blendARGB(base, ink,
+                    MjSkeletonMotion.STANDARD_ALPHA * MjSkeletonMotion.intensity(fraction));
         }
-        paint.setShader(animated ? highlight : null);
+        paint.setColor(color);
         if (getLayoutDirection() == LAYOUT_DIRECTION_RTL) {
             canvas.save();
             canvas.translate(width, 0);

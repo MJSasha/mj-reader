@@ -158,6 +158,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 ## Library spacing and bottom sheets
 
 - Leave 8 dp between the library heading and visible filters, and 16 dp before the first book row. Show a cover-sized skeleton while a remote cover is queued or loading. Show the cover immediately when cached and use the standard artwork when a cover is unavailable.
+- Loading skeletons pulse uniformly through the shared MJ Base timing, as in MJ Watch. Disabled Android animations show the resting tone.
 - In the library, reader and catalog, place app dialogs in bottom sheets with rounded top corners, a handle and a fixed close button. Give selected choices a tonal fill and a trailing check. The footnote card uses the same surface styling beside the highlighted sentence. The quick typography sheet leaves the reader undimmed. Update dialogs retain the update screen styling.
 - In Shelves, show the four reading filters first, then the Collections heading with its creation action and saved collections. Finish with a divided Trash row with a subtitle and chevron. Size the sheet to its contents and scroll the list when it exceeds the available height.
 - Open Shelves from the trailing action beside My library. Use an accent label and a down chevron with a transparent resting background, tonal press and hover feedback, and a visible focus outline. The touch target is at least 98 × 48 dp and grows with the label.
