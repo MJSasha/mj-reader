@@ -1,11 +1,14 @@
 package com.mjreader
 
+import android.animation.ValueAnimator
 import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.doOnPreDraw
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
@@ -25,8 +28,10 @@ import java.util.function.Consumer
 internal class CatalogScaffold(
     activity: CatalogActivity,
     theme: ReaderOptions,
+    openingMotion: ReaderNavigation.Motion?,
     select: Consumer<ReaderNavigation.Tab>,
 ) {
+    private var arrival = openingMotion?.takeIf { it.swipe() }
     private var content by mutableStateOf<View?>(null)
     private var selected by mutableStateOf(ReaderNavigation.Tab.SEARCH)
     private var rootRoute by mutableStateOf(false)
@@ -70,7 +75,24 @@ internal class CatalogScaffold(
                             val page = content
                             if (host.getChildAt(0) !== page) {
                                 host.removeAllViews()
-                                if (page != null) host.addView(page, FrameLayout.LayoutParams(-1, -1))
+                                if (page != null) {
+                                    host.addView(page, FrameLayout.LayoutParams(-1, -1))
+                                    val motion = arrival
+                                    arrival = null
+                                    if (motion != null && ValueAnimator.areAnimatorsEnabled()) {
+                                        val destination = selected
+                                        page.doOnPreDraw {
+                                            if (page.parent === host && ValueAnimator.areAnimatorsEnabled()) {
+                                                val direction = motion.directionTo(destination, page.layoutDirection)
+                                                page.translationX = -direction * host.width * ReaderNavigation.SWIPE_ARRIVAL_FRACTION
+                                                page.animate().translationX(0f)
+                                                    .setDuration(ReaderNavigation.SWIPE_ARRIVAL_MS.toLong())
+                                                    .setInterpolator(PathInterpolator(0f, 0f, .2f, 1f))
+                                                    .start()
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         },
                     )

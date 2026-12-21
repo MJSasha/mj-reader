@@ -41,6 +41,8 @@ final class ReaderNavigation {
     private static final int CONTENT_INSET = 12;
     private static final PathInterpolator ARRIVAL = new PathInterpolator(0f, 0f, .2f, 1f);
     private static final PathInterpolator DEPARTURE = new PathInterpolator(.4f, 0f, 1f, 1f);
+    static final float SWIPE_ARRIVAL_FRACTION = .26f;
+    static final int SWIPE_ARRIVAL_MS = 180;
     static final int MAX_WIDTH = 1040;
 
     enum Tab {
@@ -53,6 +55,11 @@ final class ReaderNavigation {
     }
 
     record Motion(Tab from, boolean swipe, long started) {
+        int directionTo(Tab destination, int layoutDirection) {
+            return Integer.signum(destination.ordinal() - from.ordinal())
+                    * (layoutDirection == View.LAYOUT_DIRECTION_RTL ? 1 : -1);
+        }
+
         void put(Intent intent) {
             intent.putExtra("tabMotionFrom", from.ordinal()).putExtra("tabMotionSwipe", swipe).putExtra("tabMotionStart", started);
         }
@@ -327,14 +334,12 @@ final class ReaderNavigation {
             departing = false;
             dock.travel(motion.from(), selected, motion.elapsed());
             if (!motion.swipe() || motion.from() == selected) { enter(content); return; }
-            int direction = Integer.signum(selected.ordinal() - motion.from().ordinal())
-                    * (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 1 : -1);
-            float offset = -direction * swipeWidth() * .26f;
+            float offset = -motion.directionTo(selected, getLayoutDirection()) * swipeWidth() * SWIPE_ARRIVAL_FRACTION;
             forContent(view -> {
                 view.animate().cancel();
                 view.setTranslationX(offset);
-                view.setAlpha(.74f);
-                view.animate().translationX(0).alpha(1).setDuration(180).setInterpolator(ARRIVAL).start();
+                view.setAlpha(1);
+                view.animate().translationX(0).setDuration(SWIPE_ARRIVAL_MS).setInterpolator(ARRIVAL).start();
             });
         }
 
@@ -394,16 +399,23 @@ final class ReaderNavigation {
                 case MotionEvent.ACTION_MOVE -> {
                     // With no child touch target, Android sends moves directly to this view.
                     if (target == null && tracking) onInterceptTouchEvent(event);
+                    if (target != null && ValueAnimator.areAnimatorsEnabled()) {
+                        float distance = event.getX() - downX;
+                        float limit = swipeWidth() * SWIPE_ARRIVAL_FRACTION;
+                        float offset = Math.max(-limit, Math.min(limit, distance));
+                        if (offset * swipeDirection() < 0) offset = 0;
+                        translateContent(offset);
+                    }
                 }
                 case MotionEvent.ACTION_UP -> {
                     float dx = event.getX() - downX;
-                    int direction = target == null ? 0 : Integer.signum(target.ordinal() - selected.ordinal())
-                            * (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 1 : -1);
+                    int direction = target == null ? 0 : swipeDirection();
                     if (tracking && direction * dx >= dp(getContext(), 56) && dock.getVisibility() == VISIBLE)
                         completeSwipe(target, direction);
+                    else cancelSwipe();
                     tracking = false; target = null;
                 }
-                case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> { tracking = false; target = null; }
+                case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> cancelSwipe();
             }
             return true;
         }
@@ -418,6 +430,30 @@ final class ReaderNavigation {
             return event.getX() >= left && event.getX() < getWidth() - right;
         }
 
+        private int swipeDirection() {
+            return Integer.signum(target.ordinal() - selected.ordinal())
+                    * (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 1 : -1);
+        }
+
+        private void translateContent(float offset) {
+            forContent(view -> {
+                view.animate().cancel();
+                view.setTranslationX(offset);
+            });
+        }
+
+        private void cancelSwipe() {
+            if (target != null) {
+                forContent(view -> {
+                    if (ValueAnimator.areAnimatorsEnabled())
+                        view.animate().translationX(0).setDuration(SWIPE_ARRIVAL_MS).setInterpolator(ARRIVAL).start();
+                    else view.setTranslationX(0);
+                });
+            }
+            tracking = false;
+            target = null;
+        }
+
         private void completeSwipe(Tab destination, int direction) {
             if (!ValueAnimator.areAnimatorsEnabled()) { navigate.accept(destination, null); return; }
             Motion motion = new Motion(selected, true, SystemClock.uptimeMillis());
@@ -425,17 +461,10 @@ final class ReaderNavigation {
             int width = swipeWidth();
             forContent(view -> view.animate().cancel());
             dock.travel(selected, destination, motion.elapsed());
-            transition = ValueAnimator.ofFloat(0f, 1f);
+            transition = ValueAnimator.ofFloat(body.getTranslationX(), direction * width * SWIPE_ARRIVAL_FRACTION);
             transition.setDuration(90);
             transition.setInterpolator(DEPARTURE);
-            transition.addUpdateListener(frame -> {
-                float fraction = (float) frame.getAnimatedValue();
-                float offset = direction * width * .18f * fraction;
-                forContent(view -> {
-                    view.setTranslationX(offset);
-                    view.setAlpha(1f - .18f * fraction);
-                });
-            });
+            transition.addUpdateListener(frame -> translateContent((float) frame.getAnimatedValue()));
             transition.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator animator) {
                     transition = null;
