@@ -13,7 +13,8 @@ final class ReaderIcon extends Drawable {
 
     ReaderIcon(Context context, String kind, int color) {
         this.kind = kind;
-        vector = kind.equals("settings") ? context.getDrawable(R.drawable.ic_settings).mutate() : null;
+        int resource = vectorResource(kind);
+        vector = resource == 0 ? null : context.getDrawable(resource).mutate();
         if (vector != null) vector.setTint(color);
         size = Math.round(24 * context.getResources().getDisplayMetrics().density);
         paint.setColor(color);
@@ -21,6 +22,16 @@ final class ReaderIcon extends Drawable {
         paint.setStrokeWidth(1.7f);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
+    }
+
+    static int vectorResource(String kind) {
+        return switch (kind) {
+            case "library" -> R.drawable.ic_library;
+            case "search" -> R.drawable.ic_search;
+            case "download" -> R.drawable.ic_download;
+            case "settings" -> R.drawable.ic_settings;
+            default -> 0;
+        };
     }
 
     static ReaderIcon forLabel(Context context, String label, int color) {
@@ -87,7 +98,6 @@ final class ReaderIcon extends Drawable {
                 filled(canvas, 10, 3, 14, 3, 14, 10, 18, 10, 12, 16, 6, 10, 10, 10);
                 filled(canvas, 4, 16, 6, 16, 6, 19, 18, 19, 18, 16, 20, 16, 20, 21, 4, 21);
             }
-            case "download" -> { path(canvas, 12, 3, 12, 16, 7, 11); line(canvas, 12, 16, 17, 11); path(canvas, 3, 16, 3, 21, 21, 21, 21, 16); }
             case "update" -> { box(canvas, 6, 2, 18, 22); path(canvas, 12, 6, 12, 15, 9, 12); line(canvas, 12, 15, 15, 12); }
             case "refresh" -> { canvas.drawArc(4, 4, 20, 20, 0, 315, false, paint); path(canvas, 20, 4, 20, 10, 14, 10); }
             case "external" -> { path(canvas, 13, 4, 20, 4, 20, 11); line(canvas, 20, 4, 10, 14); path(canvas, 10, 4, 4, 4, 4, 20, 20, 20, 20, 14); }
@@ -99,7 +109,6 @@ final class ReaderIcon extends Drawable {
             case "more" -> { for (int y : new int[]{5, 12, 19}) canvas.drawCircle(12, y, 1, paint); }
             case "info" -> { canvas.drawCircle(12, 12, 9, paint); line(canvas, 12, 11, 12, 17); canvas.drawCircle(12, 7.5f, .5f, paint); }
             case "globe" -> { canvas.drawCircle(12, 12, 9, paint); canvas.drawOval(8, 3, 16, 21, paint); line(canvas, 3, 12, 21, 12); }
-            case "library" -> { box(canvas, 3, 4, 7, 20); box(canvas, 9, 4, 13, 20); path(canvas, 16, 5, 19, 4, 22, 19, 19, 20, 16, 5); }
             case "filter" -> { path(canvas, 3, 5, 21, 5, 14, 13, 14, 20, 10, 18, 10, 13, 3, 5); }
             case "sort" -> { line(canvas, 4, 6, 20, 6); line(canvas, 4, 12, 15, 12); line(canvas, 4, 18, 10, 18); }
             case "book" -> { path(canvas, 12, 6, 9, 4, 3, 4, 3, 19, 9, 19, 12, 21, 15, 19, 21, 19, 21, 4, 15, 4, 12, 6, 12, 21); }
@@ -116,7 +125,6 @@ final class ReaderIcon extends Drawable {
             case "sun" -> { canvas.drawCircle(12, 12, 4, paint); for (int i = 0; i < 8; i++) { canvas.save(); canvas.rotate(i * 45, 12, 12); line(canvas, 12, 2, 12, 4); canvas.restore(); } }
             case "speed" -> { canvas.drawArc(3, 4, 21, 22, 150, 240, false, paint); line(canvas, 12, 13, 17, 7); canvas.drawCircle(12, 13, 1.5f, paint); }
             case "list" -> { for (int y : new int[]{6, 12, 18}) { line(canvas, 8, y, 21, y); line(canvas, 3, y, 4, y); } }
-            case "search" -> { canvas.drawCircle(10.5f, 10.5f, 5.8f, paint); line(canvas, 15, 15, 20.5f, 20.5f); }
             case "bookmark" -> path(canvas, 5, 3, 19, 3, 19, 22, 12, 17, 5, 22, 5, 3);
             case "location" -> { canvas.drawCircle(12, 12, 7, paint); canvas.drawCircle(12, 12, 2, paint); line(canvas, 12, 1, 12, 5); line(canvas, 12, 19, 12, 23); line(canvas, 1, 12, 5, 12); line(canvas, 19, 12, 23, 12); }
             case "expand" -> { path(canvas, 3, 9, 3, 3, 9, 3); path(canvas, 15, 3, 21, 3, 21, 9); path(canvas, 3, 15, 3, 21, 9, 21); path(canvas, 15, 21, 21, 21, 21, 15); }

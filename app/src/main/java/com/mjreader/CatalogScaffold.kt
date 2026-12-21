@@ -10,15 +10,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.doOnPreDraw
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.mjbase.ui.MjAppScaffold
@@ -36,19 +34,17 @@ internal class CatalogScaffold(
     private var selected by mutableStateOf(ReaderNavigation.Tab.SEARCH)
     private var rootRoute by mutableStateOf(false)
     private var focused by mutableStateOf(activity.hasWindowFocus())
-    private val destinations = ReaderNavigation.Tab.values().map { tab ->
-        val icon = when (tab) {
-            ReaderNavigation.Tab.HOME -> Icons.Outlined.MenuBook
-            ReaderNavigation.Tab.SEARCH -> Icons.Outlined.Search
-            ReaderNavigation.Tab.DOWNLOADS -> Icons.Outlined.Download
-            ReaderNavigation.Tab.SETTINGS -> Icons.Outlined.Settings
-        }
-        MjDestination(tab.name, activity.getString(tab.title), icon)
-    }
     val view = ComposeView(activity).apply {
         tag = ReaderNavigation.TAG
         setContent {
-            ReaderComposeTheme(theme) {
+            ReaderComposeTheme(theme, primary = theme.onSelection()) {
+                val destinations = ReaderNavigation.Tab.values().map { tab ->
+                    MjDestination(
+                        tab.name,
+                        stringResource(tab.title),
+                        ImageVector.vectorResource(ReaderIcon.vectorResource(tab.icon)),
+                    )
+                }
                 MjAppScaffold(
                     destinations = destinations,
                     active = selected.name,

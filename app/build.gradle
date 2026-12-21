@@ -8,7 +8,6 @@ dependencies {
     implementation 'dev.mjbase:mj-foundation:0.2.0'
     implementation 'dev.mjbase:mj-ui:0.2.0'
     implementation 'androidx.activity:activity-compose:1.12.2'
-    implementation 'androidx.compose.material:material-icons-extended'
     implementation 'com.google.mlkit:translate:17.0.3'
 }
 def releaseVersion = new Properties()
