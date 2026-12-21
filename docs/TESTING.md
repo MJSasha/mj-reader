@@ -61,6 +61,9 @@ Run a targeted subset with `--suites catalog,adaptive`. Reports are written unde
 marker is a failure even if `adb` exits zero. A failed suite also saves the last 4000
 Android log lines as `<suite>-logcat.txt` for assertion/crash diagnostics on the dedicated emulator. CI uploads those reports on failures too.
 
+Run `--suites navigation` for the compact catalog's drag, cancellation, handoff,
+system Back, carousel gestures, IME and reduced-motion checks.
+
 Run `--suites sheets` for the focused reader sheet checks. They cover translation selection,
 retry and attribution in light and dark themes, and the undimmed text-size sheet during live preview.
 Translation uses a local fixture and also runs in smoke. Live size preview also runs in visual.

@@ -22,12 +22,13 @@ public class ReaderSmokeTest extends Instrumentation {
     private volatile boolean watchStartup;
     private volatile java.util.concurrent.CountDownLatch holdLibrary;
     private android.animation.ValueAnimator startupReveal;
-    private boolean captureReaderPanel, sheetsOnly;
+    private boolean captureReaderPanel, sheetsOnly, navigationOnly;
     private boolean updatesOnly, visualOnly, sampleOnly, readerOnly, benchmarkOnly, catalogOnly, liveCatalog, adaptiveOnly, motionOnly, showcaseOnly;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         showcaseOnly = arguments != null && arguments.getString("showcase", "false").equals("true");
         captureReaderPanel = arguments != null && arguments.getString("readerPanel", "false").equals("true");
+        navigationOnly = arguments != null && arguments.getString("navigation", "false").equals("true");
         sheetsOnly = arguments != null && arguments.getString("sheets", "false").equals("true");
         motionOnly = arguments != null && arguments.getString("motion", "false").equals("true");
         adaptiveOnly = arguments != null && arguments.getString("adaptive", "false").equals("true");
@@ -47,6 +48,15 @@ public class ReaderSmokeTest extends Instrumentation {
             Context context = getTargetContext();
             AppUpdates.prefs(context).edit().putBoolean("automatic", false).commit();
             seedDiscovery(context);
+            if (navigationOnly) {
+                MainActivity home = startStableMain(context);
+                try { swipeNavigationCheck(home); }
+                finally { runOnMainSync(home::finish); }
+                mainNavigationCheck(context);
+                result.putString("stream", "PASS: catalog drag and cancellation, destination handoff, system Back, carousel, keyboard and reduced motion\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (sheetsOnly) {
                 readerSheetsCheck(context);
                 result.putString("stream", "PASS: translation attribution, retry and reading position, plus live size preview across reader layouts\n");
@@ -673,7 +683,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (carousel.getScrollX() < offset[0]) throw new AssertionError("Returning from Downloads lost the carousel position");
         });
     }
-    private CatalogActivity openSearchTab(MainActivity home) {
+    private CatalogActivity openSearchTab(MainActivity home) throws Exception {
         ActivityMonitor monitor = addMonitor(CatalogActivity.class.getName(), null, false);
         try {
             clickTab(home, ReaderNavigation.Tab.SEARCH);
@@ -683,12 +693,50 @@ public class ReaderSmokeTest extends Instrumentation {
             return search;
         } finally { removeMonitor(monitor); }
     }
-    private void clickTab(Activity activity, ReaderNavigation.Tab tab) {
-        runOnMainSync(() -> {
-            View item = activity.getWindow().getDecorView().findViewWithTag(tab);
-            if (item == null || !item.performClick()) throw new AssertionError("Unavailable destination " + tab);
-        });
+    private void clickTab(Activity activity, ReaderNavigation.Tab tab) throws Exception {
+        if (usesCatalogScaffold(activity)) {
+            AccessibilityNodeInfo item = awaitCatalogTab(activity, tab);
+            if (!item.isSelected() && !item.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                throw new AssertionError("Cannot select destination " + tab);
+        } else {
+            runOnMainSync(() -> {
+                View item = activity.getWindow().getDecorView().findViewWithTag(tab);
+                if (item == null || !item.performClick()) throw new AssertionError("Unavailable destination " + tab);
+            });
+        }
         waitForIdleSync();
+    }
+    private boolean usesCatalogScaffold(Activity activity) {
+        return activity instanceof CatalogActivity
+                && activity.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG)
+                        instanceof androidx.compose.ui.platform.ComposeView;
+    }
+    private AccessibilityNodeInfo catalogTab(AccessibilityNodeInfo node, String label) {
+        if (node == null) return null;
+        CharSequence description = node.getContentDescription();
+        if (description != null && label.contentEquals(description)) {
+            for (AccessibilityNodeInfo item = node; item != null; item = item.getParent()) {
+                if ((item.isClickable() || item.isSelected()) && item.isVisibleToUser()) return item;
+            }
+        }
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo item = catalogTab(node.getChild(index), label);
+            if (item != null) return item;
+        }
+        return null;
+    }
+    private AccessibilityNodeInfo currentCatalogTab(Activity activity, ReaderNavigation.Tab tab) {
+        UiAutomation automation = getUiAutomation();
+        if (android.os.Build.VERSION.SDK_INT >= 33) automation.clearCache();
+        return catalogTab(automation.getRootInActiveWindow(), activity.getString(tab.title));
+    }
+    private AccessibilityNodeInfo awaitCatalogTab(Activity activity, ReaderNavigation.Tab tab) throws Exception {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            AccessibilityNodeInfo item = currentCatalogTab(activity, tab);
+            if (item != null) return item;
+            Thread.sleep(30);
+        }
+        throw new AssertionError("Unavailable catalog destination " + tab);
     }
     private void sampleCheck() throws Exception {
         Context context = getTargetContext();
@@ -1468,9 +1516,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     assertTouchTargets(catalog.getWindow().getDecorView());
                     capture("chrome-catalog-" + scenario);
                     boolean russian = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
-                    ViewGroup before = (ViewGroup) field(catalog, "root");
-                    View tab = before.findViewWithTag(ReaderNavigation.Tab.SEARCH);
-                    if (tab == null || !tab.isSelected()) throw new AssertionError("Search tab not selected");
+                    awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
                     click(catalog, book.title());
                     waitForIdleSync();
                     android.view.accessibility.AccessibilityNodeInfo dialogWindow = getUiAutomation().getRootInActiveWindow();
@@ -1480,7 +1526,8 @@ public class ReaderSmokeTest extends Instrumentation {
                         throw new AssertionError("Catalog details must keep Download visible without scrolling");
                     waitForIdleSync(); capture("chrome-book-details-" + scenario);
                     clickSystem(russian ? "Закрыть" : "Close");
-                    if (catalog.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.DOWNLOADS) == null)
+                    if (usesCatalogScaffold(catalog)) awaitCatalogTab(catalog, ReaderNavigation.Tab.DOWNLOADS);
+                    else if (catalog.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.DOWNLOADS) == null)
                         throw new AssertionError("Downloads missing from top-level navigation");
                 } finally { runOnMainSync(catalog::finish); }
             }
@@ -1670,7 +1717,6 @@ public class ReaderSmokeTest extends Instrumentation {
                         invoke(catalog, "render");
                     }); waitForIdleSync();
                     assertChrome(catalog, (ListView) field(catalog, "resultsList"));
-                    if (scenario == 0) assertFloatingInsets(catalog, true);
                     assertTouchTargets(catalog.getWindow().getDecorView());
                     assertReadableActions(catalog.getWindow().getDecorView());
                     runOnMainSync(() -> {
@@ -2157,6 +2203,7 @@ public class ReaderSmokeTest extends Instrumentation {
         if (catalog == null) throw new AssertionError("A left swipe did not open Search from Home");
         try {
             awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
+            interactiveCatalogSwipeCheck(catalog);
             runOnMainSync(() -> ((EditText) field(catalog, "input")).setText("A draft from Search"));
             swipeDestination(catalog, -.50f, 0);
             awaitDestination(catalog, ReaderNavigation.Tab.DOWNLOADS);
@@ -2182,14 +2229,117 @@ public class ReaderSmokeTest extends Instrumentation {
             } finally { runOnMainSync(() -> { if (!restored.isFinishing()) restored.finish(); }); }
         } finally { runOnMainSync(() -> { if (!catalog.isFinishing()) catalog.finish(); }); }
     }
+    private void interactiveCatalogSwipeCheck(CatalogActivity catalog) throws Exception {
+        if (!usesCatalogScaffold(catalog)) throw new AssertionError("Compact catalog must use the shared scaffold");
+        android.graphics.Rect heading = new android.graphics.Rect();
+        runOnMainSync(() -> {
+            View view = catalog.getWindow().getDecorView().findViewWithTag("catalog-heading");
+            int[] location = new int[2];
+            view.getLocationOnScreen(location);
+            heading.set(location[0], location[1], location[0] + view.getWidth(), location[1] + view.getHeight());
+        });
+        getUiAutomation().waitForIdle(300, 5000);
+        int[] original = capturePixels(heading);
+        checkCatalogSwipeBeforeRelease(catalog, heading, original, MotionEvent.ACTION_UP, true);
+        checkCatalogSwipeBeforeRelease(catalog, heading, original, MotionEvent.ACTION_CANCEL, true);
+
+        runOnMainSync(() -> {
+            EditText input = (EditText) field(catalog, "input");
+            input.requestFocus();
+            input.getWindowInsetsController().show(WindowInsets.Type.ime());
+        });
+        awaitCatalogIme(catalog, true);
+        getUiAutomation().waitForIdle(300, 5000);
+        swipeDestination(catalog, -.50f, 0);
+        awaitCatalogIme(catalog, true);
+        if (currentCatalogTab(catalog, ReaderNavigation.Tab.DOWNLOADS) != null)
+            throw new AssertionError("The compact dock must be hidden while the keyboard is open");
+        if (!getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+            throw new AssertionError("Could not dispatch system Back to the keyboard");
+        awaitCatalogIme(catalog, false);
+        awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
+
+        shell("settings put global animator_duration_scale 0");
+        try {
+            awaitAnimatorState(false);
+            getUiAutomation().waitForIdle(300, 5000);
+            checkCatalogSwipeBeforeRelease(catalog, heading, capturePixels(heading), MotionEvent.ACTION_UP, false);
+            swipeDestination(catalog, -.50f, 0);
+            awaitDestination(catalog, ReaderNavigation.Tab.DOWNLOADS);
+            if (!getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+                throw new AssertionError("Could not dispatch system Back from Downloads");
+            awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
+        } finally {
+            shell("settings put global animator_duration_scale 1");
+            awaitAnimatorState(true);
+        }
+    }
+    private void checkCatalogSwipeBeforeRelease(CatalogActivity catalog, android.graphics.Rect heading,
+            int[] original, int endAction, boolean motionEnabled) throws Exception {
+        long down = android.os.SystemClock.uptimeMillis();
+        float x = heading.exactCenterX(), y = heading.exactCenterY();
+        float distance = (endAction == MotionEvent.ACTION_CANCEL ? 96 : 32)
+                * catalog.getResources().getDisplayMetrics().density;
+        sendCatalogTouch(down, MotionEvent.ACTION_DOWN, x, y);
+        try {
+            for (int step = 1; step <= 4; step++) {
+                Thread.sleep(40);
+                sendCatalogTouch(down, MotionEvent.ACTION_MOVE, x - distance * step / 4, y);
+            }
+            Thread.sleep(120);
+            boolean moved = !java.util.Arrays.equals(original, capturePixels(heading));
+            if (moved != motionEnabled)
+                throw new AssertionError("The catalog must follow a held swipe only when animations are enabled");
+        } finally {
+            sendCatalogTouch(down, endAction, x - distance, y);
+        }
+        awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
+        for (int attempt = 0; attempt < 50; attempt++) {
+            if (java.util.Arrays.equals(original, capturePixels(heading))) return;
+            Thread.sleep(30);
+        }
+        throw new AssertionError("Cancelled catalog swipe did not restore its position");
+    }
+    private void sendCatalogTouch(long down, int action, float x, float y) {
+        MotionEvent.PointerProperties finger = new MotionEvent.PointerProperties();
+        finger.id = 0;
+        finger.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords point = new MotionEvent.PointerCoords();
+        point.x = x;
+        point.y = y;
+        point.pressure = 1;
+        point.size = 1;
+        MotionEvent event = MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), action,
+                1, new MotionEvent.PointerProperties[]{finger}, new MotionEvent.PointerCoords[]{point},
+                0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try { sendPointerSync(event); }
+        finally { event.recycle(); }
+    }
+    private int[] capturePixels(android.graphics.Rect bounds) {
+        android.graphics.Bitmap screenshot = getUiAutomation().takeScreenshot();
+        if (screenshot == null) throw new AssertionError("Could not capture catalog swipe position");
+        try {
+            int[] pixels = new int[bounds.width() * bounds.height()];
+            screenshot.getPixels(pixels, 0, bounds.width(), bounds.left, bounds.top, bounds.width(), bounds.height());
+            return pixels;
+        } finally { screenshot.recycle(); }
+    }
+    private void awaitCatalogIme(CatalogActivity catalog, boolean visible) throws InterruptedException {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            WindowInsets insets = catalog.getWindow().getDecorView().getRootWindowInsets();
+            if (insets != null && insets.isVisible(WindowInsets.Type.ime()) == visible) return;
+            Thread.sleep(30);
+        }
+        throw new AssertionError("Catalog keyboard visibility did not become " + visible);
+    }
     private void swipeDestination(Activity activity, float horizontal, float vertical) {
         float[] gesture = new float[4];
         runOnMainSync(() -> {
             View dock = activity.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG);
-            View stage = (View) dock.getParent();
+            View stage = usesCatalogScaffold(activity) ? dock : (View) dock.getParent();
             int[] position = new int[2]; stage.getLocationOnScreen(position);
             // Destination swipes on Search start above the recommendation carousel.
-            float centerY = activity instanceof CatalogActivity ? .20f : .65f;
+            float centerY = activity instanceof CatalogActivity ? .25f : .65f;
             gesture[0] = position[0] + stage.getWidth() * (.5f - horizontal / 2);
             gesture[1] = position[1] + stage.getHeight() * (centerY - vertical / 2);
             gesture[2] = stage.getWidth() * horizontal;
@@ -2202,15 +2352,17 @@ public class ReaderSmokeTest extends Instrumentation {
         for (int step = 0; step <= 6; step++) {
             float fraction = step / 6f;
             int action = step == 0 ? MotionEvent.ACTION_DOWN : step == 6 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
-            MotionEvent event = MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), action,
-                    gesture[0] + fraction * gesture[2], gesture[1] + fraction * gesture[3], 0);
-            try { event.setSource(InputDevice.SOURCE_TOUCHSCREEN); sendPointerSync(event); }
-            finally { event.recycle(); }
+            sendCatalogTouch(down, action,
+                    gesture[0] + fraction * gesture[2], gesture[1] + fraction * gesture[3]);
             android.os.SystemClock.sleep(12);
         }
     }
     private void awaitDestination(Activity activity, ReaderNavigation.Tab tab) throws Exception {
         for (int i = 0; i < 100; i++) {
+            if (usesCatalogScaffold(activity) && activity.hasWindowFocus()) {
+                AccessibilityNodeInfo item = currentCatalogTab(activity, tab);
+                if (item != null && item.isSelected()) { waitForIdleSync(); return; }
+            }
             boolean[] selected = {false};
             runOnMainSync(() -> {
                 View item = activity.getWindow().getDecorView().findViewWithTag(tab);
@@ -2218,6 +2370,12 @@ public class ReaderSmokeTest extends Instrumentation {
             });
             if (selected[0]) { waitForIdleSync(); return; }
             Thread.sleep(20);
+        }
+        if (activity instanceof CatalogActivity) {
+            capture("catalog-navigation-failure");
+            AccessibilityNodeInfo node = currentCatalogTab(activity, tab);
+            throw new AssertionError("Swipe did not settle on " + tab + ": downloads=" + field(activity, "downloads")
+                    + ", active node=" + node + ", window focused=" + activity.hasWindowFocus());
         }
         throw new AssertionError("Swipe did not settle on " + tab);
     }
@@ -2842,7 +3000,21 @@ public class ReaderSmokeTest extends Instrumentation {
         try { var member = object.getClass().getDeclaredMethod(method); member.setAccessible(true); return member.invoke(object); }
         catch (Exception error) { throw new RuntimeException(error); }
     }
-    private void assertChrome(Activity activity, ListView list) {
+    private void assertChrome(Activity activity, ListView list) throws Exception {
+        if (usesCatalogScaffold(activity)) {
+            AccessibilityNodeInfo action = awaitCatalogTab(activity, ReaderNavigation.Tab.SEARCH);
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            action.getBoundsInScreen(bounds);
+            runOnMainSync(() -> {
+                int[] listPosition = new int[2];
+                list.getLocationOnScreen(listPosition);
+                View heading = activity.getWindow().getDecorView().findViewWithTag("catalog-heading");
+                if (!heading.isShown() || listPosition[1] + list.getHeight() > bounds.top
+                        || bounds.height() < 48 * activity.getResources().getDisplayMetrics().density)
+                    throw new AssertionError("Compact navigation must reserve space below the list");
+            });
+            return;
+        }
         runOnMainSync(() -> {
             View decor = activity.getWindow().getDecorView();
             TextView title = activity instanceof MainActivity ? decor.findViewWithTag("library-heading")

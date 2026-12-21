@@ -195,7 +195,7 @@ final class CatalogCheck {
                 test.runOnMainSync(() -> {
                     invoke(bridge, "download", new Class[]{Flibusta.Entry.class}, choice);
                     stage[0] = (View) uncheckedField(bridge, "root");
-                    require(stage[0].findViewWithTag(ReaderNavigation.TAG) != null,
+                    require(bridge.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG) != null,
                             "Transition from OPDS edition keeps the Downloads dock");
                 });
                 String id = waitJob(choice.url()); jobs.add(id);
@@ -247,8 +247,9 @@ final class CatalogCheck {
                                 "First OPDS load displays a Compose placeholder");
                         Button cancel = screen.getWindow().getDecorView().findViewWithTag("catalog-cancel-loading");
                         require(cancel != null && cancel.performClick(), "Initial load can still be cancelled");
-                        require(screen.getWindow().getDecorView().findViewWithTag("catalog-loading-skeleton") == null,
-                                "Cancelling removes the placeholder");
+                    });
+                    awaitLoadingRemoved(screen);
+                    test.runOnMainSync(() -> {
                         EditText retryInput = (EditText) uncheckedField(screen, "input");
                         require(retryInput != null && retryInput.getText().toString().equals("Орбита"),
                                 "Cancelling retains the query");
@@ -257,8 +258,7 @@ final class CatalogCheck {
                 } finally { releaseSearch.countDown(); }
                 awaitUi(screen);
                 require(((List<?>) field(screen, "entries")).size() >= 2, "UI search results");
-                test.runOnMainSync(() -> require(screen.getWindow().getDecorView()
-                        .findViewWithTag("catalog-loading-skeleton") == null, "Results replace the placeholder"));
+                awaitLoadingRemoved(screen);
                 Object listRoot = field(screen, "root");
                 long pagesUntil = System.currentTimeMillis() + 8000;
                 while (((List<?>) field(screen, "entries")).size() < 3 && System.currentTimeMillis() < pagesUntil) {
@@ -617,6 +617,16 @@ final class CatalogCheck {
     private Object uncheckedField(Object object, String name) { try { return field(object, name); } catch (Exception error) { throw new RuntimeException(error); } }
     private Object field(Object object, String name) throws Exception { var field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(object); }
     private void invoke(Object object, String name, Class<?>[] types, Object... values) { try { var method = object.getClass().getDeclaredMethod(name, types); method.setAccessible(true); method.invoke(object, values); } catch (Exception error) { throw new RuntimeException(error); } }
+    private void awaitLoadingRemoved(CatalogActivity activity) throws InterruptedException {
+        boolean[] removed = {false};
+        for (int attempt = 0; attempt < 100; attempt++) {
+            test.runOnMainSync(() -> removed[0] = activity.getWindow().getDecorView()
+                    .findViewWithTag("catalog-loading-skeleton") == null);
+            if (removed[0]) return;
+            Thread.sleep(30);
+        }
+        throw new AssertionError("The catalog placeholder remained after loading ended");
+    }
     private void awaitUi(CatalogActivity activity) throws Exception { long end = System.currentTimeMillis() + 60000; while ((boolean) field(activity, "busy") && System.currentTimeMillis() < end) Thread.sleep(100); require(!(boolean) field(activity, "busy"), "UI completed"); test.waitForIdleSync(); }
     private void capture(String name) throws Exception { Thread.sleep(300); try (FileOutputStream out = new FileOutputStream(new File(context.getFilesDir(), "qa-" + name + ".png"))) { test.getUiAutomation().takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, out); } }
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }

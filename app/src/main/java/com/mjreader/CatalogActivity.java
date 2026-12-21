@@ -13,6 +13,7 @@ import android.view.inputmethod.*;
 import android.widget.*;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.WindowCompat;
 import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -56,6 +57,7 @@ public class CatalogActivity extends ComponentActivity {
     private ReaderOptions theme;
     private SharedPreferences prefs;
     private LinearLayout root, content;
+    private CatalogScaffold scaffold;
     private EditText input;
     private TextView loadingLabel, resultStatus, pagingLabel, editionEmpty;
     private LinearLayout pagingFooter;
@@ -183,7 +185,10 @@ public class CatalogActivity extends ComponentActivity {
         setResult(RESULT_OK); render();
         if (!restoreUrl.isEmpty() && !downloads && !discovery) load(restoreUrl, false);
         if (discovery && !downloads) requestDiscovery();
-        if (openingTab) ReaderNavigation.arrive(root, content, ReaderNavigation.Motion.take(getIntent()));
+        if (openingTab) {
+            ReaderNavigation.Motion motion = ReaderNavigation.Motion.take(getIntent());
+            if (scaffold == null) ReaderNavigation.arrive(root, content, motion);
+        }
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -192,6 +197,7 @@ public class CatalogActivity extends ComponentActivity {
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (scaffold != null) scaffold.onWindowFocusChanged(focused);
         if (focused && askDownloadNotifications) root.post(this::maybeRequestDownloadNotifications);
     }
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -283,20 +289,31 @@ public class CatalogActivity extends ComponentActivity {
         root = column(); root.setBackgroundColor(theme.background());
         ReaderOptions.observeWindow(root, () -> { if (!isDestroyed()) { rememberQuery(); rememberScroll(); rememberDiscoveryScroll(); render(); } });
         boolean hasDock = downloads || !editions && (!discovery || work == null);
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int gutter = hasDock ? ReaderNavigation.shellGutter(this) : gutter(getResources().getConfiguration().screenWidthDp);
-            int bottom = ReaderNavigation.imeBottom(insets);
-            if (!hasDock) bottom = Math.max(bottom, ReaderNavigation.bottomPadding(this, insets.getSystemWindowInsetBottom()));
-            v.setPadding(dp(gutter) + insets.getSystemWindowInsetLeft(), dp(8) + insets.getSystemWindowInsetTop(),
-                    dp(gutter) + insets.getSystemWindowInsetRight(), bottom);
-            ReaderNavigation.updateInsets(v, insets);
-            return insets; });
-        getWindow().setBackgroundDrawable(new ColorDrawable(theme.background()));
-        getWindow().getDecorView().setSystemUiVisibility(theme.light() ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
-        setContentView(root); root.requestApplyInsets();
+        boolean hasBackButton = !downloads && (editions || discovery && work != null
+                || !history.isEmpty() || !discovery && getIntent().getBooleanExtra(EXTRA_DISCOVERY, false));
+        boolean sharedDock = hasDock && getResources().getConfiguration().screenWidthDp < 600;
+        if (sharedDock) {
+            root.setPadding(dp(20), dp(8), dp(20), 0);
+        } else {
+            if (scaffold != null) {
+                scaffold = null;
+                WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
+            }
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                int gutter = hasDock ? ReaderNavigation.shellGutter(this) : gutter(getResources().getConfiguration().screenWidthDp);
+                int bottom = ReaderNavigation.imeBottom(insets);
+                if (!hasDock) bottom = Math.max(bottom, ReaderNavigation.bottomPadding(this, insets.getSystemWindowInsetBottom()));
+                v.setPadding(dp(gutter) + insets.getSystemWindowInsetLeft(), dp(8) + insets.getSystemWindowInsetTop(),
+                        dp(gutter) + insets.getSystemWindowInsetRight(), bottom);
+                ReaderNavigation.updateInsets(v, insets);
+                return insets; });
+            getWindow().setBackgroundDrawable(new ColorDrawable(theme.background()));
+            getWindow().getDecorView().setSystemUiVisibility(theme.light() ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
+            setContentView(root); root.requestApplyInsets();
+        }
         LinearLayout mast = row();
         mast.setMinimumHeight(dp(48));
-        if (!downloads && (editions || discovery && work != null || !history.isEmpty() || !discovery && getIntent().getBooleanExtra(EXTRA_DISCOVERY, false))) {
+        if (hasBackButton) {
             mast.addView(iconButton(tr("Назад", "Back"), "back", this::back)); space(mast);
         }
         String heading = downloads ? getString(R.string.downloads)
@@ -330,11 +347,18 @@ public class CatalogActivity extends ComponentActivity {
         else if (busy) loading();
         else if (editions) editionsPage();
         else searchPage();
-        if (hasDock) {
+        ReaderNavigation.Tab selected = downloads ? ReaderNavigation.Tab.DOWNLOADS : ReaderNavigation.Tab.SEARCH;
+        if (sharedDock) {
+            if (scaffold == null) {
+                scaffold = new CatalogScaffold(this, theme, tab -> navigate(tab, null));
+                setContentView(scaffold.getView());
+            }
+            scaffold.show(root, selected, !hasBackButton);
+        } else if (hasDock) {
             // The dock and transition must outlive remote results and the download-history snapshot.
             View scrolling = downloads || discovery ? content : resultsList;
             ReaderNavigation.add(root, content, scrolling == null ? content : scrolling, theme,
-                    downloads ? ReaderNavigation.Tab.DOWNLOADS : ReaderNavigation.Tab.SEARCH, this::navigate);
+                    selected, this::navigate);
         }
     }
     private void navigate(ReaderNavigation.Tab tab, ReaderNavigation.Motion motion) {
@@ -365,7 +389,7 @@ public class CatalogActivity extends ComponentActivity {
         pendingUrl = ""; busy = false; loadingMore = false; downloads = value;
         if (!value && openedForDownloads) discovery = true;
         render();
-        ReaderNavigation.arrive(root, content, motion);
+        if (scaffold == null) ReaderNavigation.arrive(root, content, motion);
         handler.removeCallbacks(refresh); handler.post(refresh);
     }
     private void rememberDiscoveryScroll() {

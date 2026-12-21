@@ -277,6 +277,20 @@ final class ReaderNavigation {
                 : insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom());
     }
 
+    static boolean hitsHorizontalControl(View view, float x, float y, Rect bounds) {
+        if (!view.isShown()) return false;
+        if (view instanceof EditText || view instanceof HorizontalScrollView) {
+            if (!view.getLocalVisibleRect(bounds)) return false;
+            int[] location = new int[2]; view.getLocationOnScreen(location);
+            bounds.offset(location[0], location[1]);
+            return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
+        }
+        if (view instanceof ViewGroup group)
+            for (int i = 0; i < group.getChildCount(); i++)
+                if (hitsHorizontalControl(group.getChildAt(i), x, y, bounds)) return true;
+        return false;
+    }
+
     private static final class Stage extends FrameLayout {
         private final View body;
         private final Dock dock;
@@ -402,20 +416,6 @@ final class ReaderNavigation {
                 left = Math.max(left, system.left); right = Math.max(right, system.right);
             }
             return event.getX() >= left && event.getX() < getWidth() - right;
-        }
-
-        private static boolean hitsHorizontalControl(View view, float x, float y, Rect bounds) {
-            if (!view.isShown()) return false;
-            if (view instanceof EditText || view instanceof HorizontalScrollView) {
-                if (!view.getLocalVisibleRect(bounds)) return false;
-                int[] location = new int[2]; view.getLocationOnScreen(location);
-                bounds.offset(location[0], location[1]);
-                return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
-            }
-            if (view instanceof ViewGroup group)
-                for (int i = 0; i < group.getChildCount(); i++)
-                    if (hitsHorizontalControl(group.getChildAt(i), x, y, bounds)) return true;
-            return false;
         }
 
         private void completeSwipe(Tab destination, int direction) {

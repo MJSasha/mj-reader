@@ -9,12 +9,10 @@ import android.widget.LinearLayout;
 
 import androidx.core.graphics.ColorUtils;
 
+import dev.mjbase.foundation.MjSkeletonMotion;
+
 /** Theme-aware placeholders for content and transfers whose progress isn't known yet. */
 final class ReaderSkeleton extends View {
-    // Match MJ Base's Compose pulse in the Views that still draw their own placeholders.
-    private static final int PULSE_PERIOD_MS = 2200;
-    private static final float PULSE_ALPHA = .08f;
-
     enum Layout { TRACK, COVER, TEXT, BOOK, FEATURED, SHELF, DOWNLOAD }
     private final Layout layout;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -49,9 +47,10 @@ final class ReaderSkeleton extends View {
         boolean animated = isAnimating();
         int color = base;
         if (animated) {
-            float fraction = (getDrawingTime() % PULSE_PERIOD_MS) / (float) PULSE_PERIOD_MS;
-            float intensity = (float) ((1 - Math.cos(2 * Math.PI * fraction)) / 2);
-            color = ColorUtils.blendARGB(base, ink, PULSE_ALPHA * intensity);
+            int period = MjSkeletonMotion.PERIOD_MS;
+            float fraction = (getDrawingTime() % period) / (float) period;
+            color = ColorUtils.blendARGB(base, ink,
+                    MjSkeletonMotion.STANDARD_ALPHA * MjSkeletonMotion.intensity(fraction));
         }
         paint.setColor(color);
         if (getLayoutDirection() == LAYOUT_DIRECTION_RTL) {

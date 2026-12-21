@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 RUNNER = 'com.mjreader.test/com.mjreader.ReaderSmokeTest'
-SUITES = ('smoke', 'catalog', 'motion', 'updates', 'visual', 'adaptive', 'sheets')
+SUITES = ('smoke', 'catalog', 'motion', 'updates', 'visual', 'adaptive', 'sheets', 'navigation')
 
 
 def passed(returncode, output):

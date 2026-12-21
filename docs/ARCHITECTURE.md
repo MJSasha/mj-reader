@@ -1,10 +1,11 @@
 # Architecture
 
-The library, reader, catalog and settings use Android Views. The Updates activity hosts
-the MJ Base Compose scaffold with navigation hidden for this nested route. The first OPDS
-results load embeds a Compose skeleton in the native catalog; the Activity owns the query,
-cancellation, results and Back. Both Compose surfaces use the reader palette. Application
-code lives in the `:app` Gradle module.
+The library, reader and settings use Android Views. On compact windows, the catalog's
+root destinations use the MJ Base Compose scaffold around native search and download
+views. The catalog Activity owns the selected destination, query, scroll and Back.
+Wide and nested catalog routes use native navigation. Updates uses the same Compose
+scaffold with navigation hidden, and the first OPDS results load embeds a Compose
+skeleton. Application code lives in the `:app` Gradle module.
 
 ## Ownership
 
