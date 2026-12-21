@@ -228,8 +228,37 @@ final class CatalogCheck {
                 } while (!keyboardVisible[0] && System.currentTimeMillis() < keyboardUntil);
                 capture("catalog-keyboard-" + theme);
                 require(keyboardVisible[0], "Catalog search keyboard");
-                test.runOnMainSync(() -> { input.setText("Орбита"); input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH); }); awaitUi(screen);
+                CountDownLatch releaseSearch = new CountDownLatch(1);
+                ((ExecutorService) field(screen, "worker")).execute(() -> {
+                    try { releaseSearch.await(); }
+                    catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+                });
+                try {
+                    test.runOnMainSync(() -> {
+                        input.setText("Орбита");
+                        input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+                    });
+                    test.getUiAutomation().waitForIdle(300, 5000);
+                    capture("catalog-loading-" + theme);
+                    test.runOnMainSync(() -> {
+                        View skeleton = screen.getWindow().getDecorView().findViewWithTag("catalog-loading-skeleton");
+                        require(skeleton instanceof androidx.compose.ui.platform.ComposeView
+                                && skeleton.isShown() && skeleton.getHeight() > 0,
+                                "First OPDS load displays a Compose placeholder");
+                        Button cancel = screen.getWindow().getDecorView().findViewWithTag("catalog-cancel-loading");
+                        require(cancel != null && cancel.performClick(), "Initial load can still be cancelled");
+                        require(screen.getWindow().getDecorView().findViewWithTag("catalog-loading-skeleton") == null,
+                                "Cancelling removes the placeholder");
+                        EditText retryInput = (EditText) uncheckedField(screen, "input");
+                        require(retryInput != null && retryInput.getText().toString().equals("Орбита"),
+                                "Cancelling retains the query");
+                        retryInput.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+                    });
+                } finally { releaseSearch.countDown(); }
+                awaitUi(screen);
                 require(((List<?>) field(screen, "entries")).size() >= 2, "UI search results");
+                test.runOnMainSync(() -> require(screen.getWindow().getDecorView()
+                        .findViewWithTag("catalog-loading-skeleton") == null, "Results replace the placeholder"));
                 Object listRoot = field(screen, "root");
                 long pagesUntil = System.currentTimeMillis() + 8000;
                 while (((List<?>) field(screen, "entries")).size() < 3 && System.currentTimeMillis() < pagesUntil) {

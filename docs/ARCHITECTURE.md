@@ -1,7 +1,10 @@
 # Architecture
 
-MJReader uses Android framework Views and Java for the library and reader. Its Updates
-page uses MJ Base's Kotlin and Compose layout. Application code lives in the `:app` Gradle module.
+The library, reader, catalog and settings use Android Views. The Updates activity hosts
+the MJ Base Compose scaffold with navigation hidden for this nested route. The first OPDS
+results load embeds a Compose skeleton in the native catalog; the Activity owns the query,
+cancellation, results and Back. Both Compose surfaces use the reader palette. Application
+code lives in the `:app` Gradle module.
 
 ## Ownership
 

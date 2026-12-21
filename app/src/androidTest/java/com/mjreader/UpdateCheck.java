@@ -119,14 +119,23 @@ final class UpdateCheck {
                 decor.findViewWithTag("updates-entry").performClick();
             });
             if (prefs.contains("download")) throw new AssertionError("Manual Updates entry started a download");
-            test.runOnMainSync(screen::finish); screen = null;
-            test.runOnMainSync(() -> main.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.HOME).performClick());
+            UpdateActivity settingsUpdate = screen;
+            if (!test.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+                throw new AssertionError("Could not dispatch system Back from Updates");
+            test.getUiAutomation().waitForIdle(300, 5000);
+            test.runOnMainSync(() -> {
+                if (!settingsUpdate.isFinishing() || main.getWindow().getDecorView().findViewWithTag("updates-entry") == null)
+                    throw new AssertionError("System Back returns from Updates to settings");
+                main.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.HOME).performClick();
+            });
+            screen = null;
             for (int theme : new int[]{0, 2}) {
                 reader.edit().putString("options", "{\"theme\":" + theme + "}").commit();
                 screen = (UpdateActivity) test.startActivitySync(new Intent(context, UpdateActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                UpdateActivity active = screen; test.waitForIdleSync();
-                screenshot(context, "updates-" + theme);
+                UpdateActivity active = screen;
                 var download = waitForUpdateAction(context.getString(dev.mjbase.ui.R.string.mj_update_action));
+                test.getUiAutomation().waitForIdle(300, 5000);
+                screenshot(context, "updates-" + theme);
                 var window = test.getUiAutomation().getRootInActiveWindow();
                 android.graphics.Rect bounds = new android.graphics.Rect();
                 download.getBoundsInScreen(bounds);

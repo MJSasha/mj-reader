@@ -11,13 +11,15 @@ import android.text.TextWatcher;
 import android.view.*;
 import android.view.inputmethod.*;
 import android.widget.*;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
 
 /** Flibusta's OPDS catalog and direct book downloads, using the reader's native controls. */
-public class CatalogActivity extends Activity {
+public class CatalogActivity extends ComponentActivity {
     static final String EXTRA_DOWNLOADS = "downloads", EXTRA_READ_BOOK = "readDownload", EXTRA_SETTINGS = "openSettings";
     static final String EXTRA_LIBRARY = "openLibrary", EXTRA_DISCOVERY = "discover";
     private boolean discovery, editions, matchEdition;
@@ -125,7 +127,11 @@ public class CatalogActivity extends Activity {
         }
     };
     @Override public void onCreate(Bundle state) {
-        super.onCreate(state); prefs = getSharedPreferences("reader", MODE_PRIVATE); theme = ReaderOptions.load(prefs, null);
+        super.onCreate(state);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() { back(); }
+        });
+        prefs = getSharedPreferences("reader", MODE_PRIVATE); theme = ReaderOptions.load(prefs, null);
         boolean fromTabs = getCallingActivity() != null;
         boolean openingTab = fromTabs && state == null;
         if (fromTabs && Build.VERSION.SDK_INT >= 34) {
@@ -162,9 +168,8 @@ public class CatalogActivity extends Activity {
             downloadAnchor = state.getString("downloadAnchor", "");
             ArrayList<String> saved = state.getStringArrayList("history"); if (saved != null) history.addAll(saved);
         }
-        if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::back);
         if (previous != null) downloads = getIntent().getBooleanExtra(EXTRA_DOWNLOADS, false);
-        Retained retained = previous == null ? (Retained) getLastNonConfigurationInstance() : previous.data();
+        Retained retained = previous == null ? (Retained) getLastCustomNonConfigurationInstance() : previous.data();
         if (retained != null) {
             entries.addAll(retained.entries()); loadedPages.addAll(retained.pages()); jobs = retained.jobs(); jobsLoaded = retained.jobsLoaded();
             activeJobs = retained.activeJobs();
@@ -212,7 +217,7 @@ public class CatalogActivity extends Activity {
         state.putString("downloadAnchor", downloadAnchor);
         state.putString("url", pendingUrl.isEmpty() ? currentUrl : pendingUrl); state.putStringArrayList("history", new ArrayList<>(history));
     }
-    @Override public Object onRetainNonConfigurationInstance() {
+    @Override public Retained onRetainCustomNonConfigurationInstance() {
         return new Retained(new ArrayList<>(entries), new HashSet<>(loadedPages), new ArrayList<>(jobs), activeJobs, jobsLoaded,
                 currentUrl, next, feedTitle, message, pendingUrl, failedUrl, pagingFailed, discoveryBooks, workDetail, discoveryError,
                 editionTitles, List.copyOf(editionPages));
@@ -221,7 +226,7 @@ public class CatalogActivity extends Activity {
         if (!isFinishing() && getCallingActivity() != null && (!openedForDownloads || !downloads)) {
             Bundle frame = new Bundle();
             saveFrame(frame);
-            session = new Session(frame, (Retained) onRetainNonConfigurationInstance());
+            session = new Session(frame, onRetainCustomNonConfigurationInstance());
         }
         super.finish();
         if (Build.VERSION.SDK_INT < 34 && getCallingActivity() != null) overridePendingTransition(0, 0);
@@ -250,8 +255,6 @@ public class CatalogActivity extends Activity {
     @Override protected void onResume() { super.onResume(); recoverOnRefresh = true; handler.post(refresh); }
     @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onDestroy() { generation++; if (task != null) task.cancel(true); worker.shutdownNow(); discoveryWorker.shutdownNow(); covers.close(); handler.removeCallbacksAndMessages(null); super.onDestroy(); }
-    @android.annotation.SuppressLint("GestureBackNavigation")
-    @Override public void onBackPressed() { back(); }
     private void back() {
         if (downloads && !openedForDownloads) { switchTab(false); requestDiscovery(); return; }
         if (discovery && work != null) {
@@ -1554,11 +1557,13 @@ public class CatalogActivity extends Activity {
         loadingLabel = loadingCaption(message);
         header.addView(loadingLabel, weight());
         space(header);
-        header.addView(control(tr("Отмена", "Cancel"), "close", false, this::cancel));
+        Button cancelButton = control(tr("Отмена", "Cancel"), "close", false, this::cancel);
+        cancelButton.setTag("catalog-cancel-loading");
+        header.addView(cancelButton);
         panel.addView(header, match());
         gap(panel, 8);
-        for (int i = 0; i < 3; i++) placeholder(panel,
-                editions ? ReaderSkeleton.Layout.DOWNLOAD : ReaderSkeleton.Layout.BOOK, 84);
+        panel.addView(CatalogLoading.create(this, theme,
+                tr("Загрузка результатов каталога", "Loading catalog results"), editions), match());
         scroll.addView(panel);
         content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
     }

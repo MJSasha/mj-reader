@@ -6,15 +6,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -31,11 +25,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.viewinterop.AndroidView
 import dev.mjbase.ui.MjAction
-import dev.mjbase.ui.MjDefaults
-import dev.mjbase.ui.MjTheme
-import dev.mjbase.ui.MjThemeMode
+import dev.mjbase.ui.MjAppScaffold
+import dev.mjbase.ui.MjLoadingLayout
+import dev.mjbase.ui.MjSkeleton
+import dev.mjbase.ui.MjSkeletonBlock
 import dev.mjbase.ui.R as MjResources
 import dev.mjbase.ui.updates.MjRelease
 import dev.mjbase.ui.updates.MjUpdatesOverview
@@ -73,18 +67,7 @@ internal class ReaderUpdatePage(
     private var state by mutableStateOf<State?>(null)
 
     init {
-        val light = theme.light()
-        val mode = if (light) MjThemeMode.Light else MjThemeMode.Dark
-        val defaults = if (light) MjDefaults.lightColorScheme else MjDefaults.darkColorScheme
-        val palette = defaults.copy(
-            primary = Color(theme.accent()), onPrimary = Color(theme.onAccent()),
-            primaryContainer = Color(theme.selection()), onPrimaryContainer = Color(theme.onSelection()),
-            background = Color(theme.background()), onBackground = Color(theme.ink()),
-            surface = Color(theme.surface()), onSurface = Color(theme.ink()),
-            onSurfaceVariant = Color(theme.muted()), surfaceContainerHigh = Color(theme.surfaceHigh()),
-            outline = Color(theme.outline()), error = Color(theme.error()),
-        )
-        val bars = if (light) SystemBarStyle.light(theme.background(), theme.surface())
+        val bars = if (theme.light()) SystemBarStyle.light(theme.background(), theme.surface())
         else SystemBarStyle.dark(theme.background())
         activity.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         activity.setContent {
@@ -94,14 +77,18 @@ internal class ReaderUpdatePage(
                 installedVersion, installedCode, release, current.automatic, true, AppUpdates.RELEASES,
             )
             val downloading = current.hasDownload && !current.ready && !current.failed
-            MjTheme(mode, lightColors = palette, darkColors = palette) {
-                Surface(Modifier.fillMaxSize(), color = palette.background) {
+            ReaderComposeTheme(theme) {
+                MjAppScaffold(
+                    destinations = emptyList(),
+                    active = "updates",
+                    onSelect = {},
+                    navigationVisible = false,
+                ) {
                     MjUpdatesPage(
                         overview = overview,
                         onBack = activity::finish,
                         backLabel = stringResource(R.string.update_back),
                         onAutomaticChange = automatic::accept,
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
                         notificationAction = { width ->
                             if (current.needsNotifications) {
                                 MjAction(stringResource(MjResources.string.mj_update_notifications),
@@ -109,27 +96,38 @@ internal class ReaderUpdatePage(
                             }
                         },
                     ) { width ->
-                        when {
-                            current.checking -> MjAction(
-                                stringResource(MjResources.string.mj_update_checking), check::run, width, loading = true,
-                            )
-                            downloading -> DownloadProgress(current, release, theme, width)
-                            release == null -> MjAction(
-                                stringResource(MjResources.string.mj_update_check), check::run, width, enabled = !current.busy,
-                            )
-                            else -> {
-                                if (current.ready) UpdateNote(stringResource(MjResources.string.mj_update_ready_body, release.name))
-                                MjAction(current.primaryLabel ?: stringResource(MjResources.string.mj_update_action),
-                                    primaryAction::run, width, enabled = !current.busy)
-                                UpdateNote(stringResource(MjResources.string.mj_update_android_confirmation))
-                            }
-                        }
-                        if (!current.checking && current.message.isNotBlank()) {
-                            UpdateNote(current.message, error = current.failed)
-                        }
-                        if (current.hasDownload && !current.ready && !current.checking) {
-                            TextButton(cancelDownload::run, width.heightIn(min = 48.dp), enabled = !current.busy) {
-                                Text(stringResource(MjResources.string.mj_update_cancel), fontWeight = FontWeight.Medium)
+                        MjLoadingLayout(
+                            loading = current.checking && release == null,
+                            placeholder = {
+                                MjSkeleton(stringResource(MjResources.string.mj_update_checking)) {
+                                    MjSkeletonBlock(width.height(52.dp))
+                                }
+                            },
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                when {
+                                    current.checking -> MjAction(
+                                        stringResource(MjResources.string.mj_update_checking), check::run, width, loading = true,
+                                    )
+                                    downloading -> DownloadProgress(current, release, width)
+                                    release == null -> MjAction(
+                                        stringResource(MjResources.string.mj_update_check), check::run, width, enabled = !current.busy,
+                                    )
+                                    else -> {
+                                        if (current.ready) UpdateNote(stringResource(MjResources.string.mj_update_ready_body, release.name))
+                                        MjAction(current.primaryLabel ?: stringResource(MjResources.string.mj_update_action),
+                                            primaryAction::run, width, enabled = !current.busy)
+                                        UpdateNote(stringResource(MjResources.string.mj_update_android_confirmation))
+                                    }
+                                }
+                                if (!current.checking && current.message.isNotBlank()) {
+                                    UpdateNote(current.message, error = current.failed)
+                                }
+                                if (current.hasDownload && !current.ready && !current.checking) {
+                                    TextButton(cancelDownload::run, width.heightIn(min = 48.dp), enabled = !current.busy) {
+                                        Text(stringResource(MjResources.string.mj_update_cancel), fontWeight = FontWeight.Medium)
+                                    }
+                                }
                             }
                         }
                     }
@@ -144,10 +142,15 @@ internal class ReaderUpdatePage(
 }
 
 @Composable
-private fun DownloadProgress(current: ReaderUpdatePage.State, release: MjRelease?, theme: ReaderOptions, width: Modifier) {
+private fun DownloadProgress(current: ReaderUpdatePage.State, release: MjRelease?, width: Modifier) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (current.progress < 0 || current.verifying) {
-            AndroidView(factory = { ReaderSkeleton(it, theme, ReaderSkeleton.Layout.TRACK) }, modifier = width.height(8.dp))
+            MjSkeleton(stringResource(
+                if (current.verifying) MjResources.string.mj_update_verifying
+                else MjResources.string.mj_update_will_verify,
+            )) {
+                MjSkeletonBlock(width.height(8.dp))
+            }
         } else {
             val percent = current.progress.coerceIn(0, 100)
             Text(stringResource(MjResources.string.mj_update_percent, percent),
