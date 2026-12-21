@@ -120,9 +120,10 @@ final class UpdateCheck {
             });
             if (prefs.contains("download")) throw new AssertionError("Manual Updates entry started a download");
             UpdateActivity settingsUpdate = screen;
+            awaitWindowFocus(settingsUpdate);
             if (!test.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
                 throw new AssertionError("Could not dispatch system Back from Updates");
-            test.getUiAutomation().waitForIdle(300, 5000);
+            awaitWindowFocus(main);
             test.runOnMainSync(() -> {
                 if (!settingsUpdate.isFinishing() || main.getWindow().getDecorView().findViewWithTag("updates-entry") == null)
                     throw new AssertionError("System Back returns from Updates to settings");
@@ -247,6 +248,15 @@ final class UpdateCheck {
             if (opened == null) throw new AssertionError("Updates screen did not open");
             return opened;
         } finally { test.removeMonitor(monitor); }
+    }
+    private void awaitWindowFocus(Activity activity) throws InterruptedException {
+        boolean[] focused = {false};
+        for (int attempt = 0; attempt < 100; attempt++) {
+            test.runOnMainSync(() -> focused[0] = activity.hasWindowFocus());
+            if (focused[0]) return;
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Window did not receive input focus: " + activity.getClass().getSimpleName());
     }
     private AccessibilityNodeInfo waitForUpdateAction(String label) throws InterruptedException {
         var automation = test.getUiAutomation();

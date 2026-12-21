@@ -591,10 +591,17 @@ public class ReaderSmokeTest extends Instrumentation {
                 throw new AssertionError("Text settings contain unrelated controls");
             click(home, "Typeface");
             clickSystem("Roboto");
+            boolean[] focused = {false};
+            for (int attempt = 0; attempt < 100 && !focused[0]; attempt++) {
+                runOnMainSync(() -> focused[0] = home.hasWindowFocus());
+                if (!focused[0]) Thread.sleep(50);
+            }
+            if (!focused[0]) throw new AssertionError("Settings did not regain focus after choosing a typeface");
             if (((ReaderOptions) field(home, "options")).fontIndex() != 3
                     || !((ReaderOptions) field(home, "options")).typeface(home).equals(home.getResources().getFont(R.font.roboto)))
                 throw new AssertionError("Roboto choice did not load the bundled font");
             runOnMainSync(home::onBackPressed);
+            awaitText(home, "One word at a time (RSVP)");
             click(home, "One word at a time (RSVP)");
             awaitText(home, "Speed, words/min");
             if (home.getWindow().getDecorView().findViewWithTag("updates-entry") != null)
