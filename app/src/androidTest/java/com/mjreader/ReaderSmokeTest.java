@@ -2214,8 +2214,20 @@ public class ReaderSmokeTest extends Instrumentation {
             try {
                 if (!((EditText) field(restored, "input")).getText().toString().equals("A draft from Search"))
                     throw new AssertionError("A destination swipe lost the search draft");
-                swipeDestination(restored, .50f, 0);
-                awaitSwipeArrival(library, -1);
+                View decor = library.getWindow().getDecorView();
+                var arrival = new java.util.concurrent.CountDownLatch(1);
+                ViewTreeObserver.OnPreDrawListener watch = () -> {
+                    if (hasSwipeArrival(library, -1)) arrival.countDown();
+                    return true;
+                };
+                runOnMainSync(() -> decor.getViewTreeObserver().addOnPreDrawListener(watch));
+                try {
+                    swipeDestination(restored, .50f, 0);
+                    if (!arrival.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new AssertionError("No directional arrival was drawn in the library");
+                } finally {
+                    runOnMainSync(() -> decor.getViewTreeObserver().removeOnPreDrawListener(watch));
+                }
                 awaitDestination(library, ReaderNavigation.Tab.HOME);
             } finally { runOnMainSync(() -> { if (!restored.isFinishing()) restored.finish(); }); }
         } finally { runOnMainSync(() -> { if (!catalog.isFinishing()) catalog.finish(); }); }
@@ -2223,20 +2235,21 @@ public class ReaderSmokeTest extends Instrumentation {
     private void awaitSwipeArrival(Activity activity, int direction) throws InterruptedException {
         boolean[] arrived = {false};
         for (int attempt = 0; attempt < 250 && !arrived[0]; attempt++) {
-            runOnMainSync(() -> {
-                View root = (View) field(activity, "root");
-                if (root == null || !root.isAttachedToWindow()) return;
-                View dock = activity.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG);
-                if (dock == null) return;
-                View content = activity instanceof CatalogActivity ? root : ((ViewGroup) dock.getParent()).getChildAt(0);
-                if (direction * content.getTranslationX() <= 1) return;
-                if (dock.getTranslationX() != 0 || content.getAlpha() != 1)
-                    throw new AssertionError("A swipe must move opaque content behind a stationary dock");
-                arrived[0] = true;
-            });
+            runOnMainSync(() -> arrived[0] = hasSwipeArrival(activity, direction));
             if (!arrived[0]) Thread.sleep(12);
         }
         if (!arrived[0]) throw new AssertionError("Missing directional swipe arrival in " + activity.getClass().getSimpleName());
+    }
+    private boolean hasSwipeArrival(Activity activity, int direction) {
+        View root = (View) field(activity, "root");
+        if (root == null || !root.isAttachedToWindow()) return false;
+        View dock = activity.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG);
+        if (dock == null) return false;
+        View content = activity instanceof CatalogActivity ? root : ((ViewGroup) dock.getParent()).getChildAt(0);
+        if (direction * content.getTranslationX() <= 1) return false;
+        if (dock.getTranslationX() != 0 || content.getAlpha() != 1)
+            throw new AssertionError("A swipe must move opaque content behind a stationary dock");
+        return true;
     }
     private void interactiveCatalogSwipeCheck(CatalogActivity catalog) throws Exception {
         if (!usesCatalogScaffold(catalog)) throw new AssertionError("Compact catalog must use the shared scaffold");

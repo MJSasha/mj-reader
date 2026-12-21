@@ -61,6 +61,7 @@ public class CatalogActivity extends ComponentActivity {
     private ReaderNavigation.Motion openingMotion;
     private float swipeStartX, swipeStartY;
     private int releasedSwipeDirection;
+    private long swipeReleasedAt;
     private boolean trackScaffoldTouch;
     private EditText input;
     private TextView loadingLabel, resultStatus, pagingLabel, editionEmpty;
@@ -378,22 +379,25 @@ public class CatalogActivity extends ComponentActivity {
                 float dx = event.getX() - swipeStartX;
                 float dy = event.getY() - swipeStartY;
                 if (trackScaffoldTouch && Math.abs(dx) >= ViewConfiguration.get(this).getScaledTouchSlop()
-                        && Math.abs(dx) > Math.abs(dy)) releasedSwipeDirection = dx < 0 ? -1 : 1;
+                        && Math.abs(dx) > Math.abs(dy)) {
+                    releasedSwipeDirection = dx < 0 ? -1 : 1;
+                    swipeReleasedAt = event.getEventTime();
+                }
+                trackScaffoldTouch = false;
             }
         }
-        try {
-            return super.dispatchTouchEvent(event);
-        } finally {
-            releasedSwipeDirection = 0;
-        }
+        return super.dispatchTouchEvent(event);
     }
     private void selectScaffoldTab(ReaderNavigation.Tab tab) {
         ReaderNavigation.Tab from = downloads ? ReaderNavigation.Tab.DOWNLOADS : ReaderNavigation.Tab.SEARCH;
+        long now = SystemClock.uptimeMillis();
+        int direction = releasedSwipeDirection;
+        releasedSwipeDirection = 0;
         ReaderNavigation.Motion motion = null;
         if ((tab == ReaderNavigation.Tab.HOME || tab == ReaderNavigation.Tab.SETTINGS)
-                && releasedSwipeDirection != 0 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            var candidate = new ReaderNavigation.Motion(from, true, SystemClock.uptimeMillis());
-            if (candidate.directionTo(tab, root.getLayoutDirection()) == releasedSwipeDirection) motion = candidate;
+                && direction != 0 && now - swipeReleasedAt < 250 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            var candidate = new ReaderNavigation.Motion(from, true, now);
+            if (candidate.directionTo(tab, root.getLayoutDirection()) == direction) motion = candidate;
         }
         navigate(tab, motion);
     }

@@ -308,7 +308,7 @@ final class ReaderNavigation {
         private boolean tracking;
         private Tab target;
         private ValueAnimator transition;
-        private boolean departing;
+        private boolean departing, pendingArrival;
 
         Stage(Context context, View body, Dock dock, Tab selected, BiConsumer<Tab, Motion> navigate) {
             super(context);
@@ -339,7 +339,17 @@ final class ReaderNavigation {
                 view.animate().cancel();
                 view.setTranslationX(offset);
                 view.setAlpha(1);
-                view.animate().translationX(0).setDuration(SWIPE_ARRIVAL_MS).setInterpolator(ARRIVAL).start();
+            });
+            pendingArrival = true;
+            if (hasWindowFocus()) settleArrival();
+        }
+
+        private void settleArrival() {
+            pendingArrival = false;
+            forContent(view -> {
+                if (ValueAnimator.areAnimatorsEnabled())
+                    view.animate().translationX(0).setDuration(SWIPE_ARRIVAL_MS).setInterpolator(ARRIVAL).start();
+                else view.setTranslationX(0);
             });
         }
 
@@ -487,7 +497,8 @@ final class ReaderNavigation {
 
         @Override public void onWindowFocusChanged(boolean focused) {
             super.onWindowFocusChanged(focused);
-            if (!focused && departing && transition == null) resetDeparture();
+            if (focused && pendingArrival) settleArrival();
+            else if (!focused && departing && transition == null) resetDeparture();
         }
 
         @Override protected void onDetachedFromWindow() {
