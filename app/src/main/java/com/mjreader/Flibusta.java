@@ -11,7 +11,7 @@ import java.util.concurrent.*;
 final class Flibusta {
     static final String DEFAULT = "https://flibusta.site/opds";
     static final int BOOK_LIMIT = 32_000_000;
-    static final List<String> MIRRORS = Arrays.asList(DEFAULT, "https://www.flibusta.site/opds", "https://flibusta.is/opds");
+    static final List<String> MIRRORS = Arrays.asList(DEFAULT, "https://flibusta.is/opds", "https://www.flibusta.site/opds");
     record Details(String language, String publisher, String issued, String identifier, List<String> genres, String size, long downloads,
                    String source, String recordId, String translator, long bytes) {
         Details(String language, String publisher, String issued, String identifier, List<String> genres, String size, long downloads) {
@@ -49,7 +49,8 @@ final class Flibusta {
             return summary.replaceAll("(?im)^[ \\t]*(?:Формат|Format|Язык|Language|Размер|Size|Скачиваний|Скачано|Downloads|Download count)[ \\t]*:[^\\r\\n]*(?:\\r?\\n|$)", "").trim();
         }
     }
-    record Feed(String title, List<Entry> entries, String next) {}
+    enum SearchParameter { UNSPECIFIED, SEARCH_TERM, Q }
+    record Feed(String title, List<Entry> entries, String next, SearchParameter searchParameter) {}
     record Loaded(Feed feed, String url, String base) {}
     static Loaded loadMirrors(String requested, List<String> bases) throws Exception { return loadMirrors(requested, bases, null); }
     private record Attempt(Loaded loaded, String base, Exception error) {}
@@ -110,10 +111,10 @@ final class Flibusta {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now >= deadline) throw new SocketTimeoutException("Catalog time limit");
                     if (next < remaining.size() && running < 2 && (running == 0 || now >= hedge)) {
-                        String base = catalog(remaining.get(next++)), url = base + suffix;
+                        String base = catalog(remaining.get(next++));
                         if (progress != null) progress.accept(https(base).getHost(), ++attempts);
                         results.submit(() -> {
-                            try { return new Attempt(new Loaded(loadCached(url, observer), url, base), base, null); }
+                            try { return new Attempt(loadMirror(base, suffix, observer), base, null); }
                             catch (Exception error) { return new Attempt(null, base, error); }
                         });
                         running++; hedge = now + 600;
@@ -133,6 +134,24 @@ final class Flibusta {
         }
         throw new IOException("Каталог недоступен / Catalog unavailable: " + (failure == null ? "" : failure.getMessage()), failure);
     }
+    private static final String BOOK_SEARCH = "/search?searchType=books&searchTerm=";
+
+    private static Loaded loadMirror(String base, String suffix, ConnectionObserver observer) throws Exception {
+        String url = base + suffix;
+        Feed feed = loadCached(url, observer);
+        // Some mirrors silently ignore searchTerm and advertise q on the empty
+        // response. Keep the configured origin and the encoded term, never follow
+        // the template URL or rewrite author searches and pagination links.
+        if (feed.entries().isEmpty() && feed.next().isEmpty() && feed.searchParameter() == SearchParameter.Q
+                && suffix.startsWith(BOOK_SEARCH) && suffix.indexOf('&', BOOK_SEARCH.length()) < 0) {
+            url = base + "/search?q=" + suffix.substring(BOOK_SEARCH.length());
+            feed = loadCached(url, observer);
+            if (feed.entries().isEmpty() && feed.next().isEmpty() && feed.searchParameter() == SearchParameter.SEARCH_TERM)
+                throw new IOException("Inconsistent OPDS search templates");
+        }
+        return new Loaded(feed, url, base);
+    }
+
     private static Feed loadCached(String url, ConnectionObserver observer) throws Exception {
         synchronized (cache) {
             Cached found = cache.get(url);
@@ -183,6 +202,16 @@ final class Flibusta {
         return MIRRORS.contains("https://" + url.getAuthority().toLowerCase(Locale.ROOT) + "/opds")
                 && url.getPath().matches("/b/[0-9]+/(?:epub|fb2|txt)/opds");
     }
+    // Only for comparing and labelling records. Never rewrite the selected download URL.
+    static String bookPath(String address) {
+        for (String base : MIRRORS) {
+            String host = base.substring(0, base.length() - "/opds".length());
+            if (!address.startsWith(host + "/b/")) continue;
+            String path = address.substring(host.length());
+            if (path.matches("/b/[0-9]+/(epub|fb2|txt)(/opds)?")) return path.replaceFirst("/opds$", "");
+        }
+        return "";
+    }
     static boolean preferFb2(Acquisition link) throws IOException {
         return link.format().equals("fb2") && flibustaBook(https(link.url()));
     }
@@ -211,13 +240,23 @@ final class Flibusta {
         if (!"feed".equals(root.getLocalName()) || !"http://www.w3.org/2005/Atom".equals(root.getNamespaceURI()))
             throw new IOException("Сервер вернул не OPDS-каталог / Server did not return an OPDS catalog");
         List<Entry> entries = new ArrayList<>(); String next = "";
-        for (Element link : children(root, "link")) if (link.getAttribute("rel").equals("next")) next = feedLink(base, link.getAttribute("href"));
+        SearchParameter parameter = SearchParameter.UNSPECIFIED;
+        for (Element link : children(root, "link")) {
+            String href = link.getAttribute("href");
+            if (link.getAttribute("rel").equals("next")) next = feedLink(base, href);
+            if (link.getAttribute("rel").equals("search") && href.length() <= 8192) {
+                if (href.contains("?q={searchTerms}") || href.contains("&q={searchTerms}")) parameter = SearchParameter.Q;
+                if (href.contains("?searchTerm={searchTerms}") || href.contains("&searchTerm={searchTerms}"))
+                    parameter = SearchParameter.SEARCH_TERM;
+            }
+        }
         for (Element node : children(root, "entry")) {
             String title = text(node, "title"), author = "", summary = descriptionText(node, "content");
             if (summary.isEmpty()) summary = descriptionText(node, "summary");
             if (summary.length() > 16000) summary = summary.substring(0, 16000) + "…";
             List<String> names = new ArrayList<>(); for (Element person : children(node, "author")) names.add(text(person, "name"));
             author = String.join(", ", names);
+            if (author.equalsIgnoreCase("Автор неизвестен")) author = "";
             // Titles and authors can become navigation state. Ignore pathological metadata.
             if (title.length() > 2048 || author.length() > 2048) continue;
             Map<String, Acquisition> acquisitions = new LinkedHashMap<>();
@@ -288,7 +327,7 @@ final class Flibusta {
             } else if (book) entries.add(new Entry(title, author, summary, "", "", true, details, List.of(), cover));
             else if (!navigation.isEmpty()) entries.add(new Entry(title, author, summary, navigation, "", false, details));
         }
-        return new Feed(text(root, "title"), entries, next);
+        return new Feed(text(root, "title"), entries, next, parameter);
     }
     private static String dcText(Element node, String local) {
         for (Node n = node.getFirstChild(); n != null; n = n.getNextSibling())

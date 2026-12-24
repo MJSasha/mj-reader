@@ -134,11 +134,23 @@ owns request handles, separate continuations, failed operations and a generation
 background grouping. First pages refresh on return after five minutes. Failed refreshes
 keep the previous page and report its age. Changing the catalog invalidates OPDS links.
 
+An empty OPDS book search can advertise a different query parameter. When an Atom
+search link declares `q={searchTerms}`, the mirror retries once with the same encoded
+term on its configured search endpoint. The template never supplies a destination.
+Only after a successful empty title search without a continuation may discovery
+try up to two shorter Russian phrases, dropping one outer word at a time. Each
+must retain two words of at least three letters. Only contiguous title matches
+qualify. These searches share the original budget and leave the input unchanged.
+
 A work can come from either provider. A known author feed or a confirmed author plus
 the remaining title can refine the query. Up to five distinct titles from the selected
 work and its linked translations supply further OPDS matches. Unattributed copies stay
 separate. Compatible source records, ISBNs and shared acquisition links group formats
 under an edition. Conflicting language, translator, publisher or year keep editions apart.
+On built-in mirrors, matching book IDs and formats with and without the trailing
+`/opds` share a file identity. Downloads keep the actual selected URL. If every
+edition lacks a language, the list defaults to All languages with explicit unknown
+labels until the user chooses a filter.
 OPDS thumbnail and cover links are fetched on a separate background worker. Image bytes,
 decoded dimensions and the thumbnail memory cache are bounded.
 

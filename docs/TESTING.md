@@ -69,6 +69,13 @@ record separate. “Остров” tests two authors and a longer title. “В�
 volumes, retellings and abridgements. The repeated-page case checks that the 51st
 edition still offers both formats.
 
+The local HTTPS fixture also serves a successful empty Atom response that advertises
+`q` for book searches. “пять языков любви” must expose two editions with both formats
+and keep the unattributed entry separate. “вокруг одни идиоты” must find the matching
+title through “одни идиоты”, omit unrelated hits and retain the full input on Back.
+Checks cover unlabelled languages and equivalent built-in acquisition paths with
+and without the `/opds` suffix. Live provider responses are optional.
+
 For interactive inspection of the search fixture on a disposable emulator, use
 `adb -s emulator-5554 shell am instrument -w -e search manual com.mjreader.test/com.mjreader.ReaderSmokeTest`.
 It opens a search for “Щегол” and waits up to five minutes. End it with

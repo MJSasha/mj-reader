@@ -75,6 +75,25 @@ final class EditionSearch {
                 .replaceAll("[^\\p{L}\\p{M}\\p{N}]+", " ").strip();
     }
 
+    // One missing or misremembered edge word. Keep identifiers, volume numbers,
+    // short titles and author initials intact.
+    static List<String> titleFragments(String query) {
+        if (!query.strip().matches("[а-яА-ЯёЁ\\s]+")) return List.of();
+        List<String> words = List.of(normalize(query).split(" "));
+        if (words.size() < 3 || !Collections.disjoint(words, List.of("том", "книга", "часть", "выпуск")))
+            return List.of();
+        Set<String> phrases = new LinkedHashSet<>();
+        for (var part : List.of(words.subList(1, words.size()), words.subList(0, words.size() - 1))) {
+            if (part.stream().filter(word -> word.length() >= 3).count() >= 2)
+                phrases.add(String.join(" ", part));
+        }
+        return List.copyOf(phrases);
+    }
+
+    static boolean containsPhrase(String normalizedTitle, String phrase) {
+        return (" " + normalizedTitle + " ").contains(" " + phrase + " ");
+    }
+
     private static String romanizeRussian(String name) {
         StringBuilder latin = new StringBuilder();
         for (char letter : name.toLowerCase(Locale.ROOT).replace('ё', 'е').toCharArray()) {
@@ -185,13 +204,8 @@ final class EditionSearch {
                     "year", year(d), "translator", d.translator(), "isbn", isbn(d.identifier()));
         }
         static String fileKey(Acquisition file) {
-            String url = file.url();
-            for (String base : MIRRORS) {
-                String host = base.substring(0, base.length() - 5);
-                if (url.startsWith(host + "/b/") && url.substring(host.length()).matches("/b/[0-9]+/(epub|fb2|txt)/opds"))
-                    url = "https://flibusta.site" + url.substring(host.length());
-            }
-            return file.format() + "\n" + url;
+            String path = bookPath(file.url());
+            return file.format() + "\n" + (path.isEmpty() ? file.url() : "https://flibusta.site" + path);
         }
         boolean accepts(Entry other) {
             Details d = other.details();
@@ -306,7 +320,7 @@ final class EditionSearch {
             }
             return !Collections.disjoint(keys, other.keys);
         }
-        private void rank(String query) {
+        private void rank(String query, List<String> fragments) {
             String id = isbn(query);
             if (!id.isEmpty()) {
                 boolean exact = editions.stream().anyMatch(e -> id.equals(e.fact("isbn")));
@@ -324,7 +338,9 @@ final class EditionSearch {
                     if (titles.contains(remainder(query, author))) { score = 5; break; }
                     if (List.of(normalize(author).split(" ")).contains(q)) score = 4;
                 }
-                if (score == 1 && titles.stream().anyMatch(t -> t.contains(q))) score = 2;
+                if (score == 1 && titles.stream().anyMatch(t -> t.contains(q))) score = 3;
+                if (score == 1 && fragments.stream().anyMatch(f -> titles.stream().anyMatch(t -> containsPhrase(t, f))))
+                    score = 2;
             }
         }
     }
@@ -389,8 +405,9 @@ final class EditionSearch {
         }
         var knownNames = new HashSet<String>();
         for (Person person : authors) for (String name : names(person)) knownNames.add(normalize(name));
+        var fragments = titleFragments(query);
         for (Hit hit : books) {
-            hit.rank(query);
+            hit.rank(query, fragments);
             String name = hit.work.author();
             if (!name.isBlank() && knownNames.add(normalize(name)))
                 authors.add(new Person(hit.work.authorKey().isEmpty() ? "name:" + normalize(name) : hit.work.authorKey(), name, List.of(), ""));
@@ -406,6 +423,7 @@ final class EditionSearch {
         authors.sort(Comparator.comparing(p -> !identifies(p, query)));
         books.sort(Comparator.comparingInt((Hit hit) -> -hit.score)
                 .thenComparing(hit -> hit.count(language) == 0)
+                .thenComparing(hit -> hit.editions.isEmpty())
                 .thenComparingLong(hit -> -hit.downloads));
         return new Index(books, authors);
     }

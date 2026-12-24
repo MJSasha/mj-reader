@@ -23,6 +23,7 @@ final class SearchCheck {
     private String origin;
     private final AtomicInteger bodies = new AtomicInteger(), queries = new AtomicInteger();
     private final AtomicInteger attempts = new AtomicInteger();
+    private final List<String> shortQueries = new CopyOnWriteArrayList<>();
     private final CountDownLatch slow = new CountDownLatch(1);
     private boolean manual;
     private volatile boolean offline;
@@ -50,6 +51,11 @@ final class SearchCheck {
             return new JSONObject(META);
         }
         boolean authors = address.contains("/authors.json");
+        if (!authors && term.equals("пять языков любви"))
+            return new JSONObject("""
+                    {"docs":[{"key":"OL9001W","title":"Пять языков любви / The Five Love Languages","author_name":["Gary Chapman"]},
+                    {"key":"OL9002W","title":"Язык и санскрит","author_name":["Иван Иванов"]}]}
+                    """);
         if (term.contains("Щегол") || term.contains("Щёгол") || term.contains("Тартт") || term.startsWith("isbn:"))
             return new JSONObject(authors ? AUTHOR : META);
         return new JSONObject(EMPTY);
@@ -65,6 +71,11 @@ final class SearchCheck {
     private static String feed(String body) {
         return "<feed xmlns='http://www.w3.org/2005/Atom' xmlns:dc='http://purl.org/dc/terms/'>" + body + "</feed>";
     }
+    private static String unlabelled(String id, String title, String author) {
+        return "<entry><id>urn:opds-club:b:" + id + "</id><title>" + title + "</title><author><name>" + author
+                + "</name></author><link rel='http://opds-spec.org/acquisition/open-access' type='application/fb2+zip' href='/b/" + id + "/fb2'/>"
+                + "<link rel='http://opds-spec.org/acquisition/open-access' type='application/epub+zip' href='/b/" + id + "/epub'/></entry>";
+    }
     private static String rows() {
         return entry("first", "Щегол", "Донна Тартт", "ru", "2015")
                 + entry("second", "Щегол", "Тартт Донна", "rus", "2019")
@@ -78,6 +89,7 @@ final class SearchCheck {
         if (path.contains("/opds")) {
             Uri uri = Uri.parse(origin + path);
             String term = Objects.toString(uri.getQueryParameter("searchTerm"), "");
+            String q = uri.getQueryParameter("q");
             boolean authors = path.contains("searchType=authors");
             String body = "";
             if (term.equals("Сбой") || path.startsWith("/broken/")) code = 404;
@@ -91,6 +103,20 @@ final class SearchCheck {
             else if (authors) {
                 if (term.equals("Жюль Верн")) body = "<entry><title>Верн, Жюль</title><link type='application/atom+xml' href='/ru/opds/verne'/></entry>";
                 if (term.contains("Тартт")) body = "<entry><title>Донна Тартт</title><link type='application/atom+xml' href='/ru/opds/author/1'/></entry>";
+            } else if (q != null || Set.of("пять языков любви", "вокруг одни идиоты", "одни идиоты").contains(term)) {
+                // HTTP 200 but no entries when the catalog silently ignores searchTerm.
+                body = "<link rel='search' type='application/atom+xml' href='/opds/search?q={searchTerms}'/>";
+                if (q != null) {
+                    shortQueries.add(q);
+                    body += switch (q) {
+                        case "пять языков любви" -> unlabelled("11", "Пять языков любви", "Гэри Чепмен")
+                                + unlabelled("12", "Пять языков любви", "Автор Неизвестен")
+                                + unlabelled("13", "Пять языков любви", "Гэри Чепмен");
+                        case "одни идиоты" -> unlabelled("21", "Кругом одни идиоты. Если вам так кажется", "Томас Эриксон")
+                                + unlabelled("22", "Одни дома", "Ирина Луговая");
+                        default -> "";
+                    };
+                }
             } else {
                 queries.incrementAndGet();
                 body = switch (term) {
@@ -128,6 +154,21 @@ final class SearchCheck {
     }
 
     private void grouping() throws Exception {
+        require(titleFragments("Война и мир. Том 1").isEmpty() && titleFragments("три слова том").isEmpty()
+                && titleFragments("978-1-23456-789-7").isEmpty() && titleFragments("Жюль Верн").isEmpty(),
+                "Do not shorten volumes, ISBNs or short queries");
+        String modern = unlabelled("11", "Пять языков любви", "Гэри Чепмен");
+        var copies = new ArrayList<Flibusta.Entry>();
+        copies.addAll(Flibusta.parse(feed(modern).getBytes(StandardCharsets.UTF_8), Flibusta.DEFAULT).entries());
+        String legacy = modern.replace("urn:opds-club:b:11", "tag:book:abc").replace("/epub'", "/epub/opds'")
+                .replace("/fb2'", "/fb2/opds'").replace("</author>", "</author><dc:language>ru</dc:language>");
+        copies.addAll(Flibusta.parse(feed(legacy).getBytes(StandardCharsets.UTF_8), "https://flibusta.is/opds").entries());
+        Hit combined = group("пять языков любви", "ru", List.of(), List.of(), copies).books().get(0);
+        require(combined.editions.size() == 1 && combined.count("ru") == 1 && combined.editions.get(0).files.size() == 2,
+                "Same built-in mirror file with and without /opds must share an edition");
+        require(Flibusta.bookPath(origin + "/b/11/epub").isEmpty()
+                && Flibusta.bookPath("https://flibusta.site/b/11/epub?version=2").isEmpty(),
+                "Do not collapse unrelated origins or explicit file variants");
         var metadata = OpenLibrary.works(new JSONObject(META), true);
         require(metadata.get(0).title().equals("Щегол"), "Second edition and non-first language");
         var records = parse(rows() + rows());
@@ -200,6 +241,7 @@ final class SearchCheck {
             Thread.sleep(480);
             require(queries.get() == 0, "One character waits for explicit submission");
             submit(); awaitTag("empty");
+            checkTitleSearch();
             changeMirror("/old/opds"); type("Щегол", true);
             Thread.sleep(300);
             changeMirror("/ru/opds");
@@ -318,6 +360,36 @@ final class SearchCheck {
             if (screen != null) onMain(screen::finish);
             OpenLibrary.source = original;
         }
+    }
+
+    private void checkTitleSearch() throws Exception {
+        type("вокруг одни идиоты", true);
+        awaitTag("book:" + origin + "/b/21/epub");
+        await(() -> !session().results.busy(), "Partial title lookup complete");
+        require(shortQueries.equals(List.of("вокруг одни идиоты", "одни идиоты"))
+                && session().index.books().size() == 1 && session().index.books().get(0).work.author().equals("Томас Эриксон"),
+                "Retry advertised q, then match the adjacent words in the actual title");
+        awaitTag("similar");
+        tap("book:" + origin + "/b/21/epub"); click("Choose edition");
+        awaitTag("file:" + origin + "/b/21/fb2");
+        awaitText("Language unknown");
+        back(); back();
+        onMain(() -> require(input().getText().toString().equals("вокруг одни идиоты"), "Keep original search"));
+        type("пять языков любви", true);
+        awaitTag("book:" + origin + "/b/11/epub");
+        await(() -> !session().results.busy(), "Exact title lookup complete");
+        var books = session().index.books();
+        require(books.get(0).work.author().equals("Гэри Чепмен") && books.get(0).editions.size() == 2
+                && books.stream().filter(Hit::weak).count() == 1, "Two editions first, anonymous and metadata records separate");
+        awaitText("Other matches · 2");
+        tap("weak"); awaitTag("book:OL9002W");
+        tap("book:" + origin + "/b/11/epub"); click("Choose edition");
+        awaitTag("file:" + origin + "/b/11/epub");
+        awaitTag("file:" + origin + "/b/13/fb2");
+        click("In Russian · 0"); awaitTag("foreign");
+        click("All languages · 2"); awaitTag("file:" + origin + "/b/11/fb2");
+        require(bodies.get() == 0 && shortQueries.size() == 3, "No automatic download or unnecessary fallback query");
+        back(); back();
     }
 
     private void expireMetadata() throws Exception {

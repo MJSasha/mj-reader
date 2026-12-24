@@ -26,7 +26,7 @@ import static com.mjreader.OpenLibrary.Person;
 public class CatalogActivity extends ComponentActivity {
     static final String EXTRA_DOWNLOADS = "downloads", EXTRA_READ_BOOK = "readDownload", EXTRA_SETTINGS = "openSettings";
     static final String EXTRA_LIBRARY = "openLibrary", EXTRA_DISCOVERY = "discover";
-    private boolean discovery, editions, authorTab, expanded, allLanguages, fromBrowse;
+    private boolean discovery, editions, authorTab, expanded, allLanguages, languageChosen, fromBrowse;
     private String discoveryQuery = "", submittedQuery = "", discoveryError = "";
     private CatalogSearch search;
     private final Runnable searchObserver = this::searchChanged;
@@ -205,6 +205,7 @@ public class CatalogActivity extends ComponentActivity {
             authorTab = state.getBoolean("authorTab");
             expanded = state.getBoolean("expanded");
             allLanguages = state.getBoolean("allLanguages");
+            languageChosen = state.getBoolean("languageChosen");
             if (state.containsKey("chooseAgain")) chooseAgain.addAll(state.getStringArrayList("chooseAgain"));
             detailY = state.getInt("detailY");
             if (state.containsKey("positions")) positions.putAll(state.getBundle("positions"));
@@ -273,6 +274,7 @@ public class CatalogActivity extends ComponentActivity {
         state.putBoolean("authorTab", authorTab);
         state.putBoolean("expanded", expanded);
         state.putBoolean("allLanguages", allLanguages);
+        state.putBoolean("languageChosen", languageChosen);
         state.putStringArrayList("chooseAgain", new ArrayList<>(chooseAgain));
         state.putInt("detailY", detailY);
         state.putBundle("positions", new Bundle(positions));
@@ -632,7 +634,7 @@ public class CatalogActivity extends ComponentActivity {
         cancelDiscovery();
         if (search == null) startSession();
         if (search.selected == null || !hit.sameWork(search.selected)) {
-            allLanguages = false; positions.remove("files"); positions.remove("all");
+            allLanguages = languageChosen = false; positions.remove("files"); positions.remove("all");
             search.select(hit);
         }
         work = search.selected.work; workDetail = null; detailY = 0;
@@ -894,7 +896,7 @@ public class CatalogActivity extends ComponentActivity {
         if (count > 0) return editionCount(count) + " " + inLanguage(preferred());
         if (!hit.editions.isEmpty()) {
             String lang = hit.editions.get(0).language();
-            if (lang.isEmpty()) return languageName(lang);
+            if (hit.count("") == hit.editions.size()) return downloadFacts(editionCount(hit.editions.size()), languageName(""));
             if (hit.editions.size() == hit.count(lang)) return editionCount(hit.count(lang)) + " " + inLanguage(lang);
             return tr("Есть на других языках", "Other languages available");
         }
@@ -940,7 +942,7 @@ public class CatalogActivity extends ComponentActivity {
         }
         private void change(boolean second) {
             remember();
-            if (editions) allLanguages = second;
+            if (editions) { allLanguages = second; languageChosen = true; }
             else { authorTab = second; author = null; }
             update();
         }
@@ -957,6 +959,8 @@ public class CatalogActivity extends ComponentActivity {
             if (scrolling) { deferred = true; return; }
             deferred = false;
             remember();
+            if (editions && !languageChosen)
+                allLanguages = !search.editions.isEmpty() && search.selected.count("") == search.editions.size();
             scope = editions ? allLanguages ? "all" : "files" : authorTab ? "authors" : author == null ? "books" : "author";
             rows.clear();
             anchors.clear();
@@ -1007,9 +1011,12 @@ public class CatalogActivity extends ComponentActivity {
                 boolean similar = false, exact = false;
                 for (Hit hit : search.index.books()) {
                     if (!hit.matches(author)) continue;
-                    if (hit.weak()) { weak.add(hit); continue; }
+                    if (hit.weak() || author == null && hit.score == 1 && hit.editions.isEmpty()) {
+                        weak.add(hit);
+                        continue;
+                    }
                     if (hit.score >= 4) exact = true;
-                    else if (exact && !similar) {
+                    else if ((exact || hit.score == 2) && !similar) {
                         add("similar", () -> sectionTitle(tr("Похожие названия", "Similar titles")));
                         similar = true;
                     }
@@ -1047,7 +1054,8 @@ public class CatalogActivity extends ComponentActivity {
                 boolean one = search.selected.count(language) == total;
                 String show = one && !language.isEmpty() ? tr("Показать ", "Show ") + inLanguage(language)
                         : tr("Показать все языки", "Show all languages");
-                String heading = preferred().equals("ru") ? tr("На русском пока нет", "No Russian editions yet")
+                String heading = search.selected.count("") == total ? languageName("")
+                        : preferred().equals("ru") ? tr("На русском пока нет", "No Russian editions yet")
                         : tr("Нет изданий на выбранном языке", "No editions in your language yet");
                 add("foreign", () -> messageCard(heading, availability(search.selected, true), show, () -> change(true)));
                 add("revise", () -> textAction(tr("Уточнить запрос", "Edit search"), "", CatalogActivity.this::revise));
@@ -1204,6 +1212,8 @@ public class CatalogActivity extends ComponentActivity {
         String title = downloadFacts(edition.fact("publisher"), edition.fact("year"));
         if (title.isEmpty()) {
             String id = entry.details().recordId();
+            String path = Flibusta.bookPath(entry.url());
+            if (!path.isEmpty()) id = "№ " + path.split("/")[2];
             if (id.isEmpty()) id = entry.details().identifier();
             if (id.isEmpty()) id = android.net.Uri.parse(entry.url()).getLastPathSegment();
             title = downloadFacts(entry.details().source(), Objects.toString(id, ""));

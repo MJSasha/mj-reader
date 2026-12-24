@@ -54,7 +54,10 @@ final class CatalogSearch {
         if (query.isBlank()) return;
         results.begin();
         String id = isbn(query);
-        search(results, query, false, null);
+        var titles = new ArrayList<String>();
+        titles.add(query);
+        titles.addAll(titleFragments(query));
+        searchTitle(titles);
         if (!id.isEmpty() && !id.equals(query)) search(results, id, false, null);
         if (query.contains("ё") || query.contains("Ё"))
             search(results, query.replace('ё', 'е').replace('Ё', 'Е'), false, null);
@@ -180,15 +183,37 @@ final class CatalogSearch {
         }
     }
 
+    private void searchTitle(List<String> titles) {
+        try {
+            page(results, searchUrl(mirrors.get(0), titles.get(0), false), false, null, 0, titles);
+        } catch (java.io.IOException invalid) {
+            results.failed.put("address", () -> searchTitle(titles));
+        }
+    }
+
     private String pageKey(String url) {
         for (String mirror : mirrors) if (url.startsWith(mirror + "/")) return url.substring(mirror.length());
         return url;
     }
 
     private void page(Lane lane, String address, boolean authors, Person filter, int depth) {
+        page(lane, address, authors, filter, depth, List.of());
+    }
+
+    private Loaded loadPage(String address, String fragment) throws Exception {
+        Loaded loaded = loadMirrors(address, mirrors);
+        if (fragment.isEmpty()) return loaded;
+        Feed feed = loaded.feed();
+        var matches = new ArrayList<Entry>();
+        for (Entry entry : feed.entries())
+            if (containsPhrase(normalize(entry.title()), fragment)) matches.add(entry);
+        return new Loaded(new Feed(feed.title(), matches, feed.next(), feed.searchParameter()), loaded.url(), loaded.base());
+    }
+
+    private void page(Lane lane, String address, boolean authors, Person filter, int depth, List<String> titles) {
         String key = pageKey(address);
-        lane.request(key, catalog, depth == 0, () -> loadMirrors(address, mirrors), loaded -> {
-            lastMirror = loaded.base();
+        String fragment = titles.isEmpty() || titles.get(0).equals(query) ? "" : titles.get(0);
+        lane.request(key, catalog, depth == 0, () -> loadPage(address, fragment), loaded -> {
             List<Person> found = new ArrayList<>();
             List<Entry> books = new ArrayList<>();
             for (Entry entry : loaded.feed().entries()) {
@@ -204,6 +229,7 @@ final class CatalogSearch {
                     books.add(entry);
                 }
             }
+            if (!books.isEmpty()) lastMirror = loaded.base();
             (lane == results ? records : extra).put(key, books);
             if (authors) {
                 people.put(key, found);
@@ -212,7 +238,8 @@ final class CatalogSearch {
                 if (exact.size() == 1) follow(exact.get(0));
                 // A two-word query may be a surname and a title in either order.
                 // Check the name index first, never drop an arbitrary word from a book search.
-                if (found.isEmpty() && depth == 0 && query.split("\\s+").length == 2) {
+                if (found.isEmpty() && depth == 0 && loaded.feed().searchParameter() != SearchParameter.Q
+                        && query.split("\\s+").length == 2) {
                     for (String word : query.split("\\s+")) if (word.length() >= 3) {
                         try { page(results, searchUrl(mirrors.get(0), word, true), true, null, 1); }
                         catch (java.io.IOException ignored) { }
@@ -220,11 +247,13 @@ final class CatalogSearch {
                 }
             }
             String next = loaded.feed().next();
+            if (depth == 0 && books.isEmpty() && next.isEmpty() && titles.size() > 1)
+                searchTitle(titles.subList(1, titles.size()));
             String previous = following.put(key, next);
             if (previous != null && !previous.isEmpty()) lane.next.remove(pageKey(previous));
             lane.done.add(pageKey(loaded.url()));
             if (!next.isEmpty() && !lane.done.contains(pageKey(next)))
-                lane.next.put(pageKey(next), () -> page(lane, next, authors, filter, depth + 1));
+                lane.next.put(pageKey(next), () -> page(lane, next, authors, filter, depth + 1, titles));
         });
     }
 
@@ -283,7 +312,7 @@ final class CatalogSearch {
     private void requestTitle(String title) {
         waiting.remove(title);
         try {
-            String address = searchUrl(mirrors.get(0), title, false);
+            String address = searchUrl(mirrors.get(0), title.equalsIgnoreCase(query) ? query : title, false);
             String key = pageKey(address);
             if (results.active.containsKey(key)) { waiting.add(title); return; }
             if (results.done.contains(key)) {
