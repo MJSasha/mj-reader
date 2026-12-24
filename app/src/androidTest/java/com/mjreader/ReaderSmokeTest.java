@@ -3043,6 +3043,12 @@ public class ReaderSmokeTest extends Instrumentation {
             animation.pause(); animation.setCurrentFraction(.5f);
             float alpha = ((View) field(activity, "header")).getAlpha();
             if (alpha <= 0f || alpha >= 1f) throw new AssertionError("Controls have no intermediate fade frame");
+            if (!scrolling) {
+                ReaderPages pages = (ReaderPages) field(activity, "pageReader");
+                if (header.getTranslationY() >= 0 || footer.getTranslationY() <= 0 || field(pages, "panelFrame") == null
+                        || Math.abs(header.getTranslationY() + header.getHeight() * (1f - alpha)) > 1)
+                    throw new AssertionError("Panels and page ink must move together without waiting for a final relayout");
+            }
         });
         waitForIdleSync();
         if (scrolling) {
@@ -3051,9 +3057,16 @@ public class ReaderSmokeTest extends Instrumentation {
                 throw new AssertionError("Scroll viewport must expand during the fade without shifting the scroll offset");
         } else if (!java.util.Arrays.equals(viewport, readingViewport(activity)))
             throw new AssertionError("Page viewport moved during the control fade");
+        if (!scrolling) {
+            String columns = Integer.toString(((ReaderPages) field(activity, "pageReader")).columns());
+            capture("panels-transition-" + columns);
+            runOnMainSync(() -> ((android.animation.ValueAnimator) field(activity, "controlsAnimation")).setCurrentFraction(.12f));
+            capture("panels-early-" + columns);
+        }
         runOnMainSync(() -> ((android.animation.ValueAnimator) field(activity, "controlsAnimation")).resume());
         awaitControlsMotion(activity);
         if (!scrolling) awaitPages(activity);
+        if (!scrolling) capture("panels-hidden-" + ((ReaderPages) field(activity, "pageReader")).columns());
         int[] hiddenViewport = readingViewport(activity);
         runOnMainSync(() -> {
             if (((View) field(activity, "header")).getVisibility() != View.GONE
@@ -3072,7 +3085,10 @@ public class ReaderSmokeTest extends Instrumentation {
             android.animation.ValueAnimator entering = (android.animation.ValueAnimator) field(activity, "controlsAnimation");
             entering.pause(); entering.setCurrentFraction(.5f);
             float alpha = ((View) field(activity, "header")).getAlpha();
+            float shift = ((View) field(activity, "header")).getTranslationY();
             invoke(activity, "setFullscreen", new Class[]{boolean.class}, true);
+            if (shift != ((View) field(activity, "header")).getTranslationY())
+                throw new AssertionError("Interrupted panel motion snapped position");
             if (((View) field(activity, "header")).getAlpha() != alpha)
                 throw new AssertionError("Interrupted fade snapped opacity");
             invoke(activity, "setFullscreen", new Class[]{boolean.class}, false);

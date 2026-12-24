@@ -1924,7 +1924,9 @@ public class MainActivity extends Activity {
                         if (direction > 0) measureReadingAdvance(true); else rebaseReadingPace(true);
                         updateTextProgress(); save();
                         readingViewportReady(pageReader);
-                    }, this::paragraphActions, this::showNote, () -> setFullscreen(!fullscreen));
+                    }, this::paragraphActions, this::showNote, () -> setFullscreen(!fullscreen, pageReader.isInTouchMode()));
+            // Panel motion can draw into the space vacated by the header and footer.
+            root.setClipChildren(false);
             root.addView(pageReader, new LinearLayout.LayoutParams(-1, 0, 1));
         } else scrollScreen();
         readingFooter();
@@ -2626,6 +2628,13 @@ public class MainActivity extends Activity {
         header.setAlpha(alpha);
         if (footer != null) footer.setAlpha(alpha);
     }
+    private void animatePagePanels(float alpha) {
+        int top = header.getMeasuredHeight();
+        int bottom = footer.getMeasuredHeight() + ((LinearLayout.LayoutParams) footer.getLayoutParams()).topMargin;
+        header.setTranslationY(-top * (1f - alpha));
+        footer.setTranslationY(bottom * (1f - alpha));
+        pageReader.panelProgress(alpha, top, bottom);
+    }
     private void animateScrollViewport(float alpha) {
         LinearLayout.LayoutParams top = (LinearLayout.LayoutParams) header.getLayoutParams();
         LinearLayout.LayoutParams bottom = (LinearLayout.LayoutParams) footer.getLayoutParams();
@@ -2636,7 +2645,8 @@ public class MainActivity extends Activity {
         bottom.bottomMargin = bottomMargin;
         root.requestLayout();
     }
-    private void setFullscreen(boolean enabled) {
+    private void setFullscreen(boolean enabled) { setFullscreen(enabled, true); }
+    private void setFullscreen(boolean enabled, boolean motion) {
         boolean changed = fullscreen != enabled;
         if (changed) rebaseReadingPace(true);
         fullscreen = enabled;
@@ -2646,10 +2656,9 @@ public class MainActivity extends Activity {
         int accessibility = enabled ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_NO;
         header.setImportantForAccessibility(accessibility);
         if (footer != null) footer.setImportantForAccessibility(accessibility);
-        // Pages reclaim the space in one layout pass after the fade, at the current text anchor.
         int hidden = focus ? View.INVISIBLE : View.GONE;
-        if (changed && root.isLaidOut() && from != to && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            if (textScroll != null) {
+        if (motion && changed && root.isLaidOut() && from != to && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            if (textScroll != null || pageReader != null) {
                 // After a rebuild in fullscreen, the hidden panels have never been measured.
                 if (header.getMeasuredHeight() == 0) {
                     int width = View.MeasureSpec.makeMeasureSpec(root.getWidth() - root.getPaddingLeft() - root.getPaddingRight(), View.MeasureSpec.EXACTLY);
@@ -2657,18 +2666,21 @@ public class MainActivity extends Activity {
                     header.measure(width, height);
                     footer.measure(width, height);
                 }
-                animateScrollViewport(from);
+                if (pageReader != null) animatePagePanels(from);
+                else animateScrollViewport(from);
             }
             header.setVisibility(View.VISIBLE);
             if (footer != null) footer.setVisibility(View.VISIBLE);
             android.animation.ValueAnimator animation = android.animation.ValueAnimator.ofFloat(from, to);
             controlsAnimation = animation;
             animation.setDuration(Math.max(1, Math.round(200 * Math.abs(to - from))));
-            animation.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            animation.setInterpolator(pageReader != null ? new android.view.animation.PathInterpolator(.23f, 1f, .32f, 1f)
+                    : new android.view.animation.AccelerateDecelerateInterpolator());
             animation.addUpdateListener(frame -> {
                 float alpha = (float) frame.getAnimatedValue();
                 setControlsAlpha(alpha);
-                if (textScroll != null) animateScrollViewport(alpha);
+                if (pageReader != null) animatePagePanels(alpha);
+                else if (textScroll != null) animateScrollViewport(alpha);
             });
             animation.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator animator) {
@@ -2676,12 +2688,17 @@ public class MainActivity extends Activity {
                     controlsAnimation = null;
                     header.setVisibility(enabled ? hidden : View.VISIBLE);
                     if (footer != null) footer.setVisibility(enabled ? hidden : View.VISIBLE);
+                    if (pageReader != null) pageReader.finishPanels(enabled);
                 }
             });
             animation.start();
         } else {
             setControlsAlpha(to);
             if (textScroll != null) animateScrollViewport(1f);
+            if (pageReader != null) {
+                header.setTranslationY(0); footer.setTranslationY(0);
+                pageReader.finishPanels(enabled);
+            }
             header.setVisibility(enabled ? hidden : View.VISIBLE);
             if (footer != null) footer.setVisibility(enabled ? hidden : View.VISIBLE);
         }

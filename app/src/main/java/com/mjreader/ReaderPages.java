@@ -31,6 +31,7 @@ final class ReaderPages extends View {
     private boolean swipeCandidate;
     private float downX, downY;
     private PageTurn pageTurn;
+    private PanelFrame panelFrame;
     private final Paint rule = new Paint();
     record Page(int start, int end, StaticLayout layout, int sourceStart, int top) {}
 
@@ -80,7 +81,7 @@ final class ReaderPages extends View {
     }
     int start() { return anchor; }
     int end() { return end; }
-    boolean ready() { return !loading && pageTurn == null && !pages.isEmpty(); }
+    boolean ready() { return panelFrame == null && !loading && pageTurn == null && !pages.isEmpty(); }
     List<Page> visiblePages() { return pages; }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private int margin() { return dp(options.number("margin", 8)); }
@@ -88,11 +89,13 @@ final class ReaderPages extends View {
     private int pageHeight() { return Math.max(1, getHeight() - dp(24)); }
     @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         super.onSizeChanged(w, h, oldW, oldH);
+        int queued = panelFrame == null ? 0 : pendingTurn;
         finishTurn();
+        pendingTurn = queued;
         history.clear();
         render(anchor, false, 0);
     }
-    @Override protected void onDetachedFromWindow() { generation++; finishTurn(); super.onDetachedFromWindow(); }
+    @Override protected void onDetachedFromWindow() { panelFrame = null; generation++; finishTurn(); super.onDetachedFromWindow(); }
     @Override public boolean performClick() { super.performClick(); return true; }
     @android.annotation.SuppressLint("ClickableViewAccessibility") // GestureDetector routes center taps to performClick.
     @Override public boolean onTouchEvent(MotionEvent event) {
@@ -195,6 +198,7 @@ final class ReaderPages extends View {
                 if (version != generation || !isAttachedToWindow()) return;
                 List<Page> previous = pages;
                 pages = built; anchor = newStart; end = newEnd; loading = false;
+                if (panelFrame != null && panelFrame.finished) panelFrame = null;
                 if (preview) {
                     invalidate();
                     return;
@@ -211,7 +215,7 @@ final class ReaderPages extends View {
                 }
                 setContentDescription(description.toString().replace("\uFFFC", ""));
                 moved.accept(anchor, direction); invalidate();
-                if (pageTurn == null) turnPending();
+                if (pageTurn == null && panelFrame == null) turnPending();
             });
         });
     }
@@ -226,27 +230,100 @@ final class ReaderPages extends View {
                 .setHyphenationFrequency(options.flag("hyphenation", true) ? Layout.HYPHENATION_FREQUENCY_FULL : Layout.HYPHENATION_FREQUENCY_NONE)
                 .setJustificationMode(options.number("alignment", 0) == 1 ? android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD : android.graphics.text.LineBreaker.JUSTIFICATION_MODE_NONE).build();
     }
+    // During a controls toggle the View keeps its measured bounds. Move the drawn lines
+    // with the header and reveal the additional rows from the existing bounded layout.
+    // The final size change still paginates exactly once on the worker.
+    void panelProgress(float shown, int header, int footer) {
+        if (pages.isEmpty() || pageTurn != null) return;
+        if (panelFrame == null) panelFrame = new PanelFrame(pages);
+        panelFrame.finished = false;
+        panelFrame.shown = shown;
+        panelFrame.top = header;
+        panelFrame.bottom = footer;
+        invalidate();
+    }
+    void finishPanels(boolean hidden) {
+        if (panelFrame == null) return;
+        panelFrame.finished = true;
+        View parent = (View) getParent();
+        int target = parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom()
+                - (hidden ? 0 : panelFrame.top + panelFrame.bottom);
+        if (getHeight() == target && !loading) {
+            panelFrame = null;
+            turnPending();
+        }
+        invalidate();
+    }
+    private final class PanelFrame {
+        final List<Page> original;
+        float shown;
+        int top, bottom;
+        boolean finished;
+
+        PanelFrame(List<Page> original) { this.original = original; }
+
+        void draw(Canvas canvas) {
+            View parent = (View) getParent();
+            int full = parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom();
+            int height = Math.max(1, full - dp(24) - Math.round((top + bottom) * shown));
+            int save = canvas.save();
+            canvas.translate(0, parent.getPaddingTop() + Math.round(top * shown) - getTop());
+            drawRule(canvas, height);
+            Page first = original.get(0);
+            int width = pageWidth();
+            StaticLayout layout = first.layout();
+            // The right column follows the same moving line boundary as the left.
+            int compact = full - dp(24) - top - bottom;
+            int expanded = full - dp(24);
+            int start = lineBoundary(layout, first.top(), compact);
+            int end = lineBoundary(layout, first.top(), expanded);
+            int inset = Math.round(start + (end - start) * (1f - shown));
+            drawSlice(canvas, layout, first.top(), 0, width, Math.min(height, inset - first.top()));
+            if (columns() == 2 && inset < layout.getHeight()) {
+                int shortEnd = lineBoundary(layout, start, compact);
+                int fullEnd = lineBoundary(layout, end, expanded);
+                int limit = Math.round(shortEnd + (fullEnd - shortEnd) * (1f - shown));
+                drawSlice(canvas, layout, inset, width + margin() * 2 + dp(32), width, Math.min(height, limit - inset));
+            }
+            canvas.restoreToCount(save);
+        }
+        private int lineBoundary(StaticLayout layout, int offset, int height) {
+            if (offset >= layout.getHeight()) return layout.getHeight();
+            int line = layout.getLineForVertical(offset + height);
+            while (line < layout.getLineCount() && layout.getLineBottom(line) <= offset + height) line++;
+            return layout.getLineTop(Math.min(layout.getLineCount(), Math.max(line, layout.getLineForVertical(offset) + 1)));
+        }
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (columns() == 2) {
-            rule.setColor(options.muted()); rule.setAlpha(55);
-            canvas.drawRect(getWidth() / 2f, dp(12), getWidth() / 2f + dp(1), getHeight() - dp(12), rule);
-        }
+        if (panelFrame != null) { panelFrame.draw(canvas); return; }
+        drawRule(canvas, pageHeight());
         if (pageTurn != null) pageTurn.draw(canvas);
         else drawPages(canvas, pages);
+    }
+    private void drawRule(Canvas canvas, int height) {
+        if (columns() == 2) {
+            rule.setColor(options.muted()); rule.setAlpha(55);
+            canvas.drawRect(getWidth() / 2f, dp(12), getWidth() / 2f + dp(1), dp(12) + height, rule);
+        }
+    }
+    private void drawSlice(Canvas canvas, StaticLayout layout, int top, int left, int width, int height) {
+        int save = canvas.save();
+        canvas.translate(margin() + left, dp(12));
+        canvas.clipRect(0, 0, width, height);
+        canvas.translate(0, -top);
+        layout.draw(canvas);
+        canvas.restoreToCount(save);
     }
     private void drawPages(Canvas canvas, List<Page> shown) {
         int width = pageWidth(), stride = width + margin() * 2 + dp(32);
         for (int i = 0; i < shown.size(); i++) {
             Page page = shown.get(i);
-            int save = canvas.save();
-            canvas.translate(margin() + i * stride, dp(12));
             // Clip after the last complete line, never expose text repeated on the next page.
             int last = page.layout().getLineForOffset(Math.max(0, page.end() - page.sourceStart() - 1));
-            canvas.clipRect(0, 0, width, Math.min(pageHeight(), page.layout().getLineBottom(last) - page.top()));
-            canvas.translate(0, -page.top());
-            page.layout().draw(canvas);
-            canvas.restoreToCount(save);
+            drawSlice(canvas, page.layout(), page.top(), i * stride, width,
+                    Math.min(pageHeight(), page.layout().getLineBottom(last) - page.top()));
         }
     }
     private void finishTurn() {
