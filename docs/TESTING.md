@@ -89,10 +89,12 @@ Run `--suites sheets` for the focused reader sheet checks. They cover translatio
 retry and attribution in light and dark themes, and the undimmed text-size sheet during live preview.
 Translation uses a local fixture and also runs in smoke. Live size preview also runs in visual.
 
-The `motion` suite interrupts the Settings entrance with a cancelled gesture, checks keyboard
-navigation and compares bursts of page and volume keys with individual turns and verifies
-that intermediate frames keep the Scroll viewport’s measured height. It checks the theme wipe from the reader footer, reader menu and Theme & screen
-choice, plus immediate theme changes with Android animations disabled and preservation of the page offset.
+The `motion` suite interrupts the Settings entrance with a cancelled gesture and checks
+keyboard navigation. It compares bursts of page and volume keys with individual page turns
+sent through Android after entering touch mode. Intermediate frames must keep the Scroll
+viewport’s measured height. The suite also checks theme changes from the reader footer,
+reader menu and Theme & screen, including immediate changes with Android animations
+disabled and preservation of the page offset.
 
 ## Manual and optional checks
 

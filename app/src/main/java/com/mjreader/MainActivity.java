@@ -1847,6 +1847,7 @@ public class MainActivity extends Activity {
         header = column();
         if (focus) {
             focusScreen();
+            focusReadingSurface(focusView);
             setFullscreen(fullscreen);
             return;
         }
@@ -1907,7 +1908,14 @@ public class MainActivity extends Activity {
         updateChapterLabel();
         root.addView(header);
         textScreen();
+        focusReadingSurface(pageReader != null ? pageReader : body);
         setFullscreen(fullscreen);
+    }
+    // Without an input focus, Android consumes the first Page Up/Down after a tap
+    // to focus the toolbar. Keep the reading surface ready for hardware keys.
+    private void focusReadingSurface(View surface) {
+        surface.setFocusableInTouchMode(true);
+        if (surface.isInTouchMode()) surface.requestFocus();
     }
     // LineBreaker constants are inlined; the TextView setters exist since API 26.
     @android.annotation.SuppressLint({"NewApi", "ClickableViewAccessibility"})

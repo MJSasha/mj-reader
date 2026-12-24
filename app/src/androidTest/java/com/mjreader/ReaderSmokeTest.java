@@ -2887,7 +2887,9 @@ public class ReaderSmokeTest extends Instrumentation {
         int[] anchors = new int[3];
         for (int i = 0; i < anchors.length; i++) {
             int next = pages.end();
-            runOnMainSync(() -> activity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PAGE_DOWN)));
+            // Inject through Android so leaving touch mode cannot silently consume a key.
+            setInTouchMode(true);
+            sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_DOWN);
             anchors[i] = awaitPages(activity).start();
             if (anchors[i] != next) throw new AssertionError("Keyboard page seam changed");
         }
@@ -2901,6 +2903,7 @@ public class ReaderSmokeTest extends Instrumentation {
             int expected = key == KeyEvent.KEYCODE_PAGE_DOWN ? anchors[2] : start;
             if (awaitPages(activity).start() != expected) throw new AssertionError("A burst of three keys lost a page turn");
         }
+        setInTouchMode(true);
     }
     private void checkThemeTransition(MainActivity activity, int anchor) throws Exception {
         View decor = activity.getWindow().getDecorView();
