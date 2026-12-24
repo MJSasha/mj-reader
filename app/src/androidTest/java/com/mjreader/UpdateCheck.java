@@ -15,8 +15,8 @@ import java.security.MessageDigest;
 
 /** Local release fixtures: never contacts GitHub and never replaces the running test app. */
 final class UpdateCheck {
-    private final Instrumentation test;
-    UpdateCheck(Instrumentation test) { this.test = test; }
+    private final ReaderSmokeTest test;
+    UpdateCheck(ReaderSmokeTest test) { this.test = test; }
     private interface Checked { void run() throws Exception; }
     private static void rejects(Checked action) throws Exception {
         try { action.run(); } catch (IOException | IllegalArgumentException expected) { return; }
@@ -103,15 +103,17 @@ final class UpdateCheck {
             test.runOnMainSync(() -> main.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT)));
             for (int i = 0; i < 100 && !prefs.contains("lastDailyOffer"); i++) Thread.sleep(50);
             if (!prefs.contains("lastDailyOffer")) throw new AssertionError("Update offer did not appear on the idle library");
-            test.waitForIdleSync();
+            test.awaitFocusedControl("dialog-panel");
             test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            awaitWindowFocus(main);
             prefs.edit().putBoolean("automatic", false).commit();
             Intent offer = UpdateActivity.offer(main, update);
             AlertDialog[] dialog = {null};
             test.runOnMainSync(() -> dialog[0] = main.showUpdateOffer(update.version(), offer));
-            test.waitForIdleSync();
+            test.awaitFocusedControl("dialog-panel");
             screenshot(context, "updates-offer");
             test.runOnMainSync(() -> dialog[0].getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
+            awaitWindowFocus(main);
             if (prefs.contains("download")) throw new AssertionError("Dismissed offer started a download");
             screen = openUpdate(() -> {
                 View decor = main.getWindow().getDecorView();

@@ -189,6 +189,8 @@ public class ReaderSmokeTest extends Instrumentation {
             Uri first = createDocument("bulk-one.txt", (text + " bulk-one").getBytes(StandardCharsets.UTF_8));
             Uri second = createDocument("bulk-two.txt", (text + " bulk-two").getBytes(StandardCharsets.UTF_8));
             Uri invalid = createDocument("invalid.epub", new byte[]{1, 2, 3});
+            Uri third = createDocument("success-one.txt", (text + " success-one").getBytes(StandardCharsets.UTF_8));
+            Uri fourth = createDocument("success-two.txt", (text + " success-two").getBytes(StandardCharsets.UTF_8));
             try {
                 ClipData clip = new ClipData("Books", new String[]{"text/plain"}, new ClipData.Item(first));
                 clip.addItem(new ClipData.Item(second)); clip.addItem(new ClipData.Item(invalid));
@@ -200,10 +202,21 @@ public class ReaderSmokeTest extends Instrumentation {
                 clickSystem("OK");
                 if (store.list().stream().filter(book -> book.text().contains(text + " bulk-")).count() != 2)
                     throw new AssertionError("Partial batch failed");
+                ClipData complete = new ClipData("Books", new String[]{"text/plain"}, new ClipData.Item(third));
+                complete.addItem(new ClipData.Item(fourth));
+                batch.setClipData(complete);
+                runOnMainSync(() -> activity.onActivityResult(1, Activity.RESULT_OK, batch));
+                awaitText(activity, "Books imported — 2");
+                awaitFocusedControl("library-notice");
+                if ((boolean) field(activity, "importing") || field(activity, "current") != null
+                        || store.list().stream().filter(book -> book.text().contains(text + " success-")).count() != 2)
+                    throw new AssertionError("Successful batch needs a non-modal count and both books");
             } finally {
                 context.getContentResolver().delete(first, null, null);
                 context.getContentResolver().delete(second, null, null);
                 context.getContentResolver().delete(invalid, null, null);
+                context.getContentResolver().delete(third, null, null);
+                context.getContentResolver().delete(fourth, null, null);
             }
             runOnMainSync(() -> ((EditText) field(activity, "librarySearch")).setText("The Quiet Orbit"));
             runOnMainSync(() -> ((ListView) field(activity, "libraryList")).setSelection(1));
@@ -269,6 +282,7 @@ public class ReaderSmokeTest extends Instrumentation {
             clickSystem("Add bookmark");
             typeSystem(0, "Emulator note");
             clickSystem("Save");
+            awaitText(activity, "Bookmark added");
             if (new JSONArray(prefs.getString("bookmarks.demo-en", "[]")).length() == 0) throw new AssertionError("Bookmark not saved");
             runOnMainSync(() -> invoke(activity, "readerMenu"));
             clickSystem("Reading settings");
@@ -343,7 +357,8 @@ public class ReaderSmokeTest extends Instrumentation {
             runOnMainSync(() -> invoke(activity, "bookMenu", new Class[]{Books.Book.class}, english));
             clickSystem("Move to Trash");
             if (!prefs.getBoolean("deleted.demo-en", false)) throw new AssertionError("Delete not saved");
-            clickSystem("Undo delete");
+            assertUndo(activity, "demo-en", "The Quiet Orbit");
+            click(activity, "Undo");
             if (prefs.getBoolean("deleted.demo-en", false)) throw new AssertionError("Undo did not restore");
             runOnMainSync(() -> ((EditText) field(activity, "librarySearch")).setText("Станция"));
             runOnMainSync(() -> ((ListView) field(activity, "libraryList")).setSelection(1));
@@ -418,6 +433,28 @@ public class ReaderSmokeTest extends Instrumentation {
             finish(Activity.RESULT_CANCELED, result);
         }
     }
+    private void assertUndo(MainActivity screen, String id, String title) throws Exception {
+        awaitFocusedControl("library-undo");
+        waitForIdleSync();
+        runOnMainSync(() -> {
+            View decor = screen.getWindow().getDecorView();
+            LibraryNotice notice = (LibraryNotice) field(screen, "libraryNotice");
+            View action = decor.findViewWithTag("library-undo");
+            View bar = decor.findViewWithTag("library-notice");
+            View caption = ((ViewGroup) bar).getChildAt(0);
+            if (!id.equals(notice.undoId()) || !screen.hasWindowFocus() || !action.isShown() || action.isFocused()
+                    || caption.getAccessibilityLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_POLITE
+                    || !caption.getContentDescription().toString().contains(title)
+                    || android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
+                    .anyMatch(window -> window.findViewWithTag("dialog-panel") != null))
+                throw new AssertionError("Expected one non-modal Undo for " + title);
+            android.graphics.Rect bounds = new android.graphics.Rect(), dock = new android.graphics.Rect();
+            View navigation = decor.findViewWithTag(ReaderNavigation.TAG);
+            if (!action.getGlobalVisibleRect(bounds) || bounds.height() < 48 * screen.getResources().getDisplayMetrics().density
+                    || navigation.getGlobalVisibleRect(dock) && android.graphics.Rect.intersects(bounds, dock))
+                throw new AssertionError("Undo clipped or behind navigation: " + bounds + " / " + dock);
+        });
+    }
     private void libraryShelvesCheck(Context context) throws Exception {
         Books store = new Books(context);
         var prefs = context.getSharedPreferences("reader", 0);
@@ -447,24 +484,52 @@ public class ReaderSmokeTest extends Instrumentation {
                 throw new AssertionError("Removed Favorites shortcut is still visible");
             click(screen, "Book actions for " + book.title());
             clickSystem("Move to Trash");
-            clickSystem("Close");
-            runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag("library-shelf").performClick());
+            assertUndo(screen, id, book.title());
+            if (!field(screen, "filter").equals("collection") || !field(screen, "query").equals(book.title()))
+                throw new AssertionError("Move changed the collection or search");
+            click(screen, "Shelves");
             clickSystem("Trash");
+            awaitText(screen, "Restore: " + book.title());
+            if (screen.getWindow().getDecorView().findViewWithTag("library-shelf") != null
+                    || screen.getWindow().getDecorView().findViewWithTag("library-undo").isShown()
+                    || !((EditText) field(screen, "librarySearch")).isShown())
+                throw new AssertionError("Trash must keep the active query and remove library controls");
             click(screen, "Restore: " + book.title());
             if (prefs.getBoolean("deleted." + id, false) || !stored.isFile() || prefs.getInt("anchor." + id, 0) != 3)
                 throw new AssertionError("Restoring from Trash lost the book or its progress");
+            awaitText(screen, "No matching books");
+            awaitText(screen, "Book restored");
+            click(screen, "Back");
             click(screen, "Shelves");
             clickSystem("Trash check collection");
             click(screen, "Book actions for " + book.title());
             clickSystem("Move to Trash");
-            clickSystem("Close");
-            runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag("library-shelf").performClick());
+            assertUndo(screen, id, book.title());
+            if (!field(screen, "filter").equals("collection") || !field(screen, "query").equals(book.title()))
+                throw new AssertionError("Move changed the collection or search");
+            click(screen, "Shelves");
             clickSystem("Trash");
             click(screen, "Delete permanently: " + book.title());
+            awaitFocusedControl("dialog-panel");
             getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
-            waitForIdleSync();
-            if (!stored.isFile()) throw new AssertionError("Cancelling confirmation deleted the book");
+            awaitFocusedControl("trash-delete:" + id);
+            if (!stored.isFile()) throw new AssertionError("Back during confirmation deleted the book");
+            for (String dismiss : new String[]{"Cancel", "Close"}) {
+                click(screen, "Delete permanently: " + book.title());
+                View panel = awaitFocusedControl("dialog-panel");
+                runOnMainSync(() -> {
+                    TextView cancel = find(panel, "Cancel");
+                    if (cancel == null || !cancel.isFocused() || cancel == panel.findViewWithTag("dialog-close")
+                            || find(panel, "Delete permanently") == null)
+                        throw new AssertionError("Permanent deletion needs a separate initially focused Cancel");
+                });
+                clickSystem(dismiss);
+                awaitFocusedControl("trash-delete:" + id);
+                if (!stored.isFile() || !prefs.getBoolean("deleted." + id, false))
+                    throw new AssertionError(dismiss + " changed the book");
+            }
             click(screen, "Delete permanently: " + book.title());
+            awaitFocusedControl("dialog-panel");
             java.nio.file.Files.copy(stored.toPath(), backup.toPath());
             java.nio.file.Files.copy(stored.toPath(), pending.toPath());
             clickSystem("Delete permanently");
@@ -916,8 +981,8 @@ public class ReaderSmokeTest extends Instrumentation {
         View decor = window.getDecorView();
         if ((layout.gravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.BOTTOM
                 || (layout.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
-                || decor.findViewWithTag("sheet-handle") == null || decor.findViewWithTag("dialog-close") == null)
-            throw new AssertionError("Expected the shared undimmed bottom sheet with a handle and close control");
+                || decor.findViewWithTag("sheet-handle") != null || decor.findViewWithTag("dialog-close") == null)
+            throw new AssertionError("Expected the shared undimmed bottom sheet with a close control and no decorative handle");
     }
     private float[] textPoint(TextView view, int offset) {
         float[] point = new float[2];
@@ -1172,7 +1237,8 @@ public class ReaderSmokeTest extends Instrumentation {
                 View resume = screen.getWindow().getDecorView().findViewWithTag("continue-reading");
                 if (resume != null && resume.getContentDescription().toString().contains("The Quiet Orbit")) throw new AssertionError("Deleted book offered for resume");
             });
-            clickSystem("Undo delete");
+            assertUndo(screen, "demo-en", "The Quiet Orbit");
+            click(screen, "Undo");
             runOnMainSync(() -> {
                 View resume = screen.getWindow().getDecorView().findViewWithTag("continue-reading");
                 if (resume == null || !resume.getContentDescription().toString().contains("The Quiet Orbit")) throw new AssertionError("Undo did not restore Continue reading");
@@ -1417,8 +1483,84 @@ public class ReaderSmokeTest extends Instrumentation {
             shell("wm size 430x932"); shell("settings put system font_scale 1.0");
         }
     }
+    private void noticeCheck() throws Exception {
+        Context context = getTargetContext();
+        var prefs = context.getSharedPreferences("reader", 0);
+        String longTitle = "A very long title ".repeat(20);
+        var before = prefs.getAll();
+        MainActivity activity = null;
+        try {
+            prefs.edit().putString("title.demo-ru", longTitle).putBoolean("grid", false)
+                    .remove("deleted.demo-ru").remove("deleted.demo-en").commit();
+            MainActivity first = startStableMain(context);
+            activity = first;
+            awaitField(first, "librarySearch");
+            click(first, "View & sort");
+            clickSystem("Cover grid");
+            clickSystem("Date added");
+            waitForIdleSync();
+            if (!prefs.getBoolean("grid", false) || prefs.getInt("sort", -1) != 2
+                    || first.getWindow().getDecorView().findViewWithTag("book-poster") == null)
+                throw new AssertionError("Quick layout and sorting did not apply together");
+            click(first, "Book actions for The Quiet Orbit");
+            clickSystem("Move to Trash");
+            assertUndo(first, "demo-en", "The Quiet Orbit");
+            View original = first.getWindow().getDecorView().findViewWithTag("library-notice");
+            click(first, "Book actions for " + longTitle);
+            clickSystem("Move to Trash");
+            assertUndo(first, "demo-ru", longTitle);
+            if (original != first.getWindow().getDecorView().findViewWithTag("library-notice"))
+                throw new AssertionError("Repeated moves must update the same notice");
+            long deadline = ((LibraryNotice) field(first, "libraryNotice")).deadline();
+            ActivityMonitor monitor = addMonitor(MainActivity.class.getName(), null, false);
+            runOnMainSync(first::recreate);
+            MainActivity second = (MainActivity) waitForMonitorWithTimeout(monitor, 5000);
+            removeMonitor(monitor);
+            if (second == null) throw new AssertionError("Missing recreated library");
+            activity = second;
+            awaitField(second, "librarySearch");
+            assertUndo(second, "demo-ru", longTitle);
+            if (((LibraryNotice) field(second, "libraryNotice")).deadline() != deadline)
+                throw new AssertionError("Recreation restarted the undo deadline");
+            capture("undo-recreated");
+            click(second, "Undo");
+            if (!prefs.getBoolean("deleted.demo-en", false) || prefs.getBoolean("deleted.demo-ru", false))
+                throw new AssertionError("Undo must restore only the latest ID");
+            click(second, "Book actions for " + longTitle);
+            clickSystem("Move to Trash");
+            assertUndo(second, "demo-ru", longTitle);
+            View action = second.getWindow().getDecorView().findViewWithTag("library-undo");
+            runOnMainSync(() -> {
+                if (!action.requestFocusFromTouch()) throw new AssertionError("Cannot focus Undo with keyboard");
+            });
+            Thread.sleep(6300);
+            if (!action.isShown() || !action.hasFocus()) throw new AssertionError("Focused Undo expired");
+            runOnMainSync(() -> second.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.HOME).requestFocus());
+            for (int i = 0; i < 30 && action.isShown(); i++) Thread.sleep(100);
+            if (action.isShown() || !prefs.getBoolean("deleted.demo-ru", false))
+                throw new AssertionError("Expired notice changed deletion or remained visible");
+            click(second, "Shelves");
+            clickSystem("Trash");
+            click(second, "Restore: " + longTitle);
+            if (((EditText) field(second, "librarySearch")).isShown()) throw new AssertionError("Redundant search for a single short row");
+            click(second, "Restore: The Quiet Orbit");
+            awaitText(second, "Books you remove from your library will appear here.");
+        } finally {
+            if (activity != null) runOnMainSync(activity::finish);
+            var editor = prefs.edit();
+            for (String key : new String[]{"title.demo-ru", "grid", "sort", "deleted.demo-en", "deleted.demo-ru"}) {
+                Object value = before.get(key);
+                if (value instanceof String text) editor.putString(key, text);
+                else if (value instanceof Integer number) editor.putInt(key, number);
+                else if (value instanceof Boolean flag) editor.putBoolean(key, flag);
+                else editor.remove(key);
+            }
+            editor.commit();
+        }
+    }
     private void visualCheck() throws Exception {
         libraryConvenienceCheck();
+        noticeCheck();
         textSizePreviewCheck();
         pinnedDialogCloseCheck();
         Context context = getTargetContext();
@@ -1502,6 +1644,12 @@ public class ReaderSmokeTest extends Instrumentation {
                     assertChrome(library, (ListView) field(library, "libraryList"));
                     assertTouchTargets(library.getWindow().getDecorView());
                     capture("chrome-library-" + scenario);
+                    Books.Book book = new Books(context).list().stream().filter(item -> item.id().equals("demo-en")).findFirst().orElseThrow();
+                    runOnMainSync(() -> invoke(library, "bookMenu", new Class[]{Books.Book.class}, book));
+                    clickSystem("Move to Trash");
+                    assertUndo(library, book.id(), book.title());
+                    capture("chrome-undo-" + scenario);
+                    click(library, "Undo");
                 } finally { runOnMainSync(library::finish); }
                 CatalogActivity catalog = (CatalogActivity) startActivitySync(new Intent(context, CatalogActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 try {
@@ -1770,6 +1918,20 @@ public class ReaderSmokeTest extends Instrumentation {
             screen = startStableMain(context);
             awaitField(screen, "librarySearch");
             MainActivity first = screen;
+            var deleted = prefs.edit();
+            for (Books.Book book : fixtures) deleted.putBoolean("deleted." + book.id(), true);
+            deleted.commit();
+            runOnMainSync(() -> invoke(first, "showShelf", new Class[]{String.class}, "trash"));
+            waitForIdleSync();
+            if (!((EditText) field(first, "librarySearch")).isShown()) throw new AssertionError("Missing Trash search in long list");
+            runOnMainSync(() -> ((EditText) field(first, "librarySearch")).setText("missing result"));
+            awaitText(first, "No matching books");
+            if (!((EditText) field(first, "librarySearch")).isShown()) throw new AssertionError("Zero matches hid the active search");
+            click(first, "Clear search");
+            var restored = prefs.edit();
+            for (Books.Book book : fixtures) restored.remove("deleted." + book.id());
+            restored.commit();
+            click(first, "Back");
             runOnMainSync(() -> ((EditText) field(first, "librarySearch")).setText("QA Fold")); waitForIdleSync(); Thread.sleep(500);
             for (String size : new String[]{"360x840", "540x840", "800x900", "900x900", "1040x720", "360x840"}) {
                 screen = resize(screen, size); awaitField(screen, "librarySearch"); waitForIdleSync();
@@ -1800,6 +1962,22 @@ public class ReaderSmokeTest extends Instrumentation {
                 if ((int) field(screen, "libraryBookIndex") != bookIndex) throw new AssertionError("Library position lost on recreation");
                 assertTouchTargets(screen.getWindow().getDecorView()); capture("adaptive-library-" + size);
             }
+            MainActivity folded = screen;
+            int index = (int) field(folded, "libraryBookIndex");
+            int offset = (int) field(folded, "libraryOffset");
+            Books.Book moved = ((java.util.List<Books.Book>) field(field(folded, "adapter"), "visible")).get(index);
+            click(folded, "Book actions for " + moved.title());
+            clickSystem("Move to Trash");
+            assertUndo(folded, moved.id(), moved.title());
+            if ((int) field(folded, "libraryBookIndex") != index || (int) field(folded, "libraryOffset") != offset)
+                throw new AssertionError("Move jumped in scrolled filtered grid");
+            screen = resize(folded, "800x900");
+            assertUndo(screen, moved.id(), moved.title());
+            capture("adaptive-undo");
+            click(screen, "Undo");
+            if (!field(screen, "query").equals("QA Fold") || prefs.getBoolean("deleted." + moved.id(), false))
+                throw new AssertionError("Undo lost the active search or did not restore the book after unfolding");
+            screen = resize(screen, "360x840");
             MainActivity current = screen;
             runOnMainSync(() -> invoke(current, "open", new Class[]{Books.Book.class, boolean.class}, fixtures.get(0), false));
             awaitField(current, "body"); waitForIdleSync();
@@ -1841,7 +2019,10 @@ public class ReaderSmokeTest extends Instrumentation {
         } finally {
             if (screen != null) { MainActivity end = screen; runOnMainSync(end::finish); }
             if (catalog != null) { CatalogActivity end = catalog; runOnMainSync(end::finish); }
-            for (Books.Book book : fixtures) new File(context.getFilesDir(), "books/" + book.id() + ".json").delete();
+            for (Books.Book book : fixtures) {
+                prefs.edit().remove("deleted." + book.id()).apply();
+                new File(context.getFilesDir(), "books/" + book.id() + ".json").delete();
+            }
             prefs.edit().putString("options", oldOptions).putBoolean("grid", oldGrid).commit();
             shell("wm size 430x932");
         }
@@ -2253,6 +2434,15 @@ public class ReaderSmokeTest extends Instrumentation {
     }
     private void interactiveCatalogSwipeCheck(CatalogActivity catalog) throws Exception {
         if (!usesCatalogScaffold(catalog)) throw new AssertionError("Compact catalog must use the shared scaffold");
+        // The selected tab is already accessible while its page is still translating.
+        // Measure the full heading only once the incoming page has reached its resting position.
+        boolean[] settled = {false};
+        for (int i = 0; i < 100 && !settled[0]; i++) {
+            runOnMainSync(() -> settled[0] = ((View) field(catalog, "root")).getTranslationX() == 0f);
+            if (!settled[0]) Thread.sleep(20);
+        }
+        if (!settled[0]) throw new AssertionError("Search arrival did not settle");
+        getUiAutomation().waitForIdle(300, 5000);
         android.graphics.Rect heading = new android.graphics.Rect();
         runOnMainSync(() -> {
             View view = catalog.getWindow().getDecorView().findViewWithTag("catalog-heading");
@@ -2260,7 +2450,6 @@ public class ReaderSmokeTest extends Instrumentation {
             view.getLocationOnScreen(location);
             heading.set(location[0], location[1], location[0] + view.getWidth(), location[1] + view.getHeight());
         });
-        getUiAutomation().waitForIdle(300, 5000);
         int[] original = capturePixels(heading);
         checkCatalogSwipeBeforeRelease(catalog, heading, original, MotionEvent.ACTION_UP, true);
         checkCatalogSwipeBeforeRelease(catalog, heading, original, MotionEvent.ACTION_CANCEL, true);
@@ -2617,7 +2806,7 @@ public class ReaderSmokeTest extends Instrumentation {
         View decor = activity.getWindow().getDecorView();
         ThemeTransition[] wipe = {null};
         runOnMainSync(() -> decor.findViewWithTag("reader-menu").performClick());
-        View menuChoice = awaitThemeControl("dialog-item-2");
+        View menuChoice = awaitFocusedControl("dialog-item-2");
         runOnMainSync(() -> wipe[0] = assertThemeSource(activity, menuChoice, 2));
         if (awaitPages(activity).start() != anchor) throw new AssertionError("Theme menu moved the page anchor");
         awaitThemeWipe(activity, wipe[0]);
@@ -2625,14 +2814,14 @@ public class ReaderSmokeTest extends Instrumentation {
         runOnMainSync(() -> invoke(activity, "settingsOverview"));
         click(activity, "Theme & screen");
         runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
-        View sepia = awaitThemeControl("dialog-item-3");
+        View sepia = awaitFocusedControl("dialog-item-3");
         runOnMainSync(() -> wipe[0] = assertThemeSource(activity, sepia, 3));
         awaitThemeWipe(activity, wipe[0]);
         shell("settings put global animator_duration_scale 0");
         try {
             awaitAnimatorState(false);
             runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
-            View dark = awaitThemeControl("dialog-item-0");
+            View dark = awaitFocusedControl("dialog-item-0");
             runOnMainSync(() -> {
                 dark.performClick();
                 if (field(activity, "themeTransition") != null
@@ -2651,7 +2840,7 @@ public class ReaderSmokeTest extends Instrumentation {
             ((ReaderOptions) field(activity, "options")).put("pages", false);
             invoke(activity, "reader");
         });
-        View footerTheme = awaitThemeControl("theme-control");
+        View footerTheme = awaitFocusedControl("theme-control");
         runOnMainSync(() -> wipe[0] = assertThemeSource(activity, footerTheme, 2));
         awaitThemeWipe(activity, wipe[0]);
         if ((int) field(activity, "anchor") != anchor) throw new AssertionError("Theme button moved the scroll anchor");
@@ -2680,7 +2869,7 @@ public class ReaderSmokeTest extends Instrumentation {
         throw new AssertionError("Android animator setting did not change to " + enabled);
     }
 
-    private View awaitThemeControl(String tag) throws InterruptedException {
+    View awaitFocusedControl(String tag) throws InterruptedException {
         View[] result = {null};
         for (int attempt = 0; attempt < 60; attempt++) {
             runOnMainSync(() -> result[0] = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
@@ -2690,7 +2879,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (result[0] != null) return result[0];
             Thread.sleep(50);
         }
-        throw new AssertionError("Theme control was not laid out: " + tag);
+        throw new AssertionError("Control did not gain window focus: " + tag);
     }
 
     private ThemeTransition assertThemeSource(MainActivity activity, View control, int theme) {

@@ -193,7 +193,21 @@ final class CatalogCheck {
                 Flibusta.Entry choice = CatalogActivity.editionFormats(match, "txt").get(0);
                 View[] stage = {null};
                 test.runOnMainSync(() -> {
+                    Object results = uncheckedField(bridge, "root");
                     invoke(bridge, "download", new Class[]{Flibusta.Entry.class}, choice);
+                    require(uncheckedField(bridge, "root") == results && !(boolean) uncheckedField(bridge, "downloads"),
+                            "Queuing the selected edition leaves the results visible");
+                });
+                test.waitForIdleSync();
+                test.runOnMainSync(() -> {
+                    boolean russian = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
+                    String shortcut = (russian ? "Открыть загрузки: " : "Open downloads: ") + choice.title() + ", TXT";
+                    ListView list = (ListView) uncheckedField(bridge, "resultsList");
+                    Button action = null;
+                    for (int i = 1; i < list.getCount() - 1 && action == null; i++)
+                        action = downloadButton(list.getAdapter().getView(i, null, list), shortcut);
+                    require(action != null && action.performClick() && (boolean) uncheckedField(bridge, "downloads"),
+                            "Selected edition opens Downloads using its own action");
                     stage[0] = (View) uncheckedField(bridge, "root");
                     require(bridge.getWindow().getDecorView().findViewWithTag(ReaderNavigation.TAG) != null,
                             "Transition from OPDS edition keeps the Downloads dock");
@@ -303,6 +317,12 @@ final class CatalogCheck {
                             boolean russian = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
                             Button button = downloadButton(screen.getWindow().getDecorView(), (russian ? "Скачать: " : "Download: ") + first.title());
                             require(button != null && button.performClick(), "Download directly from book card");
+                            require(!(boolean) uncheckedField(screen, "downloads") && uncheckedField(screen, "root") == listRoot,
+                                    "Queueing a book must leave results on screen");
+                            ListView list = (ListView) uncheckedField(screen, "resultsList");
+                            View row = list.getAdapter().getView(index + 1, null, list);
+                            require(downloadButton(row, (russian ? "Открыть загрузки: " : "Open downloads: ") + first.title()) != null,
+                                    "Queued book offers a labelled shortcut to Downloads");
                             screen.finish();
                         });
                         String id = waitJob(first.url()); jobs.add(id);
@@ -414,6 +434,24 @@ final class CatalogCheck {
                     CatalogActivity restored = (CatalogActivity) test.waitForMonitorWithTimeout(monitor, 5000); test.removeMonitor(monitor); require(restored != null, "Screen recreated"); awaitUi(restored);
                     try {
                         require(((List<?>) field(restored, "entries")).size() == 3, "All loaded pages retained after recreation");
+                        test.runOnMainSync(() -> {
+                            EditText query = (EditText) uncheckedField(restored, "input");
+                            query.setText("x".repeat(201));
+                            invoke(restored, "search", new Class[]{});
+                            require(query.getError() != null && ((List<?>) uncheckedField(restored, "entries")).size() == 3,
+                                    "Invalid query keeps results and can be corrected in place");
+                            query.setText("Орбита");
+                        });
+                        checkMirrorFeedback(restored, origin + "/redirect/opds");
+                        Flibusta.Entry tooLarge = new Flibusta.Entry("x".repeat(32001), "", "", origin + "/oversized.txt", "txt", true);
+                        test.runOnMainSync(() -> {
+                            invoke(restored, "download", new Class[]{Flibusta.Entry.class}, tooLarge);
+                            ViewGroup error = restored.getWindow().getDecorView().findViewWithTag("catalog-action-error");
+                            require(error.isShown() && error.getChildAt(0).getAccessibilityLiveRegion() == View.ACCESSIBILITY_LIVE_REGION_POLITE
+                                    && error.getChildAt(error.getChildCount() - 1).performClick() && error.isShown()
+                                    && ((List<?>) uncheckedField(restored, "entries")).size() == 3,
+                                    "Queue failure must keep the results and an inline retry");
+                        });
                         String failed = origin + "/good/opds/unavailable";
                         test.runOnMainSync(() -> invoke(restored, "load", new Class[]{String.class, boolean.class}, failed, false));
                         awaitUi(restored);
@@ -592,6 +630,46 @@ final class CatalogCheck {
         return bytes.toByteArray();
     }
     private void entry(ZipOutputStream zip, String name, String data) throws IOException { zip.putNextEntry(new ZipEntry(name)); zip.write(data.getBytes(StandardCharsets.UTF_8)); zip.closeEntry(); }
+    private void checkMirrorFeedback(CatalogActivity screen, String url) throws Exception {
+        var prefs = context.getSharedPreferences("reader", 0);
+        String original = prefs.getString("catalog.mirrors", null);
+        Object results = field(screen, "root");
+        try {
+            test.runOnMainSync(() -> invoke(screen, "addMirror", new Class[]{}));
+            test.waitForIdleSync();
+            test.runOnMainSync(() -> {
+                View form = android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
+                        .filter(window -> window.findViewWithTag("mirror-address") != null).findFirst().orElseThrow();
+                EditText address = form.findViewWithTag("mirror-address");
+                Button check = form.findViewWithTag("mirror-check");
+                address.setText("http://example.test");
+                check.performClick();
+                require(address.getError() != null && check.isEnabled(), "Invalid mirror can be corrected in place");
+                address.setText(url);
+                check.performClick();
+            });
+            boolean[] verified = {false};
+            for (int i = 0; i < 100 && !verified[0]; i++) {
+                test.runOnMainSync(() -> {
+                    for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                        TextView item = window.findViewWithTag("dialog-item-1");
+                        if (item == null || !window.hasWindowFocus()) continue;
+                        String label = item.getText().toString();
+                        if (label.contains("/redirect") && (label.contains("Verified") || label.contains("Проверено"))) {
+                            verified[0] = true;
+                            window.findViewWithTag("dialog-close").performClick();
+                        }
+                    }
+                });
+                if (!verified[0]) Thread.sleep(50);
+            }
+            test.waitForIdleSync();
+            require(verified[0] && Flibusta.mirrors(prefs).contains(url) && field(screen, "root") == results
+                    && ((List<?>) field(screen, "entries")).size() == 3, "Verified mirror must leave results intact");
+        } finally {
+            prefs.edit().putString("catalog.mirrors", original).commit();
+        }
+    }
     private Button downloadButton(View view, String description) {
         if (view instanceof Button button && description.equals(button.getContentDescription())) return button;
         if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) {

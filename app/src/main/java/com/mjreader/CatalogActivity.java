@@ -102,6 +102,8 @@ public class CatalogActivity extends ComponentActivity {
     private final List<Flibusta.Entry> entries = new ArrayList<>();
     private final Deque<String> history = new ArrayDeque<>();
     private List<JSONObject> jobs = new ArrayList<>();
+    private final Set<String> inDownloads = new HashSet<>();
+    private LinearLayout actionError;
     private Set<String> activeJobs = Set.of();
     private BaseAdapter adapter;
     private final Runnable refresh = new Runnable() {
@@ -121,6 +123,8 @@ public class CatalogActivity extends ComponentActivity {
                     jobsLoaded = true;
                     boolean changed = !active.equals(activeJobs) || !jobs.toString().equals(updated.toString());
                     jobs = updated; activeJobs = active;
+                    inDownloads.clear();
+                    for (JSONObject job : jobs) inDownloads.add(job.optString("url"));
                     if (structure) {
                         downloadRow = downloadTop = 0;
                         downloadAnchor = "";
@@ -187,6 +191,14 @@ public class CatalogActivity extends ComponentActivity {
             discoveryError = retained.discoveryError();
             editionTitles = retained.editionTitles(); editionPages.addAll(retained.editionPages());
         }
+        if (!downloads) worker.execute(() -> {
+            List<JSONObject> known = BookDownloads.list(this);
+            runOnUiThread(() -> {
+                if (isDestroyed() || downloads) return;
+                for (JSONObject job : known) inDownloads.add(job.optString("url"));
+                if (!discovery && adapter != null && !known.isEmpty()) adapter.notifyDataSetChanged();
+            });
+        });
         if (openingTab) openingMotion = ReaderNavigation.Motion.take(getIntent());
         setResult(RESULT_OK); render();
         if (!restoreUrl.isEmpty() && !downloads && !discovery) load(restoreUrl, false);
@@ -345,6 +357,10 @@ public class CatalogActivity extends ComponentActivity {
             if (!busy) editionFilters();
         }
         if (!downloads && (!discovery || work == null) && !editions) searchField();
+        actionError = row();
+        actionError.setTag("catalog-action-error");
+        actionError.setVisibility(View.GONE);
+        root.addView(actionError, match());
         content = column(); root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         if (downloads) downloadsPage();
         else if (discovery) discoveryPage();
@@ -533,7 +549,7 @@ public class CatalogActivity extends ComponentActivity {
         formatFilter = languageFilter = "";
         query = work.title(); authors = false; matchEdition = true;
         try { load(Flibusta.searchUrl(base(), query, false), false); }
-        catch (Exception failure) { render(); error(failure); }
+        catch (Exception failure) { render(); searchError(); }
     }
     private void discoveryPage() {
         recommendationScroll = null;
@@ -623,7 +639,7 @@ public class CatalogActivity extends ComponentActivity {
         query = submittedQuery;
         authors = discoveryScope == OpenLibrary.Scope.AUTHOR;
         try { load(Flibusta.searchUrl(base(), query, authors), false); }
-        catch (Exception failure) { render(); error(failure); }
+        catch (Exception failure) { render(); searchError(); }
     }
     private void discoveryScopes(LinearLayout pane) {
         HorizontalScrollView chooser = new HorizontalScrollView(this);
@@ -733,17 +749,26 @@ public class CatalogActivity extends ComponentActivity {
         if (workDetail != null && !workDetail.description().isBlank()) {
             pane.addView(sectionTitle(tr("О книге", "About the book"))); gap(pane, 6);
             pane.addView(text(workDetail.description(), 15, theme.muted()), match()); gap(pane, 12);
-        } else if (!discoveryError.isEmpty()) pane.addView(text(discoveryError, 14, theme.muted()), match());
+        } else if (!discoveryError.isEmpty()) {
+            pane.addView(text(tr("Не удалось загрузить описание", "Could not load the description"), 14, theme.error()), match());
+            pane.addView(textAction(tr("Повторить", "Retry"), "refresh", () -> {
+                discoveryError = ""; render(); requestDiscovery();
+            }), match());
+        }
         else if (workDetail == null) {
             pane.addView(loadingCaption(tr("Загружаем описание…", "Loading description…")), match());
             gap(pane, 8);
             ReaderSkeleton.add(pane, theme, ReaderSkeleton.Layout.TEXT, 92);
             gap(pane, 12);
         }
-        if (!work.url().isEmpty()) pane.addView(textAction(tr("Открыть в Open Library", "Open in Open Library"), "external", () -> {
-            try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(work.url()))); }
-            catch (ActivityNotFoundException failure) { error(failure); }
-        }), match());
+        if (!work.url().isEmpty()) pane.addView(textAction(tr("Открыть в Open Library", "Open in Open Library"),
+                "external", this::openWorkLink), match());
+    }
+    private void openWorkLink() {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(work.url()))); }
+        catch (ActivityNotFoundException failure) {
+            actionFailed(tr("Не удалось открыть ссылку. Установите браузер.", "Could not open the link. Install a browser."), this::openWorkLink);
+        }
     }
     private void editionFilters() {
         LinearLayout actions = row();
@@ -768,6 +793,8 @@ public class CatalogActivity extends ComponentActivity {
     }
     private void editionsPage() {
         if (!failedUrl.isEmpty()) {
+            content.addView(text(entries.isEmpty() ? tr("Не удалось найти издания", "Could not load editions") : message,
+                    14, theme.error()), match());
             content.addView(textAction(tr("Повторить запрос OPDS", "Retry OPDS search"), "refresh",
                     () -> load(failedUrl, false)), match());
             gap(content, 8);
@@ -813,22 +840,27 @@ public class CatalogActivity extends ComponentActivity {
         String language = entry.details().language();
         card.addView(text(entry.author() + (language.isBlank() ? "" : " · " + language), 13, theme.muted()));
         gap(card, 6);
-        card.addView(control(tr("Скачать ", "Download ") + format, "download", false, () -> download(entry)), match());
+        boolean queued = inDownloads.contains(entry.url());
+        Button action = control(queued ? downloadsLabel() : tr("Скачать ", "Download ") + format,
+                queued ? "check" : "download", false, () -> download(entry));
+        action.setContentDescription(action.getText() + ": " + entry.title() + (queued ? ", " + format : ""));
+        card.addView(action, match());
         return card;
     }
     private void reviseEditionSearch() {
         EditText title = field(query, tr("Название", "Title"));
         title.setSingleLine();
-        new ReaderDialogs(this, theme).setTitle(tr("Поиск файла", "Find a file")).setView(title)
-                .setNegativeButton(tr("Отмена", "Cancel"), null).setPositiveButton(tr("Найти", "Find"), (d, which) -> {
-                    String term = title.getText().toString().strip();
-                    try {
-                        String address = Flibusta.searchUrl(base(), term, false);
-                        query = term; matchEdition = false;
-                        load(address, false);
-                    }
-                    catch (Exception failure) { error(failure); }
-                }).show();
+        AlertDialog dialog = new ReaderDialogs(this, theme).setTitle(tr("Поиск файла", "Find a file")).setView(title)
+                .setNegativeButton(tr("Отмена", "Cancel"), null).setPositiveButton(tr("Найти", "Find"), null).show();
+        dialog.getButton(-1).setOnClickListener(v -> {
+            String term = title.getText().toString().strip();
+            try {
+                String address = Flibusta.searchUrl(base(), term, false);
+                query = term; matchEdition = false;
+                dialog.dismiss();
+                load(address, false);
+            } catch (Exception failure) { title.setError(queryHint()); }
+        });
     }
     private void searchField() {
         LinearLayout searchBox = row();
@@ -889,7 +921,7 @@ public class CatalogActivity extends ComponentActivity {
             }
         }
         if (!message.isEmpty() && (!failedUrl.isEmpty() || query.isBlank() || !history.isEmpty())) {
-            resultStatus = text(message, 14, theme.muted());
+            resultStatus = text(message, 14, failedUrl.isEmpty() ? theme.muted() : theme.error());
             resultStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             content.addView(resultStatus); gap(content, 12);
         }
@@ -960,7 +992,13 @@ public class CatalogActivity extends ComponentActivity {
         details.addView(captions, weight());
         card.addView(details, weight());
         if (!entry.format().isEmpty()) {
-            Button download = iconButton(tr("Скачать: ", "Download: ") + entry.title(), "download", () -> download(entry));
+            boolean queued = inDownloads.contains(entry.url());
+            if (queued) {
+                captions.addView(text(tr("В загрузках", "In downloads"), 13, theme.accent()));
+                details.setContentDescription(details.getContentDescription() + ". " + tr("В загрузках", "In downloads"));
+            }
+            String action = queued ? downloadsLabel() + ": " : tr("Скачать: ", "Download: ");
+            Button download = iconButton(action + entry.title(), queued ? "check" : "download", () -> download(entry));
             card.addView(download);
         }
         return card;
@@ -1023,8 +1061,20 @@ public class CatalogActivity extends ComponentActivity {
         if (discovery) { submitDiscovery(); return; }
         String submitted = query.trim().replaceAll("[\\s\\p{Z}]+", " ").trim();
         if (submitted.isEmpty()) { focusSearch(); return; }
-        try { history.clear(); load(Flibusta.searchUrl(base(), submitted, authors), false); }
-        catch (Exception error) { error(error); }
+        try {
+            String address = Flibusta.searchUrl(base(), submitted, authors);
+            history.clear();
+            load(address, false);
+        } catch (Exception error) { searchError(); }
+    }
+    private String queryHint() {
+        return tr("Введите название или автора до 200 символов", "Enter a title or author up to 200 characters");
+    }
+    private void searchError() {
+        if (query.isBlank() || query.length() > 200) {
+            if (input != null) { input.setError(queryHint()); focusSearch(); }
+            else actionFailed(queryHint(), this::reviseEditionSearch);
+        } else actionFailed(tr("Проверьте адрес каталога OPDS", "Check the OPDS catalog address"), this::catalogSettings);
     }
     private void load(String address, boolean append) {
         if (append) {
@@ -1179,7 +1229,8 @@ public class CatalogActivity extends ComponentActivity {
         ReaderDialogs dialog = new ReaderDialogs(this, theme).setTitle(entry.title()).setView(page)
                 .setNegativeButton(tr("Закрыть", "Close"), null);
         if (!entry.format().isEmpty()) dialog.pinActions().setProminentAction()
-                .setPositiveButton(tr("Скачать", "Download"), (d, w) -> download(entry));
+                .setPositiveButton(inDownloads.contains(entry.url()) ? downloadsLabel() : tr("Скачать", "Download"),
+                        (d, w) -> download(entry));
         dialog.show();
     }
     private void detail(LinearLayout page, String label, String value) {
@@ -1196,13 +1247,22 @@ public class CatalogActivity extends ComponentActivity {
         for (Flibusta.Acquisition link : entry.alternatives()) formats.add(link.format().toUpperCase(Locale.ROOT));
         return formats.toString();
     }
+    private String downloadsLabel() { return tr("Открыть загрузки", "Open downloads"); }
     private void download(Flibusta.Entry entry) {
+        if (inDownloads.contains(entry.url())) {
+            ReaderNavigation.Motion motion = android.animation.ValueAnimator.areAnimatorsEnabled()
+                    ? new ReaderNavigation.Motion(ReaderNavigation.Tab.SEARCH, false, SystemClock.uptimeMillis()) : null;
+            switchTab(true, motion);
+            return;
+        }
         try { BookDownloadService.enqueue(this, entry); }
-        catch (RuntimeException error) { error(error); return; }
-        Toast.makeText(this, tr("Книга добавлена в загрузки", "Added to downloads"), Toast.LENGTH_SHORT).show();
-        ReaderNavigation.Motion motion = android.animation.ValueAnimator.areAnimatorsEnabled()
-                ? new ReaderNavigation.Motion(ReaderNavigation.Tab.SEARCH, false, android.os.SystemClock.uptimeMillis()) : null;
-        switchTab(true, motion);
+        catch (RuntimeException error) {
+            actionFailed(tr("Не удалось добавить книгу в загрузки", "Could not queue the book"), () -> download(entry));
+            return;
+        }
+        inDownloads.add(entry.url());
+        if (adapter != null) adapter.notifyDataSetChanged();
+        if (resultsList != null) resultsList.announceForAccessibility(tr("В загрузках. ", "In downloads. ") + entry.title());
         askDownloadNotifications = true;
         root.post(this::maybeRequestDownloadNotifications);
     }
@@ -1215,12 +1275,17 @@ public class CatalogActivity extends ComponentActivity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 5);
         }
     }
-    private void catalogSettings() {
+    private void catalogSettings() { catalogSettings(null); }
+    private void catalogSettings(String verified) {
         rememberQuery(); rememberScroll();
         List<String> mirrors = Flibusta.mirrors(prefs);
         List<String> labels = new ArrayList<>(); labels.add(tr("Автоматически", "Automatic"));
         String selected = prefs.getString("catalog", "auto");
-        for (String mirror : mirrors) labels.add(mirror.replace("https://", "").replace("/opds", ""));
+        if (verified != null && mirrors.remove(verified)) mirrors.add(0, verified);
+        for (String mirror : mirrors) {
+            String address = mirror.replaceFirst("^https://", "").replaceFirst("/opds$", "");
+            labels.add(mirror.equals(verified) ? address + tr(" · Проверено", " · Verified") : address);
+        }
         labels.add(tr("Добавить зеркало", "Add mirror"));
         if (mirrors.size() > Flibusta.MIRRORS.size()) labels.add(tr("Убрать зеркало", "Remove mirror"));
         int selectedIndex = selected.equals("auto") ? 0 : mirrors.contains(selected) ? mirrors.indexOf(selected) + 1 : -1;
@@ -1244,20 +1309,25 @@ public class CatalogActivity extends ComponentActivity {
         catalogItem = -1; catalogTop = 0;
         if (editions && !query.isBlank()) {
             try { load(Flibusta.searchUrl(base(), query, false), false); }
-            catch (Exception failure) { render(); error(failure); }
+            catch (Exception failure) { render(); searchError(); }
         } else render();
     }
     private void addMirror() {
         EditText address = field("", "https://…/opds"); address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        address.setTag("mirror-address");
         AlertDialog form = new ReaderDialogs(this, theme).setTitle(tr("Новое зеркало", "New mirror"))
                 .setMessage(tr("HTTPS-адрес Флибусты. Можно указать только домен: /opds добавится автоматически.", "Flibusta HTTPS address. The /opds path is added automatically to a bare domain."))
                 .setView(address).setNegativeButton(tr("Отмена", "Cancel"), null).setPositiveButton(tr("Проверить и добавить", "Check & add"), null).show();
         Future<?>[] check = {null};
         form.setOnDismissListener(d -> { if (check[0] != null) check[0].cancel(true); });
+        form.getButton(-1).setTag("mirror-check");
         form.getButton(-1).setOnClickListener(v -> {
             final String url;
             try { url = Flibusta.catalog(address.getText().toString()); }
-            catch (Exception error) { address.setError(error.getMessage()); return; }
+            catch (Exception error) {
+                address.setError(tr("Укажите HTTPS-адрес домена или каталога /opds", "Enter an HTTPS domain or /opds address"));
+                return;
+            }
             Button button = form.getButton(-1); button.setEnabled(false); button.setText(tr("Проверяем…", "Checking…")); address.setError(null);
             check[0] = worker.submit(() -> {
                 try {
@@ -1266,13 +1336,14 @@ public class CatalogActivity extends ComponentActivity {
                         if (isDestroyed() || !form.isShowing()) return;
                         List<String> mirrors = Flibusta.mirrors(prefs); if (!mirrors.contains(url)) mirrors.add(url); mirrors.removeAll(Flibusta.MIRRORS);
                         prefs.edit().putString("catalog.mirrors", String.join("\n", mirrors)).apply();
-                        form.dismiss(); selectSource("auto");
-                        Toast.makeText(this, tr("Зеркало проверено и добавлено", "Mirror verified and added"), Toast.LENGTH_SHORT).show();
+                        form.dismiss();
+                        catalogSettings(url);
                     });
                 } catch (Exception error) { runOnUiThread(() -> {
                     if (isDestroyed() || !form.isShowing()) return;
                     button.setEnabled(true); button.setText(tr("Проверить и добавить", "Check & add"));
-                    address.setError(tr("Каталог недоступен: ", "Catalog unavailable: ") + Objects.toString(error.getMessage(), ""));
+                    address.setError(tr("Не удалось проверить зеркало. Проверьте адрес и повторите.",
+                            "Could not verify the mirror. Check the address and try again."));
                 }); }
             });
         });
@@ -1491,9 +1562,8 @@ public class CatalogActivity extends ComponentActivity {
         if (transfer) {
             updateDownloadProgress(card, job, state, done, total);
         } else {
-            String error = job.optString("error");
             String reason = state.equals("cancelled") ? tr("Отменено", "Cancelled") : state.equals("interrupted")
-                    ? tr("Загрузка прервана", "Download interrupted") : error.isEmpty() ? tr("Не удалось скачать", "Download failed") : error;
+                    ? tr("Загрузка прервана", "Download interrupted") : tr("Не удалось скачать книгу", "Could not download the book");
             String detail = complete ? downloadFacts(format, downloadBytes(done)) : reason;
             if (!complete && done > 0) detail += "\n" + tr("Сохранено ", "Kept ") + downloadBytes(done);
             setDownloadText(card.findViewWithTag("download-status"), detail);
@@ -1601,8 +1671,29 @@ public class CatalogActivity extends ComponentActivity {
         } else setResult(RESULT_OK, new Intent().putExtra(EXTRA_READ_BOOK, id));
         finish();
     }
-    private void command(String action, String id) { try { BookDownloadService.command(this, action, id); } catch (RuntimeException error) { error(error); } }
-    private void error(Throwable error) { new ReaderDialogs(this, theme).setTitle(tr("Не получилось", "Something went wrong")).setMessage(Objects.toString(error.getMessage(), error.toString())).setPositiveButton("OK", null).show(); }
+    private void command(String action, String id) {
+        try { BookDownloadService.command(this, action, id); }
+        catch (RuntimeException error) {
+            String reason = switch (action) {
+                case "cancel" -> tr("Не удалось отменить загрузку", "Could not cancel the download");
+                case "delete" -> tr("Не удалось убрать загрузку", "Could not remove the download");
+                default -> tr("Не удалось начать загрузку", "Could not start the download");
+            };
+            actionFailed(reason, () -> command(action, id));
+        }
+    }
+    private void actionFailed(String reason, Runnable retry) {
+        actionError.removeAllViews();
+        TextView message = text(reason, 14, theme.error());
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        actionError.addView(message, weight());
+        space(actionError);
+        actionError.addView(textAction(tr("Повторить", "Retry"), "refresh", () -> {
+            actionError.setVisibility(View.GONE);
+            retry.run();
+        }));
+        actionError.setVisibility(View.VISIBLE);
+    }
     private TextView loadingCaption(String message) {
         TextView label = text(message, 14, theme.muted());
         label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);

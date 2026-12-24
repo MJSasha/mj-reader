@@ -116,7 +116,8 @@ public class BookDownloadService extends Service {
     private void reportCommandError(Exception error) {
         android.util.Log.e("MJDownload", "Download command", error);
         new Handler(Looper.getMainLooper()).post(() -> android.widget.Toast.makeText(this,
-                Objects.toString(error.getMessage(), error.toString()), android.widget.Toast.LENGTH_LONG).show());
+                tr(this, "Не удалось изменить загрузку. Повторите действие в каталоге.",
+                        "Could not update the download. Try again in the catalog."), android.widget.Toast.LENGTH_LONG).show());
     }
     private void download(String id, Transfer transfer) {
         try {

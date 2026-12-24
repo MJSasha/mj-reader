@@ -73,6 +73,15 @@ original text or reset identity just because better metadata became available.
 ## UI and window changes
 
 The UI is composed programmatically. Library rows are virtualized with `ListView`.
+Local thumbnails decode on the book worker. Concurrent requests by book ID share the result
+through weak references and a 24-entry cache. Generated posters draw their title only in
+the caption. A saved chapter word count allows the resume card to show a personalized
+estimate without tokenizing the book on the UI thread.
+
+`LibraryNotice` overlays the list using its navigation inset. Moving a book only sets
+`deleted.<id>`. The latest pending ID and elapsed-realtime deadline survive library
+rebuilds and Activity recreation. Undo and Restore clear that flag. Only the separate
+permanent deletion confirmation invokes `Books.deletePermanently`.
 On a cold launcher start with motion enabled, the system splash hands off to the matching graphite
 backdrop. `StartupBanner` runs one 700 ms orbit in which two light arcs and particles frame the
 assembling pages. The ready library draws underneath. A 400 ms light sweep and slight emblem
@@ -84,7 +93,9 @@ At 600 dp width and 320 dp height, the top-level shell places a rail beside the 
 and content. Library and OPDS column counts use the space available beside the rail.
 The keyboard hides either navigation variant. Library search and sorting stay above the scrolling
 continue-reading card, shelf, and Open Library recommendations. Shelves owns the reading states,
-collections, and Trash. Downloads is a top-level destination. Returning from it preserves the
+collections, and Trash. The search toolbar opens the same grid preference and three
+sort choices as Library settings in a single sheet. Downloads is a top-level destination.
+Queuing an OPDS result keeps the page open and turns its action into a shortcut to Downloads. Returning from it preserves the
 active discovery or OPDS session. On short, wide windows, RSVP places the word and playback controls side by side.
 Columns depend on window width and font scale. Paged reading uses one page on phones
 and two pages from 640 dp of available reader width (more for large system fonts).

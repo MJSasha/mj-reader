@@ -15,6 +15,8 @@ import java.util.function.BiConsumer;
 
 /** Branded dialogs built from native views with the same color tokens as the reader. */
 final class ReaderDialogs {
+    private static final android.view.animation.PathInterpolator EASE_OUT =
+            new android.view.animation.PathInterpolator(.23f, 1, .32f, 1);
     private final Context context;
     private final ReaderOptions theme;
     private String title, subtitle, message;
@@ -26,7 +28,7 @@ final class ReaderDialogs {
     private DialogInterface.OnClickListener itemClick;
     private BiConsumer<Integer, PointF> itemOriginClick;
     private int selectedItem = -1;
-    private boolean dismissible = true, prominentAction, pinnedActions, centered, undimmed;
+    private boolean dismissible = true, explicitCancel, prominentAction, pinnedActions, centered, undimmed;
     private DialogInterface.OnMultiChoiceClickListener multiClick;
     private final Map<Integer, String> labels = new LinkedHashMap<>();
     private final Map<Integer, DialogInterface.OnClickListener> actions = new LinkedHashMap<>();
@@ -55,6 +57,7 @@ final class ReaderDialogs {
     }
     ReaderDialogs setItemIcons(String[] icons) { itemIcons = icons.clone(); return this; }
     ReaderDialogs setDismissible(boolean value) { dismissible = value; return this; }
+    ReaderDialogs withExplicitCancel() { explicitCancel = true; return this; }
     ReaderDialogs setProminentAction() { prominentAction = true; return this; }
     ReaderDialogs pinActions() { pinnedActions = true; return this; }
     ReaderDialogs centered() { centered = true; return this; }
@@ -95,8 +98,7 @@ final class ReaderDialogs {
                 page.setPadding(dp(inset), dp(bottomSheet ? 10 : 12), dp(inset), dp(16));
                 GradientDrawable panel = bottomSheet ? sheetSurface()
                         : shape(backdrop == null ? theme.surfaceHigh() : theme.surface(), backdrop == null ? 28 : 24);
-                if (bottomSheet) addSheetHandle(page);
-                else if (backdrop != null) panel.setStroke(dp(1), sheetOutline());
+                if (backdrop != null) panel.setStroke(dp(1), sheetOutline());
                 page.setBackground(panel);
                 LinearLayout header = new LinearLayout(context);
                 header.setGravity(Gravity.CENTER_VERTICAL); header.setBaselineAligned(false);
@@ -115,7 +117,7 @@ final class ReaderDialogs {
                 } else header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
                 header.addView(new View(context), new LinearLayout.LayoutParams(dp(8), 1));
                 // Only dismiss-only actions move to the header; saving/deleting stays explicit.
-                int closeAction = labels.containsKey(-2) && actions.get(-2) == null && dismissLabel(labels.get(-2)) ? -2
+                int closeAction = !explicitCancel && labels.containsKey(-2) && actions.get(-2) == null && dismissLabel(labels.get(-2)) ? -2
                         : labels.size() == 1 && actions.get(-1) == null && "OK".equalsIgnoreCase(labels.get(-1)) ? -1 : 0;
                 String closeLabel = closeAction == 0
                         ? (context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru") ? "Закрыть" : "Close")
@@ -212,7 +214,13 @@ final class ReaderDialogs {
                     button.setGravity(Gravity.CENTER);
                     button.setCompoundDrawablesRelative(null, null, null, null);
                     float density = context.getResources().getDisplayMetrics().density;
-                    if (id == -1 && prominentAction) {
+                    if (id == -2 && explicitCancel) {
+                        button.setTextColor(theme.onSelection());
+                        button.setBackground(theme.tonalFeedback(shape(theme.selection(), 14), density));
+                        button.setFocusedByDefault(true);
+                        button.setFocusableInTouchMode(true);
+                        button.requestFocus();
+                    } else if (id == -1 && prominentAction) {
                         button.setTextColor(theme.onAccent());
                         button.setBackground(theme.feedback(shape(theme.accent(), 24), density));
                     } else {
@@ -269,7 +277,7 @@ final class ReaderDialogs {
                     setContentView(overlay);
                     if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
                         page.setAlpha(0); page.setTranslationY(dp(8));
-                        page.animate().alpha(1).translationY(0).setDuration(160).start();
+                        page.animate().alpha(1).translationY(0).setDuration(160).setInterpolator(EASE_OUT).start();
                     }
                 }
                 Window window = getWindow();
@@ -316,21 +324,11 @@ final class ReaderDialogs {
         return surface;
     }
     private int sheetOutline() { return (theme.outline() & 0x00ffffff) | 0x66000000; }
-    void addSheetHandle(LinearLayout panel) {
-        View handle = new View(context);
-        handle.setTag("sheet-handle");
-        handle.setBackground(shape(theme.muted(), 2));
-        handle.setAlpha(.5f);
-        LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(dp(32), dp(4));
-        grip.gravity = Gravity.CENTER_HORIZONTAL;
-        panel.addView(handle, grip);
-        gap(panel, 12);
-    }
     void animateSheet(View panel) {
         if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
         panel.setTranslationY(dp(32));
         panel.animate().translationY(0).setDuration(200)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+                .setInterpolator(EASE_OUT).start();
     }
     void configureSheet(Window window, View panel, int height, boolean edgeToEdge) {
         window.setLayout(context.getResources().getConfiguration().screenWidthDp >= 600 ? dp(560) : -1, height);

@@ -12,7 +12,6 @@ import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
-import android.graphics.Typeface;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -29,7 +28,6 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 import dev.mjbase.foundation.MjDimensions;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -155,18 +153,6 @@ final class ReaderNavigation {
         border.setLayerGravity(0, Gravity.END | Gravity.FILL_VERTICAL);
         rail.setBackground(border);
         boolean compact = context.getResources().getConfiguration().screenHeightDp < 480;
-        if (!compact) {
-            TextView mark = new TextView(context);
-            mark.setText("MJ");
-            mark.setTextSize(26);
-            mark.setTypeface(Typeface.DEFAULT_BOLD);
-            mark.setTextColor(theme.brand());
-            mark.setGravity(Gravity.CENTER);
-            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            var markParams = new LinearLayout.LayoutParams(-1, -2);
-            markParams.bottomMargin = dp(context, 26);
-            rail.addView(mark, markParams);
-        }
         for (Tab tab : Tab.values()) {
             if (tab == Tab.SETTINGS) rail.addView(new View(context), new LinearLayout.LayoutParams(1, 0, 1));
             int target = dp(context, MjDimensions.MIN_TOUCH_TARGET_DP);
