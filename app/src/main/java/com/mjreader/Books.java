@@ -109,11 +109,22 @@ final class Books {
     }
     Book importBook(File file) throws Exception {
         try (InputStream input = new FileInputStream(file)) {
-            return importBook(file.getName(), read(input, 32_000_000));
+            byte[] bytes = read(input, 32_000_000);
+            String name = file.getName().toLowerCase(Locale.ROOT);
+            if (name.endsWith(".txt")) {
+                String prefix = decode(Arrays.copyOf(bytes, Math.min(bytes.length, 4096)));
+                if (java.util.regex.Pattern.compile("(?i)<(?:!doctype\\s+html|html|head|body|fictionbook)\\b").matcher(prefix).find()
+                        || bytes.length >= 2 && bytes[0] == 'P' && bytes[1] == 'K')
+                    throw new IOException("Expected a plain text book");
+            }
+            return importBook(file.getName(), bytes, null, true);
         }
     }
     private Book importBook(String name, byte[] bytes) throws Exception { return importBook(name, bytes, null); }
     private Book importBook(String name, byte[] bytes, String expectedId) throws Exception {
+        return importBook(name, bytes, expectedId, false);
+    }
+    private Book importBook(String name, byte[] bytes, String expectedId, boolean direct) throws Exception {
         synchronized (IMPORT_LOCK) {
         String title = name.replaceFirst("(?i)\\.(epub|txt|fb2(?:\\.zip)?)$", "");
         String author = "";
@@ -138,6 +149,7 @@ final class Books {
                 }
             }
             if (!entries.containsKey("META-INF/container.xml")) {
+                if (direct && !fb2) throw new IOException("Expected EPUB");
                 List<byte[]> candidates = new ArrayList<>();
                 for (var entry : entries.entrySet())
                     if (entry.getKey().toLowerCase(Locale.ROOT).endsWith(".fb2")) candidates.add(entry.getValue());

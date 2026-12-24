@@ -18,7 +18,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import org.json.*;
 
 public class ReaderSmokeTest extends Instrumentation {
-    private String updateFixture;
+    private String updateFixture, searchMode;
     private volatile boolean watchStartup;
     private volatile java.util.concurrent.CountDownLatch holdLibrary;
     private android.animation.ValueAnimator startupReveal;
@@ -26,6 +26,7 @@ public class ReaderSmokeTest extends Instrumentation {
     private boolean updatesOnly, visualOnly, sampleOnly, readerOnly, benchmarkOnly, catalogOnly, liveCatalog, adaptiveOnly, motionOnly, showcaseOnly;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        searchMode = arguments == null ? null : arguments.getString("search");
         showcaseOnly = arguments != null && arguments.getString("showcase", "false").equals("true");
         captureReaderPanel = arguments != null && arguments.getString("readerPanel", "false").equals("true");
         navigationOnly = arguments != null && arguments.getString("navigation", "false").equals("true");
@@ -48,6 +49,12 @@ public class ReaderSmokeTest extends Instrumentation {
             Context context = getTargetContext();
             AppUpdates.prefs(context).edit().putBoolean("automatic", false).commit();
             seedDiscovery(context);
+            if (searchMode != null) {
+                new CatalogCheck(this).run(false, searchMode);
+                result.putString("stream", "PASS: unified Russian search, grouping, partial results, exact file selection and inline import\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (navigationOnly) {
                 MainActivity home = startStableMain(context);
                 try { swipeNavigationCheck(home); }
@@ -621,6 +628,14 @@ public class ReaderSmokeTest extends Instrumentation {
             search = openSearchTab(home);
             CatalogActivity first = search;
             awaitText(first, "Find books");
+            EditText draft = (EditText) field(first, "input");
+            if (draft.length() > 0) {
+                if (!draft.getText().toString().equals("A draft from Search"))
+                    throw new AssertionError("Unexpected discovery draft after swipe");
+                click(first, "Clear search");
+                runOnMainSync(() -> invoke(first, "hideKeyboard"));
+                awaitDestination(first, ReaderNavigation.Tab.SEARCH);
+            }
             awaitText(first, "The Time Machine");
             recommendationCarouselCheck(first);
             runOnMainSync(() -> {
@@ -628,7 +643,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 setField(first, "workDetail", new OpenLibrary.Detail("A journey through time.", "Science fiction"));
                 invoke(first, "render");
             });
-            awaitText(first, "Find a file in OPDS");
+            awaitText(first, "Choose edition");
             runOnMainSync(() -> {
                 String epub = "https://example.test/book.epub", fb2 = "https://example.test/book.fb2";
                 var item = new Flibusta.Entry("The Time Machine", "H. G. Wells", "", epub, "epub", true,
@@ -637,7 +652,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 if (matched.size() != 1 || !matched.get(0).format().equals("fb2") || !matched.get(0).url().equals(fb2)
                         || !matched.get(0).alternatives().isEmpty())
                     throw new AssertionError("Selected edition must use exactly its matching acquisition link");
-                invoke(first, "openOpds", new Class[]{boolean.class}, false);
+                invoke(first, "browse");
                 ((EditText) field(first, "input")).setText("  Saved draft ");
                 var entries = (java.util.List<Flibusta.Entry>) field(first, "entries");
                 entries.add(new Flibusta.Entry("Saved result", "MJReader", "", "https://example.test/book.epub", "epub", true));
@@ -708,7 +723,7 @@ public class ReaderSmokeTest extends Instrumentation {
             }
             if (recommendations != 6)
                 throw new AssertionError("Expected six books after the featured book, found " + recommendations);
-            if (find(root, "Search options") != null || find(root, "Open OPDS catalog") == null)
+            if (find(root, "Search options") != null || find(root, "Browse catalog") == null)
                 throw new AssertionError("Discovery must open OPDS through the dedicated action");
             int[] position = new int[2];
             carousel.getLocationOnScreen(position);

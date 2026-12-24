@@ -25,10 +25,11 @@ skeleton. Application code lives in the `:app` Gradle module.
 | `ReaderNavigation` | Top-level destination dock and tablet rail, reader action styling | IME hides destination navigation; scroll clearance belongs to the dock |
 | `ReaderSpotlight` | Blurred viewport and sharp source sentence behind footnotes | In-memory snapshot capped at 4M pixels; API 31 blur, filtered fallback on older Android |
 | `ReaderDialogs` / `ReaderIcon` | Branded native menus and vector-drawn symbols | Scrolling actions, keyboard and accessibility |
-| `CatalogActivity` | Query, tabs, results, pagination, download status | No duplicate page loads; stale request generations ignored |
+| `CatalogActivity` | Query, tabs, work, editions and transfer status | Restores route, list key, offset and keyboard focus |
+| `CatalogSearch` / `EditionSearch` | Concurrent provider requests, ranking, work, edition and file identity | Main thread owns cursors and publishes snapshots. Grouping runs on a worker |
 | `Flibusta` | HTTPS, OPDS, known/custom mirrors, bounded retries | Atom/XML validation; no HTML scraping or browser execution |
 | `OpenLibrary` | Recommendations, search and work metadata | Fixed HTTPS endpoints, bounded JSON, cached feeds, no acquisition URLs |
-| `BookDownloads` | Atomic transfer records | One lock for record updates; SHA-256 URL identity |
+| `BookDownloads` | Atomic transfer records | One lock for record updates, SHA-256 of URL with edition and format on conflict |
 | `AppUpdates` / `UpdateActivity` / `ReaderUpdatePage` | GitHub releases, APK validation and the shared MJ Base updates page | Android DownloadManager persists transfers; Package Installer requires user confirmation |
 | `BookDownloadService` | Serial background downloads and import | Foreground data-sync service; cancel closes the connection |
 
@@ -36,11 +37,13 @@ skeleton. Application code lives in the `:app` Gradle module.
 
 ```mermaid
 flowchart LR
-    Discovery[Open Library metadata] --> Work[Work details]
-    Work --> OPDS
+    Discovery[Open Library metadata] --> Search[CatalogSearch]
+    OPDS[HTTPS OPDS] --> Search
+    Search --> Catalog[CatalogActivity]
+    Catalog --> Work[Work details]
+    Work --> Editions[Editions]
     File[Android file picker] --> Books[Books: import and validate]
-    OPDS[HTTPS OPDS] --> Catalog[CatalogActivity]
-    Catalog --> Service[BookDownloadService]
+    Editions -->|Chosen format| Service[BookDownloadService]
     Service --> Books
     Books --> Store[(Private book JSON)]
     Store --> Main[MainActivity]
@@ -95,7 +98,7 @@ The keyboard hides either navigation variant. Library search and sorting stay ab
 continue-reading card, shelf, and Open Library recommendations. Shelves owns the reading states,
 collections, and Trash. The search toolbar opens the same grid preference and three
 sort choices as Library settings in a single sheet. Downloads is a top-level destination.
-Queuing an OPDS result keeps the page open and turns its action into a shortcut to Downloads. Returning from it preserves the
+Choosing a format shows transfer status beside the edition and a shortcut to Downloads. Returning preserves the
 active discovery or OPDS session. On short, wide windows, RSVP places the word and playback controls side by side.
 Columns depend on window width and font scale. Paged reading uses one page on phones
 and two pages from 640 dp of available reader width (more for large system fonts).
@@ -122,11 +125,20 @@ the override to restore shared values. Global settings provide the Updates entry
 Catalog reads use HTTPS with certificate verification. OPDS input is bounded and parsed
 using the shared XML protections. Only explicit EPUB/FB2/TXT acquisition links can be downloaded.
 The parser never executes a catalog page or book script.
-File search from a work card uses the displayed title, the original title, and
-edition titles linked to that work in Open Library. It queries up to five distinct
-titles and merges downloadable OPDS results whose title and author match the work.
-The existing language and format filters apply to the merged results. Editing the
-query starts a regular title search within the editions screen.
+A submitted title, author or ISBN starts the configured OPDS and Open Library lookups
+independently. A Cyrillic query prioritizes Russian. Enter submits immediately. Typing
+waits 400 ms from the second character and respects IME composition. The shared
+Open Library request gate spaces network starts by at least 1.1 s.
+Each result page and selected work has a 20 s scheduling budget. The retained session
+owns request handles, separate continuations, failed operations and a generation for
+background grouping. First pages refresh on return after five minutes. Failed refreshes
+keep the previous page and report its age. Changing the catalog invalidates OPDS links.
+
+A work can come from either provider. A known author feed or a confirmed author plus
+the remaining title can refine the query. Up to five distinct titles from the selected
+work and its linked translations supply further OPDS matches. Unattributed copies stay
+separate. Compatible source records, ISBNs and shared acquisition links group formats
+under an edition. Conflicting language, translator, publisher or year keep editions apart.
 OPDS thumbnail and cover links are fetched on a separate background worker. Image bytes,
 decoded dimensions and the thumbnail memory cache are bounded.
 
@@ -135,16 +147,12 @@ mirror a 600 ms head start, then race at most two requests; the first valid feed
 A 20-second scheduling budget bounds three retry rounds. Cancellation disconnects active
 connections, freeing the catalog worker for a new search. Eight feeds are cached for 20 seconds
 by exact URL. Permanent HTTP/XML errors do not retry the same mirror.
-An initial search in Books mode also checks authors concurrently. A matching book feed keeps
-its original ordering and pagination. Author matches provide the result if the book feed is empty
-or fails. Pagination and the Authors scope read only their respective feed.
-Live availability is not guaranteed by a successful previous check.
+The separate Browse route keeps the feed's original ordering and paging.
 
-Downloads are serialized, capped at 32 MB and persisted. The download action starts the foreground
-service while the catalog is visible. On Android 13+, search can ask once for the optional
-notification permission after enqueueing and while it has focus. Tapping the progress notification opens
-Downloads. The service tries the
-advertised formats in preference order, with ready-made FB2 first for Flibusta acquisition links.
+Downloads are serialized, capped at 32 MB and persisted. Even a single file requires
+a format choice. Search starts a foreground service for that exact URL, edition and format.
+The same job supplies inline status and Downloads. Notification permission is optional.
+Only older automatic jobs can fall back to another advertised format.
 Up to three attempts per format recover transient network errors and truncated streams. In automatic
 mode only the built-in Flibusta hosts share Flibusta book paths. A partial file can resume from the
 same final URL with a strong ETag and an exact Content-Range. An ordinary full response replaces it,

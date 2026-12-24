@@ -27,22 +27,20 @@ public class BookDownloadService extends Service {
         context.startForegroundService(new Intent(context, BookDownloadService.class).setAction(action).putExtra("id", id));
     }
     static void enqueue(Context context, Flibusta.Entry entry) {
-        ArrayList<String> urls = new ArrayList<>(), formats = new ArrayList<>();
-        long length = (long) entry.title().length() + entry.author().length() + entry.url().length();
-        for (Flibusta.Acquisition alternative : entry.alternatives()) {
-            length += alternative.url().length() + alternative.format().length();
-            urls.add(alternative.url()); formats.add(alternative.format());
-        }
+        if (!entry.alternatives().isEmpty()) throw new IllegalArgumentException("Select one file");
+        String edition = BookDownloads.edition(entry.details());
+        long length = (long) entry.title().length() + entry.author().length() + entry.url().length() + edition.length();
         if (length > 32000) throw new IllegalArgumentException("Слишком большая запись каталога / Catalog entry too large");
         context.startForegroundService(new Intent(context, BookDownloadService.class).setAction("enqueue")
-                .putExtra("title", entry.title()).putExtra("author", entry.author())
-                .putExtra("url", entry.url()).putExtra("format", entry.format())
-                .putStringArrayListExtra("urls", urls).putStringArrayListExtra("formats", formats));
+                .putExtra("edition", edition).putExtra("title", entry.title()).putExtra("author", entry.author())
+                .putExtra("url", entry.url()).putExtra("format", entry.format()));
     }
     private static Flibusta.Entry entry(Intent intent) {
         ArrayList<String> urls = intent.getStringArrayListExtra("urls"), formats = intent.getStringArrayListExtra("formats");
         List<Flibusta.Acquisition> alternatives = new ArrayList<>();
-        for (int i = 0; i < urls.size(); i++) alternatives.add(new Flibusta.Acquisition(urls.get(i), formats.get(i)));
+        // Redelivered intents from the previous automatic queue can still contain alternatives.
+        if (urls != null && formats != null && !intent.hasExtra("edition"))
+            for (int i = 0; i < urls.size(); i++) alternatives.add(new Flibusta.Acquisition(urls.get(i), formats.get(i)));
         return new Flibusta.Entry(intent.getStringExtra("title"), intent.getStringExtra("author"), "",
                 intent.getStringExtra("url"), intent.getStringExtra("format"), true, alternatives);
     }
@@ -74,17 +72,18 @@ public class BookDownloadService extends Service {
             worker.execute(() -> stopSelf(startId)); return;
         }
         Flibusta.Entry entry;
+        String edition = intent.getStringExtra("edition");
         String id;
         try {
             entry = "enqueue".equals(action) ? entry(intent) : null;
-            id = entry == null ? intent.getStringExtra("id") : BookDownloads.create(this, entry);
+            id = entry == null ? intent.getStringExtra("id") : BookDownloads.create(this, entry, false, edition);
             BookDownloads.dir(this, id);
             if ("recover".equals(action) && (active.containsKey(id) || !BookDownloads.pending(BookDownloads.get(this, id).optString("state")))) {
                 worker.execute(() -> stopSelf(startId));
                 return;
             }
         } catch (Exception error) {
-            reportCommandError(error);
+            reportCommandError(intent);
             worker.execute(() -> stopSelf(startId));
             return;
         }
@@ -105,19 +104,18 @@ public class BookDownloadService extends Service {
                 try {
                     if (closing) transfer.cancel();
                     // A pending Remove command can have deleted the prepared record.
-                    if (entry != null && !transfer.cancelled) BookDownloads.create(this, entry, true);
+                    if (entry != null && !transfer.cancelled) BookDownloads.create(this, entry, true, edition);
                     download(id, transfer);
-                } catch (Exception error) { reportCommandError(error); }
+                } catch (Exception error) { reportCommandError(intent); }
                 finally { active.remove(id, transfer); stopSelf(startId); }
             });
             else worker.execute(() -> stopSelf(startId));
         }
     }
-    private void reportCommandError(Exception error) {
-        android.util.Log.e("MJDownload", "Download command", error);
-        new Handler(Looper.getMainLooper()).post(() -> android.widget.Toast.makeText(this,
-                tr(this, "Не удалось изменить загрузку. Повторите действие в каталоге.",
-                        "Could not update the download. Try again in the catalog."), android.widget.Toast.LENGTH_LONG).show());
+    private void reportCommandError(Intent intent) {
+        sendBroadcast(new Intent(getPackageName() + ".DOWNLOAD_ERROR").setPackage(getPackageName())
+                .putExtra("url", intent.getStringExtra("url")).putExtra("command", intent.getAction())
+                .putExtra("id", intent.getStringExtra("id")));
     }
     private void download(String id, Transfer transfer) {
         try {
@@ -144,13 +142,22 @@ public class BookDownloadService extends Service {
                     } else {
                         job.put("done", part.length());
                     }
+                    String reason = reason(error, job);
                     job.put("state", transfer.cancelled || closing ? "cancelled" : "error")
-                            .put("retryAttempt", 0).put("rate", 0).put("error", Objects.toString(error.getMessage(), error.toString()));
+                            .put("retryAttempt", 0).put("rate", 0).put("error", reason);
                     BookDownloads.save(this, job);
                 }
             }
             catch (Exception ignored) { android.util.Log.e("MJDownload", "Save download error", error); }
         }
+    }
+
+    private static String reason(Exception error, JSONObject job) {
+        String message = Objects.toString(error.getMessage(), "");
+        if (message.contains("32 MB") || message.contains("size limit")) return "size";
+        if (message.contains("ENOSPC") || message.contains("Not enough space")) return "space";
+        if (error instanceof WebPageResponse || "importing".equals(job.optString("state"))) return "file";
+        return "network";
     }
 
     private void importDownload(JSONObject job, File directory, Transfer transfer) throws Exception {
@@ -176,7 +183,7 @@ public class BookDownloadService extends Service {
             transfer.check();
             String format = link.format();
             if (!Set.of("epub", "fb2", "txt").contains(format)) throw new IOException("Unsupported format");
-            job.put("state", "downloading").put("downloadFormat", format).put("error", "").put("retryAttempt", 0).put("rate", 0).put("done", 0).put("total", -1);
+            job.put("state", "downloading").put("downloadUrl", link.url()).put("downloadFormat", format).put("error", "").put("retryAttempt", 0).put("rate", 0).put("done", 0).put("total", -1);
             BookDownloads.save(this, job);
             File temporary;
             try { temporary = transferFile(job, directory, transfer, link.url()); }
@@ -243,7 +250,7 @@ public class BookDownloadService extends Service {
                 String expectedRange = "bytes " + offset + "-" + (total - 1) + "/" + total;
                 if (append && (!resumable || !source.equals(connection.getURL().toString())
                         || !expectedRange.equals(connection.getHeaderField("Content-Range"))
-                        || length >= 0 && length != total - offset || etag != null && !validator.equals(etag)))
+                        || length >= 0 && length != total - offset || !validator.equals(etag)))
                     throw new InvalidRange();
                 if (total > Flibusta.BOOK_LIMIT) throw new IOException("Книга больше 32 МБ / Book exceeds 32 MB");
                 String mime = Objects.toString(connection.getContentType(), "").toLowerCase(Locale.ROOT);

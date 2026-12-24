@@ -12,8 +12,15 @@ final class Flibusta {
     static final String DEFAULT = "https://flibusta.site/opds";
     static final int BOOK_LIMIT = 32_000_000;
     static final List<String> MIRRORS = Arrays.asList(DEFAULT, "https://www.flibusta.site/opds", "https://flibusta.is/opds");
-    record Details(String language, String publisher, String issued, String identifier, List<String> genres, String size, long downloads) {}
-    record Acquisition(String url, String format) {}
+    record Details(String language, String publisher, String issued, String identifier, List<String> genres, String size, long downloads,
+                   String source, String recordId, String translator, long bytes) {
+        Details(String language, String publisher, String issued, String identifier, List<String> genres, String size, long downloads) {
+            this(language, publisher, issued, identifier, genres, size, downloads, "", "", "", -1);
+        }
+    }
+    record Acquisition(String url, String format, long bytes) {
+        Acquisition(String url, String format) { this(url, format, -1); }
+    }
     record Entry(String title, String author, String summary, String url, String format, boolean book, Details details,
                  List<Acquisition> alternatives, String cover) {
         Entry(String title, String author, String summary, String url, String format, boolean book, Details details,
@@ -28,6 +35,15 @@ final class Flibusta {
         }
         Entry(String title, String author, String summary, String url, String format, boolean book, Details details) {
             this(title, author, summary, url, format, book, details, List.of());
+        }
+        List<Acquisition> files() {
+            List<Acquisition> files = new ArrayList<>();
+            if (!format.isEmpty() && !url.isEmpty()) files.add(new Acquisition(url, format, details.bytes()));
+            files.addAll(alternatives);
+            return files;
+        }
+        Entry only(Acquisition file) {
+            return new Entry(title, author, summary, file.url(), file.format(), true, details, List.of(), cover);
         }
         String description() {
             return summary.replaceAll("(?im)^[ \\t]*(?:Формат|Format|Язык|Language|Размер|Size|Скачиваний|Скачано|Downloads|Download count)[ \\t]*:[^\\r\\n]*(?:\\r?\\n|$)", "").trim();
@@ -202,7 +218,9 @@ final class Flibusta {
             if (summary.length() > 16000) summary = summary.substring(0, 16000) + "…";
             List<String> names = new ArrayList<>(); for (Element person : children(node, "author")) names.add(text(person, "name"));
             author = String.join(", ", names);
-            Map<String, Acquisition> acquisitions = new HashMap<>();
+            // Titles and authors can become navigation state. Ignore pathological metadata.
+            if (title.length() > 2048 || author.length() > 2048) continue;
+            Map<String, Acquisition> acquisitions = new LinkedHashMap<>();
             String navigation = "", image = "", thumbnail = ""; boolean book = false;
             for (Element link : children(node, "link")) {
                 String type = link.getAttribute("type").split(";", 2)[0].trim().toLowerCase(Locale.ROOT), rel = link.getAttribute("rel");
@@ -222,7 +240,10 @@ final class Flibusta {
                     };
                     if (format.isEmpty()) continue;
                     String url = feedLink(base, link.getAttribute("href"));
-                    if (!url.isEmpty()) acquisitions.put(format, new Acquisition(url, format));
+                    long length = -1;
+                    try { length = Long.parseLong(link.getAttribute("length")); }
+                    catch (NumberFormatException ignored) { }
+                    if (!url.isEmpty()) acquisitions.putIfAbsent(format + "\n" + url, new Acquisition(url, format, length));
                 } else if (type.equals("application/atom+xml") && navigation.isEmpty() && !rel.equals("alternate") && !rel.equals("related"))
                     navigation = feedLink(base, link.getAttribute("href"));
             }
@@ -241,13 +262,28 @@ final class Flibusta {
                 try { downloads = Long.parseLong(count.replaceAll("[ \\u00a0\\u202f]", "")); }
                 catch (NumberFormatException ignored) { }
             }
-            Details details = new Details(language, dcText(node, "publisher"), issued, dcText(node, "identifier"),
-                    List.copyOf(genres), summaryValue(summary, "Размер|Size"), downloads);
+            String translator = summaryValue(summary, "Переводчик|Перевод|Translator|Translated by");
+            for (Element contributor : children(node, "contributor")) {
+                String role = contributor.getAttribute("role");
+                if (role.isEmpty()) role = contributor.getAttributeNS("http://www.idpf.org/2007/opf", "role");
+                if (role.equals("trl") || role.equalsIgnoreCase("translator")) translator = text(contributor, "name");
+            }
+            String source = new URL(base).getAuthority().toLowerCase(Locale.ROOT);
+            if (MIRRORS.contains("https://" + source + "/opds")) source = "flibusta.site";
+            String identifier = dcText(node, "identifier");
+            for (Node child = node.getFirstChild(); child != null; child = child.getNextSibling())
+                if (child instanceof Element field && "identifier".equals(field.getLocalName())
+                        && !EditionSearch.isbn(field.getTextContent()).isEmpty()) identifier = field.getTextContent().trim();
+            Details details = new Details(language, dcText(node, "publisher"), issued, identifier,
+                    List.copyOf(genres), summaryValue(summary, "Размер|Size"), downloads, source, text(node, "id"), translator, -1);
             List<Acquisition> links = new ArrayList<>();
             String cover = thumbnail.isEmpty() ? image : thumbnail;
-            for (String format : List.of("epub", "fb2", "txt")) if (acquisitions.containsKey(format)) links.add(acquisitions.get(format));
+            for (String format : List.of("epub", "fb2", "txt"))
+                for (Acquisition file : acquisitions.values()) if (format.equals(file.format())) links.add(file);
             if (!links.isEmpty()) {
                 Acquisition primary = links.remove(0);
+                details = new Details(language, details.publisher(), issued, identifier, details.genres(), details.size(),
+                        downloads, source, details.recordId(), translator, primary.bytes());
                 entries.add(new Entry(title, author, summary, primary.url(), primary.format(), true, details, List.copyOf(links), cover));
             } else if (book) entries.add(new Entry(title, author, summary, "", "", true, details, List.of(), cover));
             else if (!navigation.isEmpty()) entries.add(new Entry(title, author, summary, navigation, "", false, details));
@@ -298,6 +334,7 @@ final class Flibusta {
     static String resolve(String base, String path) throws IOException {
         path = path.trim();
         if (path.isEmpty()) return "";
+        if (path.length() > 8192) return "";
         URL source = new URL(base);
         URL target = new URL(source, path.startsWith("?") ? source.getPath() + path : path);
         if (target.getProtocol().equals("http") && target.getUserInfo() == null && target.getHost().equalsIgnoreCase(source.getHost()))

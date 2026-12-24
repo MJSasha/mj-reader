@@ -38,7 +38,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - List named collections directly inside Shelves. Show shelf and collection icons at the start of rows and selection marks at the end. Let readers choose a collection icon when creating it or from the Shelves actions for the active collection. The book menu opens a checkbox list with immediate saves. Keep infrequent book maintenance under Manage book. The permanent deletion sheet names the book, progress, bookmarks and quotes. Cancel, Close and system Back all preserve the book.
 
 - Keep Home focused on the resume card and a short book preview. My library contains shelf search, status categories and named collections. Downloads is a top-level destination.
-- Keep one search field and a search options menu for author-only search, catalog browsing and mirrors. Result rows show an OPDS thumbnail, title, author and a separate Download action when supported. The row opens details and file facts. The details dialog keeps Download visible beneath the scrolling metadata. Completed downloads hide transfer meters.
+- Keep a single title, author or ISBN field with Books and Authors tabs. Result rows open work details. Offer Choose edition even for one file. Keep formats in the same edition row, stacking them on narrow screens. Replace the buttons with transfer status and then Read or Restore. Keep the language choice explicit.
 - Short landscape windows use the side rail when the width is at least 600 dp and the height is at least 320 dp. Below 480 dp the rail uses compact spacing and omits the wordmark.
 - The chapter header opens contents and keeps the chevron next to its text. Distinct chapters appear under the book title. When the book and chapter titles match, large fonts can wrap the single title to two lines. The scroll reader aligns progress to the start. In both reading layouts, bookmark and RSVP use adjacent 48 dp icon targets in the same row as progress. Quick day/night switching lives in the reading menu. The Settings destination and every gear use the same Material Settings vector as MJWatch.
 
@@ -70,7 +70,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 
 ## Navigation and reading, 0.9.0
 
-- The OPDS search field uses a rounded outline, a leading search icon, clear and submit actions. Title and author are explicit choices. Preserve the draft and result position when switching destinations. Show Retry with any existing results when a request fails.
+- The OPDS search field uses a rounded outline, a leading search icon, clear and submit actions. Books and Authors switch the result list. Preserve the draft and result position when switching destinations. Show Retry with any existing results when a request fails.
 - At regular heights the reader's footer labels Chapters, Bookmark, Theme and RSVP using the same icon-over-label arrangement as the bottom navigation. The short-window footer keeps its compact arrows and progress.
 - The bundled Roboto face is shared by scroll layouts, page/spread layouts, quick previews and RSVP when selected. Its OFL notice is included with the app.
 
@@ -120,7 +120,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 ## Library, catalog and reading refinements
 
 - The dock and reading footer use a solid surface. The selected destination uses a tonal fill. The reading progress action has a trailing chevron and retains its full accessible description in short windows.
-- Catalog results lead with the title, with the author and any supplied genre underneath. A tonal Download button remains directly available. The search scopes sit immediately below the search field and Browse catalog is spaced separately.
+- Catalog results lead with the title, with the author and any supplied genre underneath. Show edition availability below the author. Keep weaker matches separate. The result tabs sit immediately below the field and Browse catalog is spaced separately.
 - The one-word mode uses its plain-language name and a tonal selection. The playback control carries the stronger accent.
 - Book settings show the active scope and offer a named action to customize the book or restore shared settings. Discarding individual settings requires confirmation.
 
@@ -143,7 +143,7 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 
 - В нижней навигации четыре иконки: библиотека, поиск, загрузки и настройки. На широком экране боковая панель с тонким разделителем не повторяет логотип.
 - Поиск и сортировка закреплены над библиотекой. Продолжение и личные книги предшествуют подборке. Корзина открывается через «Полки».
-- Open Library предоставляет подборки и сведения о произведениях, OPDS предоставляет издания и прямые ссылки. Язык и формат пользователь выбирает перед скачиванием.
+- В поиске независимо появляются книги из OPDS и Open Library. Только OPDS предоставляет прямые ссылки на файлы. Язык и формат пользователь выбирает перед скачиванием.
 - На экране «Найти книги» обложки подборки листаются горизонтально и открывают сведения о книге. Горизонтальный жест внутри карусели прокручивает книги, а кнопка каталога OPDS находится под подборкой и жанрами.
 - В загрузках очередь, восстановление, скачивание, импорт, завершение и сбой видны текстом. Прогресс показывает байты, процент и оценку времени при известном размере.
 

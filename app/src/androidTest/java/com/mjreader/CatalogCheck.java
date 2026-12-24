@@ -29,7 +29,10 @@ final class CatalogCheck {
     private final CountDownLatch releaseCover = new CountDownLatch(1);
     private final java.util.concurrent.atomic.AtomicBoolean simultaneousSearch = new java.util.concurrent.atomic.AtomicBoolean();
     CatalogCheck(Instrumentation test) { this.test = test; context = test.getTargetContext(); }
-    void run(boolean live) throws Exception {
+    private SearchCheck search;
+    void run(boolean live) throws Exception { run(live, null); }
+    void run(boolean live, String searchMode) throws Exception {
+        if (searchMode != null) search = new SearchCheck(test);
         Notification notification = BookDownloadService.notification(context, "Orbit", 250_000, 1_000_000, 50_000);
         String details = notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString();
         require("Orbit".contentEquals(notification.extras.getCharSequence(Notification.EXTRA_TITLE))
@@ -73,6 +76,10 @@ final class CatalogCheck {
             } catch (IOException ignored) { }
         });
         try {
+            if (search != null) {
+                search.run(origin, searchMode.equals("manual"), imported, jobs);
+                return;
+            }
             coverLoadingCheck(origin);
             require(Flibusta.catalog("https://example.test/").equals("https://example.test/opds"), "Bare mirror domain normalized");
             try { Flibusta.catalog("https://example.test/wrong"); throw new AssertionError("Unsupported catalog path accepted"); } catch (IOException expected) { }
@@ -177,35 +184,36 @@ final class CatalogCheck {
             try {
                 test.runOnMainSync(() -> {
                     try {
-                        var work = CatalogActivity.class.getDeclaredField("work");
-                        work.setAccessible(true);
-                        work.set(bridge, new OpenLibrary.Work("OL16809803W", "The Goldfinch", "Donna Tartt", 2013, 0));
-                        invoke(bridge, "render", new Class[]{});
-                        invoke(bridge, "openOpds", new Class[]{boolean.class}, true);
-                    } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+                        invoke(bridge, "selectWork", new Class[]{OpenLibrary.Work.class},
+                                new OpenLibrary.Work("OL16809803W", "The Goldfinch", "Donna Tartt", 2013, 0));
+                        invoke(bridge, "chooseEdition", new Class[]{});
+                    } catch (RuntimeException error) { throw new AssertionError(error); }
                 });
-                awaitUi(bridge);
-                @SuppressWarnings("unchecked")
-                List<Flibusta.Entry> found = (List<Flibusta.Entry>) field(bridge, "entries");
-                require(found.size() == 2 && found.stream().anyMatch(entry -> entry.title().equals("El jilguero")),
+                var session = (CatalogSearch) field(bridge, "search");
+                long end = System.currentTimeMillis() + 15000;
+                while (session.files.busy() && System.currentTimeMillis() < end) Thread.sleep(50);
+                test.waitForIdleSync();
+                require(session.editions.size() == 2 && session.editions.stream().anyMatch(e -> e.entry.title().equals("El jilguero")),
                         "Card search merges translations and rejects the same title by another author");
-                Flibusta.Entry match = found.stream().filter(entry -> entry.title().equals("Щегол")).findFirst().orElseThrow();
+                Flibusta.Entry match = session.editions.stream().filter(e -> e.entry.title().equals("Щегол")).findFirst().orElseThrow().entry;
                 Flibusta.Entry choice = CatalogActivity.editionFormats(match, "txt").get(0);
                 View[] stage = {null};
                 test.runOnMainSync(() -> {
-                    Object results = uncheckedField(bridge, "root");
-                    invoke(bridge, "download", new Class[]{Flibusta.Entry.class}, choice);
-                    require(uncheckedField(bridge, "root") == results && !(boolean) uncheckedField(bridge, "downloads"),
+                    Button all = (Button) uncheckedField(bridge, "secondTab");
+                    all.performClick();
+                });
+                test.waitForIdleSync();
+                test.runOnMainSync(() -> {
+                    View root = (View) uncheckedField(bridge, "root");
+                    Button action = root.findViewWithTag("file:" + choice.url());
+                    require(action != null && action.performClick() && uncheckedField(bridge, "root") == root
+                                    && !(boolean) uncheckedField(bridge, "downloads"),
                             "Queuing the selected edition leaves the results visible");
                 });
                 test.waitForIdleSync();
                 test.runOnMainSync(() -> {
-                    boolean russian = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
-                    String shortcut = (russian ? "Открыть загрузки: " : "Open downloads: ") + choice.title() + ", TXT";
-                    ListView list = (ListView) uncheckedField(bridge, "resultsList");
-                    Button action = null;
-                    for (int i = 1; i < list.getCount() - 1 && action == null; i++)
-                        action = downloadButton(list.getAdapter().getView(i, null, list), shortcut);
+                    View root = (View) uncheckedField(bridge, "root");
+                    Button action = root.findViewWithTag("jobs");
                     require(action != null && action.performClick() && (boolean) uncheckedField(bridge, "downloads"),
                             "Selected edition opens Downloads using its own action");
                     stage[0] = (View) uncheckedField(bridge, "root");
@@ -301,11 +309,28 @@ final class CatalogCheck {
                 require(coverVisible[0], "Search paints the advertised OPDS cover");
                 capture("catalog-results-" + theme);
                 test.runOnMainSync(() -> invoke(screen, "bookDetails", new Class[]{Flibusta.Entry.class}, first)); test.waitForIdleSync(); capture("catalog-book-" + theme);
-                test.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); test.waitForIdleSync();
+                test.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+                for (int i = 0; i < 100 && field(screen, "resultsList") == null; i++) Thread.sleep(40);
+                test.waitForIdleSync();
+                require(field(screen, "resultsList") != null && ((List<?>) field(screen, "entries")).size() == 3,
+                        "System Back from the book retains all catalog pages");
                 if (theme == 0) {
                     int index = ((List<?>) field(screen, "entries")).indexOf(first);
                     test.runOnMainSync(() -> ((ListView) uncheckedField(screen, "resultsList")).setSelectionFromTop(index + 1, 0)); test.waitForIdleSync();
+                    test.runOnMainSync(() -> {
+                        View cardDetails = screen.getWindow().getDecorView().findViewWithTag("details:" + first.url());
+                        require(cardDetails != null && cardDetails.performClick(), "Browse row opens book details");
+                    });
+                    test.waitForIdleSync();
+                    test.runOnMainSync(() -> {
+                        View choose = screen.getWindow().getDecorView().findViewWithTag("choose-edition");
+                        require(choose != null && choose.performClick(), "Choose edition before any download");
+                        ((Button) uncheckedField(screen, "secondTab")).performClick();
+                    });
+                    test.waitForIdleSync();
                     capture("catalog-direct-download");
+                    require(BookDownloads.list(context).stream().noneMatch(item -> first.url().equals(item.optString("url"))),
+                            "Opening a catalog entry or its editions must not start the transfer");
                     CountDownLatch releaseCatalogWorker = new CountDownLatch(1);
                     ((ExecutorService) field(screen, "worker")).execute(() -> {
                         try { releaseCatalogWorker.await(); }
@@ -314,15 +339,19 @@ final class CatalogCheck {
                     JSONObject complete;
                     try {
                         test.runOnMainSync(() -> {
-                            boolean russian = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
-                            Button button = downloadButton(screen.getWindow().getDecorView(), (russian ? "Скачать: " : "Download: ") + first.title());
-                            require(button != null && button.performClick(), "Download directly from book card");
-                            require(!(boolean) uncheckedField(screen, "downloads") && uncheckedField(screen, "root") == listRoot,
+                            View stageRoot = (View) uncheckedField(screen, "root");
+                            Button button = stageRoot.findViewWithTag("file:" + first.url());
+                            require(button != null && button.getContentDescription().toString().contains("EPUB") && button.performClick(),
+                                    "Queue the explicitly selected file from the edition");
+                            require(!(boolean) uncheckedField(screen, "downloads") && uncheckedField(screen, "root") == stageRoot,
                                     "Queueing a book must leave results on screen");
-                            ListView list = (ListView) uncheckedField(screen, "resultsList");
-                            View row = list.getAdapter().getView(index + 1, null, list);
-                            require(downloadButton(row, (russian ? "Открыть загрузки: " : "Open downloads: ") + first.title()) != null,
-                                    "Queued book offers a labelled shortcut to Downloads");
+                            BaseAdapter rows = (BaseAdapter) uncheckedField(screen, "searchRows");
+                            boolean shortcut = false;
+                            for (int i = 0; i < rows.getCount(); i++) {
+                                Button action = rows.getView(i, null, null).findViewWithTag("jobs");
+                                if (action != null && action.getText().length() > 0) shortcut = true;
+                            }
+                            require(shortcut, "Queued book offers a labelled shortcut to Downloads");
                             screen.finish();
                         });
                         String id = waitJob(first.url()); jobs.add(id);
@@ -445,7 +474,8 @@ final class CatalogCheck {
                         checkMirrorFeedback(restored, origin + "/redirect/opds");
                         Flibusta.Entry tooLarge = new Flibusta.Entry("x".repeat(32001), "", "", origin + "/oversized.txt", "txt", true);
                         test.runOnMainSync(() -> {
-                            invoke(restored, "download", new Class[]{Flibusta.Entry.class}, tooLarge);
+                            invoke(restored, "chooseFile", new Class[]{EditionSearch.Edition.class, Flibusta.Acquisition.class},
+                                    new EditionSearch.Edition(tooLarge), tooLarge.files().get(0));
                             ViewGroup error = restored.getWindow().getDecorView().findViewWithTag("catalog-action-error");
                             require(error.isShown() && error.getChildAt(0).getAccessibilityLiveRegion() == View.ACCESSIBILITY_LIVE_REGION_POLITE
                                     && error.getChildAt(error.getChildCount() - 1).performClick() && error.isShown()
@@ -531,6 +561,10 @@ final class CatalogCheck {
                 String header = line.substring(0, colon);
                 if (header.equalsIgnoreCase("Range")) range = line.substring(colon + 1).trim();
                 if (header.equalsIgnoreCase("If-Range")) validator = line.substring(colon + 1).trim();
+            }
+            if (search != null) {
+                search.serve(socket.getOutputStream(), path, epub, fb2());
+                return;
             }
             if (Set.of("/resume.txt", "/replace.txt", "/invalid.txt", "/restore.txt").contains(path)) {
                 String mode = path.substring(1, path.length() - 4);
@@ -669,13 +703,6 @@ final class CatalogCheck {
         } finally {
             prefs.edit().putString("catalog.mirrors", original).commit();
         }
-    }
-    private Button downloadButton(View view, String description) {
-        if (view instanceof Button button && description.equals(button.getContentDescription())) return button;
-        if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) {
-            Button button = downloadButton(group.getChildAt(i), description); if (button != null) return button;
-        }
-        return null;
     }
     private String waitJob(String url) throws InterruptedException {
         long end = System.currentTimeMillis() + 5000;

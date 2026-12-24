@@ -11,6 +11,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -20,18 +21,23 @@ final class OpenLibrary {
     private static final String FIELDS = "key,title,author_name,first_publish_year,cover_i";
     private static final int RESPONSE_LIMIT = 512_000;
     private static final long DAY = 86_400_000L;
-    private static final LinkedHashMap<String, List<Work>> searches = new LinkedHashMap<>(16, .75f, true);
+    private static final LinkedHashMap<String, Page> searches = new LinkedHashMap<>(16, .75f, true);
     private static final LinkedHashMap<String, List<EditionTitle>> editionTitles = new LinkedHashMap<>(16, .75f, true);
     private static long lastRequest;
 
-    enum Scope { ALL, TITLE, AUTHOR }
+    record Page(List<Work> books, List<Person> authors, boolean more, long time) {}
+    record Person(String id, String name, List<String> aliases, String feed) {}
     enum Topic {
         ADVENTURE("adventure"), FANTASY("fantasy"), CLASSICS("classics"), MYSTERY("mystery and detective stories");
         final String subject;
         Topic(String subject) { this.subject = subject; }
     }
 
-    record Work(String key, String title, String author, int year, int cover, String originalTitle) {
+    record Work(String key, String title, String author, int year, int cover, String originalTitle,
+                String authorKey, List<EditionTitle> variants, List<String> identifiers) {
+        Work(String key, String title, String author, int year, int cover, String originalTitle) {
+            this(key, title, author, year, cover, originalTitle, "", List.of(), List.of());
+        }
         Work(String key, String title, String author, int year, int cover) {
             this(key, title, author, year, cover, title);
         }
@@ -44,16 +50,47 @@ final class OpenLibrary {
 
     private OpenLibrary() {}
 
-    static List<Work> search(String raw, Scope scope, Locale locale) throws Exception {
-        String query = raw.strip();
-        if (query.isEmpty() || query.length() > 200) return List.of();
-        String parameter = switch (scope) { case ALL -> "q"; case TITLE -> "title"; case AUTHOR -> "author"; };
-        Locale preferred = queryLocale(query, locale);
-        boolean russian = preferred.getLanguage().equals("ru");
-        String fields = russian ? FIELDS + ",editions,editions.title,editions.language" : FIELDS;
-        String address = searchUri(preferred).appendQueryParameter("fields", fields)
-                .appendQueryParameter(parameter, query).appendQueryParameter("limit", "16").toString();
-        return search(address, russian);
+    static Page search(String query, boolean authors, Locale locale, int page) throws Exception {
+        String isbn = EditionSearch.isbn(query);
+        Uri.Builder uri = authors ? Uri.parse(HOST + "/search/authors.json").buildUpon()
+                : searchUri(locale).appendQueryParameter("fields", FIELDS
+                    + ",author_key,editions,editions.title,editions.language,editions.isbn");
+        String address = uri.appendQueryParameter("q", isbn.isEmpty() ? query : "isbn:" + isbn)
+                .appendQueryParameter("limit", "16").appendQueryParameter("page", Integer.toString(page)).toString();
+        synchronized (searches) {
+            Page cached = searches.get(address);
+            if (cached != null && android.os.SystemClock.elapsedRealtime() - cached.time() < 60_000) return cached;
+        }
+        JSONObject response = get(address);
+        JSONArray docs = response.getJSONArray("docs");
+        List<Person> people = new ArrayList<>();
+        if (authors) for (int i = 0; i < docs.length(); i++) {
+            JSONObject row = docs.optJSONObject(i);
+            if (row == null) continue;
+            String id = clean(row, "key", 64).replaceFirst("^/authors/", "");
+            String name = clean(row, "name", 160);
+            if (!id.matches("OL[0-9]+A") || name.isEmpty()) continue;
+            List<String> aliases = strings(row.optJSONArray("alternate_names"), 40);
+            people.add(new Person(id, name, aliases, ""));
+        }
+        int total = response.optInt("numFound", response.optInt("num_found"));
+        Page result = new Page(authors ? List.of() : works(response, locale.getLanguage().equals("ru")),
+                List.copyOf(people), docs.length() > 0 && (page - 1) * 16 + docs.length() < total,
+                android.os.SystemClock.elapsedRealtime());
+        synchronized (searches) {
+            searches.put(address, result);
+            if (searches.size() > 16) searches.remove(searches.keySet().iterator().next());
+        }
+        return result;
+    }
+
+    private static List<String> strings(JSONArray array, int limit) {
+        List<String> values = new ArrayList<>();
+        if (array != null) for (int i = 0; i < Math.min(limit, array.length()); i++) {
+            String value = array.optString(i, "").strip();
+            if (!value.isEmpty() && value.length() <= 160) values.add(value);
+        }
+        return List.copyOf(values);
     }
 
     static Locale queryLocale(String query, Locale fallback) {
@@ -119,9 +156,12 @@ final class OpenLibrary {
             String title = clean(entry, "title", 240);
             if (title.isBlank() || title.length() > 200) continue;
             JSONArray languages = entry.optJSONArray("languages");
-            JSONObject language = languages == null ? null : languages.optJSONObject(0);
-            String key = language == null ? "" : language.optString("key");
-            titles.add(new EditionTitle(title, key.matches("/languages/[a-z]{3}") ? key.substring(11) : ""));
+            if (languages == null || languages.length() == 0) titles.add(new EditionTitle(title, ""));
+            else for (int j = 0; j < languages.length(); j++) {
+                JSONObject language = languages.optJSONObject(j);
+                String key = language == null ? "" : language.optString("key");
+                titles.add(new EditionTitle(title, key.matches("/languages/[a-z]{3}") ? key.substring(11) : ""));
+            }
         }
         return List.copyOf(titles);
     }
@@ -129,19 +169,6 @@ final class OpenLibrary {
     private static Uri.Builder searchUri(Locale locale) {
         return Uri.parse(HOST + "/search.json").buildUpon()
                 .appendQueryParameter("lang", locale.getLanguage());
-    }
-
-    private static List<Work> search(String address, boolean russian) throws Exception {
-        synchronized (searches) {
-            List<Work> cached = searches.get(address);
-            if (cached != null) return cached;
-        }
-        List<Work> result = works(get(address), russian);
-        synchronized (searches) {
-            searches.put(address, result);
-            if (searches.size() > 16) searches.remove(searches.keySet().iterator().next());
-        }
-        return result;
     }
 
     private static List<Work> cachedWorks(String saved) {
@@ -161,20 +188,32 @@ final class OpenLibrary {
             String key = row.optString("key").replaceFirst("^/works/", "");
             String title = clean(row, "title", 240);
             String originalTitle = title;
-            if (russian && !hasCyrillic(title)) {
-                JSONObject editions = row.optJSONObject("editions");
-                JSONArray matches = editions == null ? null : editions.optJSONArray("docs");
-                JSONObject edition = matches == null ? null : matches.optJSONObject(0);
-                JSONArray languages = edition == null ? null : edition.optJSONArray("language");
-                String local = edition == null ? "" : clean(edition, "title", 240);
-                if (languages != null && languages.length() == 1 && languages.optString(0).equals("rus")
-                        && hasCyrillic(local)) title = local;
+            JSONObject editions = row.optJSONObject("editions");
+            JSONArray matches = editions == null ? null : editions.optJSONArray("docs");
+            var variants = new LinkedHashSet<EditionTitle>();
+            var identifiers = new LinkedHashSet<String>();
+            if (matches != null) for (int j = 0; j < matches.length(); j++) {
+                JSONObject edition = matches.optJSONObject(j);
+                if (edition == null) continue;
+                String local = clean(edition, "title", 240);
+                identifiers.addAll(strings(edition.optJSONArray("isbn"), 50));
+                if (local.isEmpty()) continue;
+                var languages = strings(edition.optJSONArray("language"), 50);
+                if (languages.isEmpty()) variants.add(new EditionTitle(local, ""));
+                for (String language : languages) {
+                    variants.add(new EditionTitle(local, language));
+                    if (russian && !hasCyrillic(title) && EditionSearch.language(language).equals("ru")
+                            && hasCyrillic(local)) title = local;
+                }
             }
             if (!key.matches("OL[0-9]+W") || title.isEmpty()) continue;
             JSONArray authors = row.optJSONArray("author_name");
-            String author = authors == null ? "" : authors.optString(0, "").strip();
+            String author = String.join(", ", strings(authors, 10));
+            JSONArray keys = row.optJSONArray("author_key");
+            String authorKey = keys != null && keys.length() == 1 ? keys.optString(0, "") : "";
             books.add(new Work(key, title, author.substring(0, Math.min(160, author.length())),
-                    Math.max(0, row.optInt("first_publish_year")), Math.max(0, row.optInt("cover_i")), originalTitle));
+                    Math.max(0, row.optInt("first_publish_year")), Math.max(0, row.optInt("cover_i")), originalTitle,
+                    authorKey.matches("OL[0-9]+A") ? authorKey : "", List.copyOf(variants), List.copyOf(identifiers)));
         }
         return List.copyOf(books);
     }
@@ -184,11 +223,26 @@ final class OpenLibrary {
         return value.substring(0, Math.min(limit, value.length()));
     }
 
-    private static synchronized JSONObject get(String address) throws IOException, JSONException {
+    interface Source { JSONObject read(String address) throws IOException, JSONException; }
+    static Source source = OpenLibrary::fetch;
+
+    private static JSONObject get(String address) throws IOException, JSONException {
+        return source.read(address);
+    }
+
+    private static synchronized void reserveRequest() throws IOException {
         long wait = 1100 - (android.os.SystemClock.elapsedRealtime() - lastRequest);
-        if (wait > 0) android.os.SystemClock.sleep(wait);
+        if (wait > 0) try { Thread.sleep(wait); }
+        catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            throw new java.io.InterruptedIOException();
+        }
         if (Thread.currentThread().isInterrupted()) throw new IOException("Request cancelled");
         lastRequest = android.os.SystemClock.elapsedRealtime();
+    }
+
+    private static JSONObject fetch(String address) throws IOException, JSONException {
+        reserveRequest();
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(5000);

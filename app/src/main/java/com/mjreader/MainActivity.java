@@ -3557,7 +3557,7 @@ public class MainActivity extends Activity {
             canvas.drawText(middle, center - paint.measureText(middle) / 2, baseline, paint);
         }
     }
-    private class CoverArt extends Drawable {
+    static final class CoverArt extends Drawable {
         final String title;
         final int seed;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

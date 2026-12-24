@@ -1,6 +1,5 @@
 package com.mjreader;
 
-import android.Manifest;
 import android.app.*;
 import android.content.*;
 import android.graphics.*;
@@ -18,16 +17,39 @@ import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
+import java.util.function.Supplier;
+
+import static com.mjreader.EditionSearch.*;
+import static com.mjreader.OpenLibrary.Person;
 
 /** Flibusta's OPDS catalog and direct book downloads, using the reader's native controls. */
 public class CatalogActivity extends ComponentActivity {
     static final String EXTRA_DOWNLOADS = "downloads", EXTRA_READ_BOOK = "readDownload", EXTRA_SETTINGS = "openSettings";
     static final String EXTRA_LIBRARY = "openLibrary", EXTRA_DISCOVERY = "discover";
-    private boolean discovery, editions, matchEdition;
-    private List<String> editionTitles = List.of();
-    private final Deque<String> editionPages = new ArrayDeque<>();
-    private String discoveryQuery = "", submittedQuery = "", discoveryError = "", formatFilter = "", languageFilter = "";
-    private OpenLibrary.Scope discoveryScope = OpenLibrary.Scope.ALL;
+    private boolean discovery, editions, authorTab, expanded, allLanguages, fromBrowse;
+    private String discoveryQuery = "", submittedQuery = "", discoveryError = "";
+    private CatalogSearch search;
+    private final Runnable searchObserver = this::searchChanged;
+    private Person author;
+    private int detailY;
+    private final Bundle positions = new Bundle();
+    private SearchRows searchRows;
+    private Button firstTab, secondTab;
+    private record Preparation(long started, Runnable retry) {}
+    private final Map<String, Preparation> preparing = new HashMap<>();
+    private final Set<String> chooseAgain = new HashSet<>();
+    private final Map<String, JSONObject> fileJobs = new HashMap<>();
+    private final Runnable debounce = () -> submitDiscovery(false);
+    private final BroadcastReceiver queueError = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            String url = intent.getStringExtra("url");
+            Preparation pending = preparing.remove(url);
+            String command = intent.getStringExtra("command"), id = intent.getStringExtra("id");
+            Runnable retry = pending != null ? pending.retry() : id == null ? CatalogActivity.this::refreshJobs : () -> command(command, id);
+            actionFailed(tr("Не удалось изменить загрузку", "Could not update download"), retry);
+            refreshJobs();
+        }
+    };
     private OpenLibrary.Topic topic = OpenLibrary.Topic.ADVENTURE;
     private List<OpenLibrary.Work> discoveryBooks;
     private OpenLibrary.Work work;
@@ -64,7 +86,7 @@ public class CatalogActivity extends ComponentActivity {
     private long swipeReleasedAt;
     private boolean trackScaffoldTouch;
     private EditText input;
-    private TextView loadingLabel, resultStatus, pagingLabel, editionEmpty;
+    private TextView loadingLabel, resultStatus, pagingLabel;
     private LinearLayout pagingFooter;
     private ReaderSkeleton pagingSkeleton;
     private Button pagingRetry;
@@ -89,28 +111,34 @@ public class CatalogActivity extends ComponentActivity {
             return key().equals(key) || jobs.stream().anyMatch(job -> job.optString("id").equals(key));
         }
     }
-    private boolean askDownloadNotifications;
     private String pendingUrl = "";
     private record Retained(List<Flibusta.Entry> entries, Set<String> pages, List<JSONObject> jobs, Set<String> activeJobs, boolean jobsLoaded,
             String url, String next, String title, String message, String pending, String failed, boolean pagingFailed,
             List<OpenLibrary.Work> discoveryBooks, OpenLibrary.Detail workDetail, String discoveryError,
-            List<String> editionTitles, List<String> editionPages) {}
+            CatalogSearch search, Person author) {}
     private record Session(Bundle frame, Retained data) {}
     private static Session session;
-    static void clearSession() { session = null; }
+    static void clearSession() {
+        if (session != null && session.data().search() != null) session.data().search().close();
+        session = null;
+    }
     private String query = "", message = "", currentUrl = "", next = "", feedTitle = "", failedUrl = "";
     private final List<Flibusta.Entry> entries = new ArrayList<>();
     private final Deque<String> history = new ArrayDeque<>();
     private List<JSONObject> jobs = new ArrayList<>();
-    private final Set<String> inDownloads = new HashSet<>();
     private LinearLayout actionError;
     private Set<String> activeJobs = Set.of();
     private BaseAdapter adapter;
+    private void refreshJobs() {
+        handler.removeCallbacks(refresh);
+        handler.post(refresh);
+    }
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            if (downloads && !busy && !refreshing) { refreshing = true; worker.execute(() -> {
+            if ((downloads || editions) && !busy && !refreshing) { refreshing = true; worker.execute(() -> {
                 List<JSONObject> updated = BookDownloads.list(CatalogActivity.this);
-                runOnUiThread(() -> { refreshing = false; if (isDestroyed() || !downloads || busy) return;
+                updated.removeIf(job -> job.optString("state").equals("complete") && !BookDownloads.available(CatalogActivity.this, job));
+                runOnUiThread(() -> { refreshing = false; if (isDestroyed() || !downloads && !editions || busy) return;
                     Set<String> active = new HashSet<>();
                     for (JSONObject job : updated) {
                         String id = job.optString("id");
@@ -123,8 +151,18 @@ public class CatalogActivity extends ComponentActivity {
                     jobsLoaded = true;
                     boolean changed = !active.equals(activeJobs) || !jobs.toString().equals(updated.toString());
                     jobs = updated; activeJobs = active;
-                    inDownloads.clear();
-                    for (JSONObject job : jobs) inDownloads.add(job.optString("url"));
+                    fileJobs.clear();
+                    for (JSONObject job : jobs) {
+                        String key = BookDownloads.fileKey(job);
+                        if (!key.isEmpty()) fileJobs.putIfAbsent(key, job);
+                        if (active.contains(job.optString("id")) || job.optString("state").equals("complete"))
+                            preparing.remove(job.optString("url"));
+                    }
+                    boolean released = preparing.values().removeIf(item -> SystemClock.elapsedRealtime() - item.started() > 5000);
+                    if (!downloads) {
+                        if (searchRows != null && (structure || changed || released)) searchRows.update();
+                        return;
+                    }
                     if (structure) {
                         downloadRow = downloadTop = 0;
                         downloadAnchor = "";
@@ -134,7 +172,7 @@ public class CatalogActivity extends ComponentActivity {
                     } else if (adapter != null && changed) adapter.notifyDataSetChanged();
                 });
             }); }
-            handler.postDelayed(this, downloads && !activeJobs.isEmpty() ? 550 : 1000);
+            handler.postDelayed(this, !preparing.isEmpty() ? 200 : !activeJobs.isEmpty() ? 550 : 1000);
         }
     };
     @Override public void onCreate(Bundle state) {
@@ -155,7 +193,7 @@ public class CatalogActivity extends ComponentActivity {
         Session previous = state == null && getCallingActivity() != null && !openedForDownloads &&
                 !getIntent().hasExtra("olWork") && session != null && session.frame().getBoolean("opensDiscovery") == opensDiscovery
                 ? session : null;
-        if (previous != null) { state = previous.frame(); clearSession(); }
+        if (previous != null) { state = previous.frame(); session = null; }
         downloads = getIntent().getBooleanExtra(EXTRA_DOWNLOADS, false);
         discovery = opensDiscovery;
         work = decodeWork(getIntent().getBundleExtra("olWork"));
@@ -163,17 +201,21 @@ public class CatalogActivity extends ComponentActivity {
         if (state != null) {
             query = state.getString("query", ""); authors = state.getBoolean("authors"); downloads = state.getBoolean("downloads"); restoreUrl = state.getString("url", "");
             discovery = state.getBoolean("discovery", opensDiscovery);
-            editions = state.getBoolean("editions");
-            matchEdition = state.getBoolean("matchEdition");
+            editions = state.getBoolean("editions"); fromBrowse = state.getBoolean("fromBrowse");
+            authorTab = state.getBoolean("authorTab");
+            expanded = state.getBoolean("expanded");
+            allLanguages = state.getBoolean("allLanguages");
+            if (state.containsKey("chooseAgain")) chooseAgain.addAll(state.getStringArrayList("chooseAgain"));
+            detailY = state.getInt("detailY");
+            if (state.containsKey("positions")) positions.putAll(state.getBundle("positions"));
+            if (state.containsKey("authorName")) author = new Person(state.getString("authorId", ""),
+                    state.getString("authorName", ""), List.of(), state.getString("authorFeed", ""));
             work = decodeWork(state.getBundle("olWork"));
             discoveryQuery = state.getString("discoveryQuery", "");
             submittedQuery = state.getString("submittedQuery", "");
-            discoveryScope = OpenLibrary.Scope.values()[state.getInt("discoveryScope")];
             topic = OpenLibrary.Topic.values()[state.getInt("discoveryTopic")];
             discoveryY = state.getInt("discoveryY");
             recommendationX = state.getInt("recommendationX");
-            formatFilter = state.getString("formatFilter", "");
-            languageFilter = state.getString("languageFilter", "");
             catalogItem = state.getInt("catalogItem"); catalogTop = state.getInt("catalogTop");
             downloadRow = state.getInt("downloadRow"); downloadTop = state.getInt("downloadTop");
             downloadAnchor = state.getString("downloadAnchor", "");
@@ -189,16 +231,14 @@ public class CatalogActivity extends ComponentActivity {
             failedUrl = retained.failed(); pagingFailed = retained.pagingFailed();
             discoveryBooks = retained.discoveryBooks(); workDetail = retained.workDetail();
             discoveryError = retained.discoveryError();
-            editionTitles = retained.editionTitles(); editionPages.addAll(retained.editionPages());
+            search = retained.search(); author = retained.author();
         }
-        if (!downloads) worker.execute(() -> {
-            List<JSONObject> known = BookDownloads.list(this);
-            runOnUiThread(() -> {
-                if (isDestroyed() || downloads) return;
-                for (JSONObject job : known) inDownloads.add(job.optString("url"));
-                if (!discovery && adapter != null && !known.isEmpty()) adapter.notifyDataSetChanged();
-            });
-        });
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(queueError, new IntentFilter(getPackageName() + ".DOWNLOAD_ERROR"), RECEIVER_NOT_EXPORTED);
+        else androidx.core.content.ContextCompat.registerReceiver(this, queueError, new IntentFilter(getPackageName() + ".DOWNLOAD_ERROR"),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
+        if (search != null) search.changed = searchObserver;
+        else if (work != null || !submittedQuery.isBlank()) startSession(state == null ? "" : state.getString("anonymous", ""));
+        for (JSONObject job : jobs) fileJobs.put(BookDownloads.fileKey(job), job);
         if (openingTab) openingMotion = ReaderNavigation.Motion.take(getIntent());
         setResult(RESULT_OK); render();
         if (!restoreUrl.isEmpty() && !downloads && !discovery) load(restoreUrl, false);
@@ -214,7 +254,6 @@ public class CatalogActivity extends ComponentActivity {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (scaffold != null) scaffold.onWindowFocusChanged(focused);
-        if (focused && askDownloadNotifications) root.post(this::maybeRequestDownloadNotifications);
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         saveFrame(state);
@@ -225,13 +264,26 @@ public class CatalogActivity extends ComponentActivity {
         rememberDiscoveryScroll();
         state.putBoolean("opensDiscovery", getIntent().getBooleanExtra(EXTRA_DISCOVERY, false));
         state.putBoolean("discovery", discovery); state.putBoolean("editions", editions);
-        if (work != null) state.putBundle("olWork", encodeWork(work));
-        state.putBoolean("matchEdition", matchEdition);
+        if (work != null) {
+            state.putBundle("olWork", encodeWork(work));
+            if (work.author().isBlank() && search != null && !search.editions.isEmpty())
+                state.putString("anonymous", search.editions.get(0).entry.url());
+        }
+        state.putBoolean("fromBrowse", fromBrowse);
+        state.putBoolean("authorTab", authorTab);
+        state.putBoolean("expanded", expanded);
+        state.putBoolean("allLanguages", allLanguages);
+        state.putStringArrayList("chooseAgain", new ArrayList<>(chooseAgain));
+        state.putInt("detailY", detailY);
+        state.putBundle("positions", new Bundle(positions));
+        if (author != null) {
+            state.putString("authorId", author.id()); state.putString("authorName", author.name());
+            state.putString("authorFeed", author.feed());
+        }
         state.putString("discoveryQuery", discoveryQuery); state.putString("submittedQuery", submittedQuery);
-        state.putInt("discoveryScope", discoveryScope.ordinal()); state.putInt("discoveryTopic", topic.ordinal());
+        state.putInt("discoveryTopic", topic.ordinal());
         state.putInt("discoveryY", discoveryY);
         state.putInt("recommendationX", recommendationX);
-        state.putString("formatFilter", formatFilter); state.putString("languageFilter", languageFilter);
         state.putString("query", query); state.putBoolean("authors", authors); state.putBoolean("downloads", downloads);
         state.putBoolean("openedForDownloads", openedForDownloads);
         rememberScroll(); state.putInt("catalogItem", catalogItem); state.putInt("catalogTop", catalogTop);
@@ -242,7 +294,7 @@ public class CatalogActivity extends ComponentActivity {
     @Override public Retained onRetainCustomNonConfigurationInstance() {
         return new Retained(new ArrayList<>(entries), new HashSet<>(loadedPages), new ArrayList<>(jobs), activeJobs, jobsLoaded,
                 currentUrl, next, feedTitle, message, pendingUrl, failedUrl, pagingFailed, discoveryBooks, workDetail, discoveryError,
-                editionTitles, List.copyOf(editionPages));
+                search, author);
     }
     @Override public void finish() {
         if (!isFinishing() && getCallingActivity() != null && (!openedForDownloads || !downloads)) {
@@ -260,7 +312,7 @@ public class CatalogActivity extends ComponentActivity {
             downloadTop = downloadsList.getChildAt(0).getTop();
             downloadAnchor = downloadRow == 0 && downloadTop == 0 ? "" : downloadAdapter.getItem(downloadRow).key();
         }
-        if (!downloads && resultsList != null && resultsList.isAttachedToWindow() && resultsList.getChildCount() > 0) {
+        if (!downloads && !discovery && resultsList != null && resultsList.isAttachedToWindow() && resultsList.getChildCount() > 0) {
             int row = resultsList.getFirstVisiblePosition();
             catalogItem = row == 0 ? -1 : (row - 1) * catalogColumns();
             catalogTop = resultsList.getChildAt(0).getTop();
@@ -274,20 +326,39 @@ public class CatalogActivity extends ComponentActivity {
         int width = getResources().getConfiguration().screenWidthDp;
         return width - 2 * gutter(width) - ReaderNavigation.railWidth(this);
     }
-    @Override protected void onResume() { super.onResume(); recoverOnRefresh = true; handler.post(refresh); }
+    @Override protected void onResume() {
+        super.onResume();
+        recoverOnRefresh = true;
+        handler.post(refresh);
+        if (discovery && !downloads && search != null) search.refreshIfOld();
+    }
     @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
-    @Override protected void onDestroy() { generation++; if (task != null) task.cancel(true); worker.shutdownNow(); discoveryWorker.shutdownNow(); covers.close(); handler.removeCallbacksAndMessages(null); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        unregisterReceiver(queueError);
+        if (search != null && search.changed == searchObserver) {
+            search.changed = null;
+            if (!isChangingConfigurations() && (session == null || session.data().search() != search)) search.close();
+        }
+        generation++; if (task != null) task.cancel(true); worker.shutdownNow(); discoveryWorker.shutdownNow(); covers.close(); handler.removeCallbacksAndMessages(null); super.onDestroy(); }
     private void back() {
         if (downloads && !openedForDownloads) { switchTab(false); requestDiscovery(); return; }
-        if (discovery && work != null) {
-            cancelDiscovery(); work = null; workDetail = null; render(); requestDiscovery(); return;
+        if (discovery && editions) {
+            rememberDiscoveryScroll(); editions = false; render(); requestDiscovery(); return;
         }
-        if (editions || !discovery && getIntent().getBooleanExtra(EXTRA_DISCOVERY, false) && history.isEmpty()) {
-            ++generation; if (task != null) task.cancel(true);
-            if (editions) {
-                entries.clear(); loadedPages.clear(); currentUrl = next = feedTitle = message = query = "";
+        if (discovery && work != null) {
+            rememberDiscoveryScroll(); cancelDiscovery(); work = null; workDetail = null;
+            if (fromBrowse) {
+                fromBrowse = discovery = false;
+                if (entries.isEmpty() && !currentUrl.isEmpty()) { load(currentUrl, false); return; }
             }
-            busy = loadingMore = editions = false; pendingUrl = failedUrl = ""; discovery = true;
+            render(); requestDiscovery(); return;
+        }
+        if (discovery && author != null) {
+            rememberDiscoveryScroll(); author = null; authorTab = true; render(); return;
+        }
+        if (!discovery && getIntent().getBooleanExtra(EXTRA_DISCOVERY, false) && history.isEmpty()) {
+            ++generation; if (task != null) task.cancel(true);
+            busy = loadingMore = false; pendingUrl = failedUrl = ""; discovery = true;
             render(); requestDiscovery(); return;
         }
         if (busy) { cancel(); return; }
@@ -301,7 +372,7 @@ public class CatalogActivity extends ComponentActivity {
         resultColumns = usableWidth() >= 600 && getResources().getConfiguration().fontScale < 1.6f ? 2 : 1;
         discoveryScroll = null; recommendationScroll = null;
         input = null; resultsList = null; downloadsList = null; adapter = null; loadingLabel = null; resultStatus = null; pagingFooter = null;
-        editionEmpty = null;
+        searchRows = null; firstTab = secondTab = null;
         root = column(); root.setBackgroundColor(theme.background());
         ReaderOptions.observeWindow(root, () -> { if (!isDestroyed()) { rememberQuery(); rememberScroll(); rememberDiscoveryScroll(); render(); } });
         boolean hasDock = downloads || !editions && (!discovery || work == null);
@@ -333,29 +404,24 @@ public class CatalogActivity extends ComponentActivity {
             mast.addView(iconButton(tr("Назад", "Back"), "back", this::back)); space(mast);
         }
         String heading = downloads ? getString(R.string.downloads)
-                : editions ? tr("Файлы в OPDS", "Files in OPDS")
+                : editions ? tr("Издания", "Editions")
                 : discovery ? work == null ? tr("Найти книги", "Find books") : tr("О книге", "About the book")
                 : tr("Каталог OPDS", "OPDS catalog");
-        TextView title = text(heading, downloads ? 32 : 28, theme.ink());
+        TextView title = text(heading, downloads ? 32 : compact() ? 19 : editions ? 22 : 28, theme.ink());
         title.setTag("catalog-heading");
         title.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        mast.addView(title, weight());
-        if (!downloads && editions) {
-            space(mast); mast.addView(iconButton(tr("Зеркала каталога", "Catalog mirrors"), "more", this::catalogSettings));
-        } else if (!downloads && !discovery && work == null) {
+        if (editions && !downloads && work != null && !compact()) {
+            LinearLayout headingCopy = column();
+            headingCopy.addView(title);
+            headingCopy.addView(preview(work.title(), 14, theme.muted(), 1));
+            mast.addView(headingCopy, weight());
+        } else mast.addView(title, weight());
+        if (!downloads && !discovery && work == null) {
             space(mast); mast.addView(iconButton(tr("Параметры поиска", "Search options"), "more", this::searchOptions));
         }
         root.addView(mast);
-        gap(root, 12);
-        if (editions && !downloads && work != null) {
-            LinearLayout titleRow = row();
-            titleRow.addView(preview(query.isBlank() ? work.title() : query, 14, theme.muted(), 2), weight());
-            space(titleRow);
-            titleRow.addView(iconButton(tr("Изменить запрос", "Edit search"), "edit", this::reviseEditionSearch));
-            root.addView(titleRow, match()); gap(root, 8);
-            if (!busy) editionFilters();
-        }
+        gap(root, compact() ? 4 : 12);
         if (!downloads && (!discovery || work == null) && !editions) searchField();
         actionError = row();
         actionError.setTag("catalog-action-error");
@@ -365,7 +431,6 @@ public class CatalogActivity extends ComponentActivity {
         if (downloads) downloadsPage();
         else if (discovery) discoveryPage();
         else if (busy) loading();
-        else if (editions) editionsPage();
         else searchPage();
         ReaderNavigation.Tab selected = downloads ? ReaderNavigation.Tab.DOWNLOADS : ReaderNavigation.Tab.SEARCH;
         if (sharedDock) {
@@ -444,12 +509,16 @@ public class CatalogActivity extends ComponentActivity {
         if (busy) message = feedTitle;
         pendingUrl = ""; busy = false; loadingMore = false; downloads = value;
         if (!value && openedForDownloads) discovery = true;
+        if (!value && discovery && search != null) search.refreshIfOld();
         render();
         if (scaffold == null) ReaderNavigation.arrive(root, content, motion);
         handler.removeCallbacks(refresh); handler.post(refresh);
     }
     private void rememberDiscoveryScroll() {
-        if (discovery && work == null && discoveryScroll != null) discoveryY = discoveryScroll.getScrollY();
+        if (searchRows != null) searchRows.remember();
+        if (discovery && discoveryScroll != null && discoveryScroll.isLaidOut()) {
+            if (work == null) discoveryY = discoveryScroll.getScrollY(); else detailY = discoveryScroll.getScrollY();
+        }
         if (recommendationScroll != null && recommendationScroll.isLaidOut()) recommendationX = recommendationScroll.getScrollX();
     }
     private void cancelDiscovery() {
@@ -458,25 +527,81 @@ public class CatalogActivity extends ComponentActivity {
         discoveryBusy = false;
         discoveryError = "";
     }
-    private void submitDiscovery() {
-        if (discoveryQuery.isBlank()) { focusSearch(); return; }
-        hideKeyboard();
+    private boolean compact() {
+        var configuration = getResources().getConfiguration();
+        return configuration.screenHeightDp < 480 || configuration.fontScale >= 1.6f;
+    }
+    private void startSession() { startSession(""); }
+    private void startSession(String anonymous) {
+        if (search != null) search.close();
+        List<String> mirrors = prefs.getString("catalog", "auto").equals("auto") ? Flibusta.mirrors(prefs) : List.of(base());
+        search = new CatalogSearch(submittedQuery, getResources().getConfiguration().getLocales().get(0), mirrors);
+        search.changed = searchObserver;
+        search.start();
+        if (author != null) search.refine(author);
+        if (work != null) {
+            Hit hit = new Hit(work);
+            if (!anonymous.isEmpty()) hit.keys.add(anonymous);
+            search.select(hit);
+        }
+    }
+    private void editDiscovery() {
+        handler.removeCallbacks(debounce);
+        rememberQuery();
+        String term = discoveryQuery.strip();
+        if (term.equals(submittedQuery) && search != null) return;
         cancelDiscovery();
-        submittedQuery = discoveryQuery.strip();
-        discoveryY = 0;
-        discoveryBooks = null;
-        render();
-        requestDiscovery();
+        if (search != null) search.close();
+        search = null; submittedQuery = ""; expanded = authorTab = false; author = null;
+        positions.clear(); chooseAgain.clear(); discoveryY = 0;
+        content.removeAllViews();
+        searchRows = null; discoveryScroll = null;
+        if (term.isEmpty()) { discoveryPage(); requestDiscovery(); }
+        else if (term.length() >= 2) handler.postDelayed(debounce, 400);
+    }
+    private void submitDiscovery(boolean explicit) {
+        if (input == null || !discovery || downloads || work != null) return;
+        handler.removeCallbacks(debounce);
+        if (BaseInputConnection.getComposingSpanStart(input.getText()) >= 0) {
+            handler.postDelayed(debounce, 150); return;
+        }
+        rememberQuery();
+        String term = discoveryQuery.strip();
+        if (term.isEmpty()) { focusSearch(); return; }
+        if (term.length() > 200) { input.setError(queryHint()); return; }
+        if (explicit) hideKeyboard();
+        if (term.equals(submittedQuery) && search != null) return;
+        cancelDiscovery();
+        submittedQuery = term;
+        startSession();
+        content.removeAllViews(); discoveryScroll = null;
+        discoveryPage();
+    }
+    private void searchChanged() {
+        if (isFinishing() || isDestroyed() || search == null) return;
+        if (!search.lastMirror.isEmpty() && prefs.getString("catalog", "auto").equals("auto"))
+            prefs.edit().putString("catalog.last", search.lastMirror).apply();
+        if (work != null && search.selected != null) {
+            boolean linked = !work.key().equals(search.selected.work.key());
+            work = search.selected.work;
+            if (linked) { cancelDiscovery(); workDetail = null; requestDiscovery(); }
+        }
+        if (downloads || !discovery) return;
+        if (searchRows != null) searchRows.update();
+        else if (work != null) refreshDetail();
+    }
+    private void refreshDetail() {
+        rememberDiscoveryScroll();
+        content.removeAllViews(); discoveryPage();
     }
     private void requestDiscovery() {
         if (!discovery || downloads || discoveryBusy || !discoveryError.isEmpty()
+                || work == null && !discoveryQuery.isBlank() || work != null && work.key().isEmpty()
                 || (work == null ? discoveryBooks != null : workDetail != null)) return;
         discoveryBusy = true;
         int token = ++discoveryGeneration;
         OpenLibrary.Work selected = work;
         OpenLibrary.Topic selectedTopic = topic;
-        OpenLibrary.Scope scope = discoveryScope;
-        String term = submittedQuery;
         Locale locale = getResources().getConfiguration().getLocales().get(0);
         discoveryTask = discoveryWorker.submit(() -> {
             try {
@@ -484,9 +609,7 @@ public class CatalogActivity extends ComponentActivity {
                     OpenLibrary.Detail detail = OpenLibrary.detail(selected);
                     runOnUiThread(() -> receiveDiscovery(token, null, detail, ""));
                 } else {
-                    List<OpenLibrary.Work> found = term.isBlank()
-                            ? OpenLibrary.recommendations(prefs, selectedTopic, locale)
-                            : OpenLibrary.search(term, scope, locale);
+                    List<OpenLibrary.Work> found = OpenLibrary.recommendations(prefs, selectedTopic, locale);
                     runOnUiThread(() -> receiveDiscovery(token, found, null, ""));
                 }
             } catch (Exception error) {
@@ -501,25 +624,24 @@ public class CatalogActivity extends ComponentActivity {
         discoveryError = failure;
         if (detail != null) workDetail = detail;
         if (books != null) discoveryBooks = books;
-        if (discovery && !downloads && work == null
-                && OpenLibrary.queryLocale(submittedQuery, Locale.ROOT).getLanguage().equals("ru")
-                && (books == null || books.isEmpty())) {
-            searchOpds();
-            return;
-        }
-        if (discovery && !downloads) {
-            rememberDiscoveryScroll();
-            content.removeAllViews();
-            discoveryPage();
-        }
+        if (discovery && !downloads && !editions) refreshDetail();
     }
-    private void selectWork(OpenLibrary.Work value) {
+    private void selectWork(OpenLibrary.Work value) { selectHit(new Hit(value)); }
+    private void selectHit(Hit hit) {
         rememberQuery(); rememberDiscoveryScroll(); hideKeyboard();
-        cancelDiscovery(); work = value; workDetail = null;
+        cancelDiscovery();
+        if (search == null) startSession();
+        if (search.selected == null || !hit.sameWork(search.selected)) {
+            allLanguages = false; positions.remove("files"); positions.remove("all");
+            search.select(hit);
+        }
+        work = search.selected.work; workDetail = null; detailY = 0;
         render(); requestDiscovery();
     }
     private void chooseTopic(OpenLibrary.Topic value) {
         cancelDiscovery();
+        if (search != null) search.close();
+        search = null;
         submittedQuery = discoveryQuery = "";
         topic = value; discoveryY = recommendationX = 0; discoveryBooks = null;
         render(); requestDiscovery();
@@ -532,86 +654,72 @@ public class CatalogActivity extends ComponentActivity {
             case MYSTERY -> tr("Детективы", "Mystery");
         };
     }
-    private void openOpds(boolean matchWork) {
+    private void browse() {
         rememberQuery(); rememberDiscoveryScroll(); hideKeyboard(); cancelDiscovery();
-        discovery = false; editions = matchWork;
-        if (!matchWork) {
-            if (work != null) {
-                entries.clear(); loadedPages.clear();
-                currentUrl = next = failedUrl = feedTitle = message = query = "";
-            }
-            work = null; workDetail = null;
-            render();
-            return;
-        }
-        entries.clear(); loadedPages.clear(); history.clear();
-        currentUrl = next = failedUrl = feedTitle = message = "";
-        formatFilter = languageFilter = "";
-        query = work.title(); authors = false; matchEdition = true;
-        try { load(Flibusta.searchUrl(base(), query, false), false); }
-        catch (Exception failure) { render(); searchError(); }
+        discovery = false; work = null; workDetail = null;
+        render();
+    }
+    private void chooseEdition() {
+        rememberDiscoveryScroll();
+        editions = true;
+        recoverOnRefresh = true;
+        render();
+        refreshJobs();
     }
     private void discoveryPage() {
         recommendationScroll = null;
+        if (editions || work == null && !discoveryQuery.isBlank()) {
+            if (search == null || !editions && submittedQuery.isBlank()) {
+                if (discoveryQuery.strip().length() >= 2) {
+                    handler.removeCallbacks(debounce); handler.postDelayed(debounce, 400);
+                }
+                return;
+            }
+            searchRows = new SearchRows();
+            searchRows.update();
+            return;
+        }
         ScrollView scroll = new ScrollView(this);
         discoveryScroll = scroll;
         LinearLayout pane = column(); scroll.addView(pane);
         content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         if (work != null) {
             workPage(pane);
-            Button files = control(tr("Найти файл в OPDS", "Find a file in OPDS"), "search", true, () -> openOpds(true));
-            files.setMinimumHeight(dp(52)); content.addView(files, match());
-            gap(content, 12);
+            LinearLayout bottom = compact() ? pane : content;
+            if (search != null && search.selected != null) {
+                TextView summary = text(availability(search.selected, true), 14, theme.muted());
+                summary.setGravity(Gravity.CENTER);
+                bottom.addView(summary, match()); gap(bottom, 12);
+            }
+            Button files = control(tr("Выбрать издание", "Choose edition"), "", true, this::chooseEdition);
+            files.setTag("choose-edition"); files.setMinimumHeight(dp(56)); bottom.addView(files, match()); gap(bottom, 12);
+            scroll.post(() -> scroll.scrollTo(0, detailY));
             return;
         }
-        if (!submittedQuery.isBlank()) discoveryScopes(pane);
         if (!discoveryError.isEmpty()) {
             pane.addView(text(discoveryError, 15, theme.error()), match());
             pane.addView(textAction(tr("Повторить", "Retry"), "refresh", () -> {
                 discoveryError = ""; render(); requestDiscovery();
             }), match());
         } else if (discoveryBooks == null) {
-            boolean featured = submittedQuery.isBlank();
-            pane.addView(loadingCaption(featured ? tr("Загружаем подборку…", "Loading recommendations…")
-                    : tr("Ищем книги…", "Finding books…")), match());
+            pane.addView(loadingCaption(tr("Загружаем подборку…", "Loading recommendations…")), match());
             gap(pane, 12);
-            if (featured) {
-                placeholder(pane, ReaderSkeleton.Layout.FEATURED, 148);
-                gap(pane, 12);
-                ReaderSkeleton.add(pane, theme, ReaderSkeleton.Layout.SHELF, 178);
-            } else {
-                for (int i = 0; i < 3; i++) placeholder(pane, ReaderSkeleton.Layout.BOOK, 84);
-            }
+            placeholder(pane, ReaderSkeleton.Layout.FEATURED, 148);
+            gap(pane, 12);
+            ReaderSkeleton.add(pane, theme, ReaderSkeleton.Layout.SHELF, 178);
         } else if (discoveryBooks.isEmpty()) {
             pane.addView(text(tr("Книги не найдены", "No matching books"), 20, theme.ink()), match());
             pane.addView(text(tr("Попробуйте другое название или имя автора.", "Try a different title or author."), 14, theme.muted()), match());
-        } else if (submittedQuery.isBlank()) {
-            TextView weekly = text(tr("КНИГА НЕДЕЛИ", "BOOK OF THE WEEK"), 12, theme.accent());
+        } else {
+            TextView weekly = sectionTitle(tr("Книга недели", "Book of the week"));
             weekly.setTypeface(Typeface.DEFAULT_BOLD); pane.addView(weekly); gap(pane, 8);
             int week = (int) (System.currentTimeMillis() / (7 * 86_400_000L));
             OpenLibrary.Work featured = discoveryBooks.get(Math.floorMod(week, discoveryBooks.size()));
             pane.addView(workRow(featured, true), match()); gap(pane, 20);
             recommendationShelf(pane, featured);
-        } else {
-            pane.addView(sectionTitle(tr("Книги и авторы", "Books and authors")), match());
-            pane.addView(text(tr("Результаты из Open Library", "Results from Open Library"), 12, theme.muted()));
-            gap(pane, 8);
-            LinkedHashSet<String> authorsFound = new LinkedHashSet<>();
-            String term = submittedQuery.toLowerCase(Locale.ROOT);
-            for (OpenLibrary.Work book : discoveryBooks) {
-                if (discoveryScope == OpenLibrary.Scope.ALL && !book.author().isBlank()
-                        && book.author().toLowerCase(Locale.ROOT).contains(term)) authorsFound.add(book.author());
-            }
-            for (String author : authorsFound.stream().limit(2).collect(Collectors.toList())) {
-                pane.addView(textAction(author + tr(" · автор", " · author"), "book", () -> {
-                    discoveryScope = OpenLibrary.Scope.AUTHOR; discoveryQuery = author; submitDiscovery();
-                }), match());
-                gap(pane, 8);
-            }
-            for (OpenLibrary.Work book : discoveryBooks) { pane.addView(workRow(book, false), match()); gap(pane, 8); }
         }
         gap(pane, 8);
-        if (submittedQuery.isBlank()) {
+        {
             HorizontalScrollView topics = new HorizontalScrollView(this);
             topics.setHorizontalScrollBarEnabled(false);
             LinearLayout chips = row(); topics.addView(chips);
@@ -621,38 +729,9 @@ public class CatalogActivity extends ComponentActivity {
             }
             pane.addView(topics, match()); gap(pane, 8);
         }
-        pane.addView(textAction(submittedQuery.isBlank() ? tr("Открыть каталог OPDS", "Open OPDS catalog")
-                : tr("Искать этот запрос в OPDS", "Search OPDS for this query"), "globe", this::searchOpds), match());
+        pane.addView(textAction(tr("Разделы каталога", "Browse catalog"), "globe", this::browse), match());
         gap(pane, 12);
         scroll.post(() -> scroll.scrollTo(0, discoveryY));
-    }
-    private void searchOpds() {
-        if (submittedQuery.isBlank()) { openOpds(false); return; }
-        rememberQuery(); rememberDiscoveryScroll(); hideKeyboard();
-        String failureMessage = discoveryError;
-        cancelDiscovery();
-        discoveryError = failureMessage;
-        discovery = false; editions = false; work = null; workDetail = null; input = null;
-        entries.clear(); loadedPages.clear(); history.clear();
-        currentUrl = next = feedTitle = message = failedUrl = "";
-        catalogItem = -1; catalogTop = 0;
-        query = submittedQuery;
-        authors = discoveryScope == OpenLibrary.Scope.AUTHOR;
-        try { load(Flibusta.searchUrl(base(), query, authors), false); }
-        catch (Exception failure) { render(); searchError(); }
-    }
-    private void discoveryScopes(LinearLayout pane) {
-        HorizontalScrollView chooser = new HorizontalScrollView(this);
-        chooser.setHorizontalScrollBarEnabled(false);
-        LinearLayout line = row(); chooser.addView(line);
-        String[] names = {tr("Все", "All"), tr("Названия", "Titles"), tr("Авторы", "Authors")};
-        for (OpenLibrary.Scope scope : OpenLibrary.Scope.values()) {
-            if (line.getChildCount() > 0) space(line);
-            line.addView(discoveryChip(names[scope.ordinal()], discoveryScope == scope, () -> {
-                rememberQuery(); discoveryScope = scope; submitDiscovery();
-            }));
-        }
-        pane.addView(chooser, match()); gap(pane, 12);
     }
     private Button discoveryChip(String label, boolean selected, Runnable action) {
         Button button = control(label, "", false, action);
@@ -669,7 +748,8 @@ public class CatalogActivity extends ComponentActivity {
         return heading;
     }
     private View discoveryArtwork(OpenLibrary.Work value) {
-        return covers.artwork(this, theme, value.coverUrl(), new ReaderIcon(this, "book", theme.muted()));
+        String url = value == work && search != null && search.selected != null ? search.selected.cover() : value.coverUrl();
+        return covers.artwork(this, theme, url, new MainActivity.CoverArt(value.title(), value.title().hashCode()));
     }
     private LinearLayout workRow(OpenLibrary.Work book, boolean featured) {
         LinearLayout row = row();
@@ -746,23 +826,32 @@ public class CatalogActivity extends ComponentActivity {
         }
         hero.addView(heading, weight());
         pane.addView(hero, match()); gap(pane, 16);
-        if (workDetail != null && !workDetail.description().isBlank()) {
-            pane.addView(sectionTitle(tr("О книге", "About the book"))); gap(pane, 6);
-            pane.addView(text(workDetail.description(), 15, theme.muted()), match()); gap(pane, 12);
+        String description = search != null && search.selected != null ? search.selected.summary() : "";
+        if (description.isBlank() && workDetail != null) description = workDetail.description();
+        if (!description.isBlank()) {
+            pane.addView(sectionTitle(tr("Аннотация", "Description"))); gap(pane, 8);
+            pane.addView(text(description, 16, theme.muted()), match()); gap(pane, 24);
         } else if (!discoveryError.isEmpty()) {
-            pane.addView(text(tr("Не удалось загрузить описание", "Could not load the description"), 14, theme.error()), match());
+            pane.addView(text(tr("Не удалось загрузить описание", "Could not load the description"), 14, theme.muted()), match());
             pane.addView(textAction(tr("Повторить", "Retry"), "refresh", () -> {
-                discoveryError = ""; render(); requestDiscovery();
+                discoveryError = ""; requestDiscovery(); refreshDetail();
             }), match());
         }
-        else if (workDetail == null) {
-            pane.addView(loadingCaption(tr("Загружаем описание…", "Loading description…")), match());
-            gap(pane, 8);
-            ReaderSkeleton.add(pane, theme, ReaderSkeleton.Layout.TEXT, 92);
-            gap(pane, 12);
+        if (fromBrowse && search != null && !search.editions.isEmpty()) {
+            Flibusta.Details details = search.editions.get(0).entry.details();
+            if (!details.genres().isEmpty()) pane.addView(text(String.join(" · ", details.genres()), 14, theme.muted()));
+            if (!details.identifier().isEmpty()) pane.addView(text(details.identifier(), 14, theme.muted()));
+            if (!details.size().isEmpty()) pane.addView(text(tr("Размер в каталоге ", "Catalog size ") + details.size(), 14, theme.muted()));
+            if (details.downloads() >= 0) pane.addView(text(tr("Скачиваний ", "Downloads ") + details.downloads(), 14, theme.muted()));
         }
-        if (!work.url().isEmpty()) pane.addView(textAction(tr("Открыть в Open Library", "Open in Open Library"),
-                "external", this::openWorkLink), match());
+        if (!work.originalTitle().equals(work.title())) {
+            View divider = new View(this); divider.setBackgroundColor(theme.subtleOutline());
+            pane.addView(divider, new LinearLayout.LayoutParams(-1, dp(1))); gap(pane, 20);
+            pane.addView(text(tr("Оригинальное название", "Original title"), 13, theme.muted()));
+            gap(pane, 6); pane.addView(text(work.originalTitle(), 16, theme.ink())); gap(pane, 16);
+        }
+        if (!work.url().isEmpty() && workDetail == null && description.isBlank() && !discoveryError.isEmpty())
+            pane.addView(textAction(tr("Открыть в Open Library", "Open in Open Library"), "external", this::openWorkLink), match());
     }
     private void openWorkLink() {
         try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(work.url()))); }
@@ -770,101 +859,464 @@ public class CatalogActivity extends ComponentActivity {
             actionFailed(tr("Не удалось открыть ссылку. Установите браузер.", "Could not open the link. Install a browser."), this::openWorkLink);
         }
     }
-    private void editionFilters() {
-        LinearLayout actions = row();
-        String allLanguages = tr("Все языки", "All languages"), allFormats = tr("Все форматы", "All formats");
-        Button language = discoveryChip(languageFilter.isEmpty() ? allLanguages : languageFilter, !languageFilter.isEmpty(), () -> {
-            List<String> labels = new ArrayList<>(); labels.add(allLanguages);
-            entries.stream().map(entry -> entry.details().language()).filter(value -> !value.isBlank())
-                    .distinct().sorted().limit(20).forEach(labels::add);
-            new ReaderDialogs(this, theme).setTitle(tr("Язык", "Language")).setItems(labels.toArray(new String[0]), (d, i) -> {
-                languageFilter = i == 0 ? "" : labels.get(i); catalogItem = -1; catalogTop = 0; render();
-            }).show();
-        });
-        Button format = discoveryChip(formatFilter.isEmpty() ? allFormats : formatFilter.toUpperCase(Locale.ROOT),
-                !formatFilter.isEmpty(), () -> {
-                    String[] labels = {allFormats, "EPUB", "FB2", "TXT"};
-                    new ReaderDialogs(this, theme).setTitle(tr("Формат", "Format")).setItems(labels, (d, i) -> {
-                        formatFilter = i == 0 ? "" : labels[i].toLowerCase(Locale.ROOT); catalogItem = -1; catalogTop = 0; render();
-                    }).show();
-                });
-        actions.addView(language, weight()); space(actions); actions.addView(format, weight());
-        root.addView(actions, match()); gap(root, 8);
-    }
-    private void editionsPage() {
-        if (!failedUrl.isEmpty()) {
-            content.addView(text(entries.isEmpty() ? tr("Не удалось найти издания", "Could not load editions") : message,
-                    14, theme.error()), match());
-            content.addView(textAction(tr("Повторить запрос OPDS", "Retry OPDS search"), "refresh",
-                    () -> load(failedUrl, false)), match());
-            gap(content, 8);
-        }
-        content.addView(sectionTitle(tr("Доступные издания", "Available editions")), match());
-        gap(content, 8);
-        ListView list = list();
-        adapter = new BaseAdapter() {
-            private List<Flibusta.Entry> available = editionResults();
-            @Override public void notifyDataSetChanged() { available = editionResults(); super.notifyDataSetChanged(); }
-            public int getCount() { return available.size(); }
-            public Object getItem(int i) { return available.get(i); }
-            public long getItemId(int i) { return i; }
-            public View getView(int i, View recycled, ViewGroup parent) { return wrap(editionCard(available.get(i))); }
-        };
-        editionEmpty = text(tr("Файлы не найдены. Попробуйте изменить запрос.",
-                "No files found. Try editing the search."), 16, theme.muted());
-        content.addView(editionEmpty, match());
-        attachPaging(list); list.setAdapter(adapter);
-        content.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
-        list.setSelectionFromTop(catalogItem < 0 ? 0 : catalogItem + 1, catalogTop);
-    }
-    private List<Flibusta.Entry> editionResults() {
-        return entries.stream().filter(Flibusta.Entry::book)
-                .filter(item -> languageFilter.isEmpty() || languageFilter.equals(item.details().language()))
-                .flatMap(item -> editionFormats(item, formatFilter).stream()).limit(96).collect(Collectors.toList());
-    }
     static List<Flibusta.Entry> editionFormats(Flibusta.Entry entry, String formatFilter) {
-        List<Flibusta.Acquisition> links = new ArrayList<>();
-        if (!entry.format().isEmpty()) links.add(new Flibusta.Acquisition(entry.url(), entry.format()));
-        links.addAll(entry.alternatives());
-        return links.stream().filter(link -> formatFilter.isEmpty() || formatFilter.equals(link.format()))
-                .filter(link -> !link.url().isEmpty()).map(link -> new Flibusta.Entry(entry.title(), entry.author(),
-                        entry.summary(), link.url(), link.format(), true, entry.details(), List.of(), entry.cover())).collect(Collectors.toList());
+        return entry.files().stream().filter(link -> formatFilter.isEmpty() || formatFilter.equals(link.format()))
+                .filter(link -> !link.url().isEmpty()).map(entry::only).collect(Collectors.toList());
     }
-    private View editionCard(Flibusta.Entry entry) {
+    private String preferred() { return search.locale.getLanguage(); }
+    private String editionCount(int count) {
+        int last = count % 10, pair = count % 100;
+        String noun = pair >= 11 && pair <= 14 ? "изданий" : last == 1 ? "издание" : last >= 2 && last <= 4 ? "издания" : "изданий";
+        return count + " " + tr(noun, count == 1 ? "edition" : "editions");
+    }
+    private String languageName(String code) {
+        if (code.isEmpty()) return tr("Язык не указан", "Language unknown");
+        String name = Locale.forLanguageTag(code).getDisplayLanguage(getResources().getConfiguration().getLocales().get(0));
+        return name.isEmpty() ? code : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    }
+    private String inLanguage(String language) {
+        return switch (language) {
+            case "ru" -> tr("на русском", "in Russian");
+            case "en" -> tr("на английском", "in English");
+            case "fr" -> tr("на французском", "in French");
+            case "de" -> tr("на немецком", "in German");
+            case "es" -> tr("на испанском", "in Spanish");
+            default -> languageName(language);
+        };
+    }
+    private String availability(Hit hit, boolean detail) {
+        int count = hit.count(preferred());
+        if (count > 0) return editionCount(count) + " " + inLanguage(preferred());
+        if (!hit.editions.isEmpty()) {
+            String lang = hit.editions.get(0).language();
+            if (lang.isEmpty()) return languageName(lang);
+            if (hit.editions.size() == hit.count(lang)) return editionCount(hit.count(lang)) + " " + inLanguage(lang);
+            return tr("Есть на других языках", "Other languages available");
+        }
+        if (detail && search.files.busy()) return tr("Проверяем издания…", "Checking editions…");
+        if (detail && search.files.error()) return tr("Проверка не завершена", "Check incomplete");
+        return detail ? "" : tr("О книге", "About the book");
+    }
+
+    private record Item(String key, Supplier<View> view) {}
+    private final class SearchRows extends BaseAdapter {
+        private final ListView list = new ListView(CatalogActivity.this);
+        private final List<Item> rows = new ArrayList<>();
+        private final LinearLayout tabs = row();
+        private final Map<String, Long> ids = new HashMap<>();
+        private boolean scrolling, deferred;
+        private String scope = "";
+        private int announced;
+        private final Map<String, String> anchors = new HashMap<>();
+        private final long started = SystemClock.uptimeMillis();
+
+        SearchRows() {
+            firstTab = discoveryChip("", true, () -> change(false));
+            secondTab = discoveryChip("", false, () -> change(true));
+            tabs.addView(firstTab, weight()); space(tabs); tabs.addView(secondTab, weight());
+            tabs.setPadding(0, 0, 0, dp(12));
+            if (!compact()) content.addView(tabs, match());
+            list.setTag("discovery-list");
+            list.setDivider(null);
+            list.setItemsCanFocus(true);
+            list.setSelector(new ColorDrawable(Color.TRANSPARENT));
+            list.setAdapter(this);
+            list.setOnScrollListener(new AbsListView.OnScrollListener() {
+                public void onScrollStateChanged(AbsListView view, int state) {
+                    scrolling = state != SCROLL_STATE_IDLE;
+                    if (!scrolling && deferred && searchRows == SearchRows.this) update();
+                }
+                public void onScroll(AbsListView view, int first, int count, int total) {}
+            });
+            content.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+            handler.postDelayed(() -> {
+                if (searchRows == this && (editions ? search.files : search.results).busy()) update();
+            }, 220);
+        }
+        private void change(boolean second) {
+            remember();
+            if (editions) allLanguages = second;
+            else { authorTab = second; author = null; }
+            update();
+        }
+        void remember() {
+            int index = list.getFirstVisiblePosition();
+            if (index >= rows.size() || list.getChildCount() == 0 || !list.isLaidOut()) return;
+            View first = list.getChildAt(0);
+            positions.putString(scope, index == 0 && first.getTop() == 0 ? "" : rows.get(index).key());
+            positions.putInt(scope + ".top", first.getTop());
+            View focus = list.findFocus();
+            if (focus != null && focus.getTag() instanceof String tag) positions.putString(scope + ".focus", tag);
+        }
+        void update() {
+            if (scrolling) { deferred = true; return; }
+            deferred = false;
+            remember();
+            scope = editions ? allLanguages ? "all" : "files" : authorTab ? "authors" : author == null ? "books" : "author";
+            rows.clear();
+            anchors.clear();
+            if (compact()) add("tabs", () -> tabs);
+            if (editions) files(); else books();
+            notifyDataSetChanged();
+            String key = positions.getString(scope, "");
+            key = anchors.getOrDefault(key, key);
+            int target = 0;
+            for (int i = 0; i < rows.size(); i++) if (rows.get(i).key().equals(key)) { target = i; break; }
+            list.setSelectionFromTop(target, target == 0 && key.isEmpty() ? 0 : positions.getInt(scope + ".top"));
+            String previous = positions.getString(scope + ".focus");
+            String focus = anchors.getOrDefault(previous, previous);
+            if (focus != null && !list.isInTouchMode() && (input == null || !input.hasFocus())) list.post(() -> {
+                View view = list.findViewWithTag(focus);
+                if (view != null && view.isShown()) view.requestFocus();
+            });
+        }
+        private void tab(Button button, String label, boolean selected) {
+            button.setText(label); button.setSelected(selected);
+            button.setTextColor(selected ? theme.onSelection() : theme.muted());
+            button.setBackground(theme.tonalFeedback(shape(selected ? theme.selection() : Color.TRANSPARENT, 12),
+                    getResources().getDisplayMetrics().density));
+        }
+        private void books() {
+            tab(firstTab, tr("Книги", "Books"), !authorTab);
+            tab(secondTab, tr("Авторы", "Authors"), authorTab);
+            int count = 0;
+            if (authorTab) {
+                for (Person person : search.index.people()) {
+                    add("person:" + person.id(), () -> authorCard(person));
+                    count++;
+                }
+                if (!search.index.people().isEmpty()) {
+                    Person exact = search.index.people().get(0);
+                    if (identifies(exact, submittedQuery)) {
+                        boolean header = false;
+                        for (Hit hit : search.index.books()) if (hit.matches(exact)) {
+                            if (!header) add("by", () -> sectionTitle(tr("Книги автора", "Books by author")));
+                            header = true;
+                            book(hit);
+                        }
+                    }
+                }
+            } else {
+                if (author != null) add("filter", () -> textAction(author.name(), "close", CatalogActivity.this::back));
+                List<Hit> weak = new ArrayList<>();
+                boolean similar = false, exact = false;
+                for (Hit hit : search.index.books()) {
+                    if (!hit.matches(author)) continue;
+                    if (hit.weak()) { weak.add(hit); continue; }
+                    if (hit.score >= 4) exact = true;
+                    else if (exact && !similar) {
+                        add("similar", () -> sectionTitle(tr("Похожие названия", "Similar titles")));
+                        similar = true;
+                    }
+                    book(hit); count++;
+                }
+                if (!weak.isEmpty()) {
+                    if (count > 0) add("weak", () -> textAction(expanded ? tr("Скрыть другие совпадения", "Hide other matches")
+                            : tr("Другие совпадения · ", "Other matches · ") + weak.size(), "", () -> { expanded = !expanded; update(); }));
+                    if (count == 0 || expanded) weak.forEach(this::book);
+                    count += weak.size();
+                }
+            }
+            footer(search.results, count);
+        }
+        private void book(Hit hit) {
+            String key = hit.work.key().isEmpty() && !hit.editions.isEmpty() ? hit.editions.get(0).entry.url() : hit.key;
+            for (String alias : hit.keys) if (alias.startsWith("https://")) anchors.put("book:" + alias, "book:" + key);
+            add("book:" + key, () -> bookCard(hit));
+        }
+        private void files() {
+            List<Edition> editionsFound = search.editions;
+            int count = search.selected.count(preferred()), total = editionsFound.size();
+            boolean tentative = search.files.busy() || search.files.error() || search.files.more();
+            String local = inLanguage(preferred());
+            local = Character.toUpperCase(local.charAt(0)) + local.substring(1);
+            tab(firstTab, local + (count == 0 && tentative ? "" : " · " + count), !allLanguages);
+            tab(secondTab, tr("Все языки", "All languages") + (total == 0 && tentative ? "" : " · " + total), allLanguages);
+            boolean job = false;
+            for (Edition e : editionsFound) if (allLanguages || e.language().equals(preferred())) {
+                add("edition:" + e.key, () -> editionCard(e));
+                job |= current(e) != null || pendingFile(e) != null;
+            }
+            if (total > 0 && count == 0 && !allLanguages && !tentative) {
+                String language = editionsFound.get(0).language();
+                boolean one = search.selected.count(language) == total;
+                String show = one && !language.isEmpty() ? tr("Показать ", "Show ") + inLanguage(language)
+                        : tr("Показать все языки", "Show all languages");
+                String heading = preferred().equals("ru") ? tr("На русском пока нет", "No Russian editions yet")
+                        : tr("Нет изданий на выбранном языке", "No editions in your language yet");
+                add("foreign", () -> messageCard(heading, availability(search.selected, true), show, () -> change(true)));
+                add("revise", () -> textAction(tr("Уточнить запрос", "Edit search"), "", CatalogActivity.this::revise));
+            }
+            if (job) add("jobs", () -> textAction(downloadsLabel(), "", () -> switchTab(true)));
+            else if (total > 0 && (count > 0 || allLanguages) && !tentative)
+                add("hint", () -> centered(tr("Нажмите на формат, чтобы скачать книгу.", "Tap a format to download the book.")));
+            if (!search.others.isEmpty()) {
+                add("other", () -> sectionTitle(tr("Другие совпадения", "Other matches")));
+                for (Hit hit : search.others) book(hit);
+            }
+            footer(search.files, total);
+        }
+        private void footer(CatalogSearch.Lane lane, int count) {
+            if (announced == 0 && count > 0) list.announceForAccessibility(tr("Найдено ", "Found ") + count);
+            announced = count;
+            if (lane.busy()) {
+                if (SystemClock.uptimeMillis() - started >= 200) add("loading", () -> {
+                    LinearLayout block = column();
+                    block.addView(loadingCaption(editions ? tr("Проверяем другие издания…", "Checking other editions…")
+                            : tr("Ищем книги…", "Finding books…")));
+                    gap(block, 12); placeholder(block, ReaderSkeleton.Layout.BOOK, 90);
+                    return block;
+                });
+                return;
+            }
+            if (lane.error()) {
+                String heading = editions ? tr("Не удалось проверить издания", "Could not check editions") :
+                        lane.unavailable() ? tr("Поиск недоступен", "Search unavailable") : tr("Показаны не все книги", "Some books may be missing");
+                String reason = lane.stale()
+                        ? tr("Часть результатов сохранена более пяти минут назад.", "Some results are more than five minutes old.")
+                        : tr("Не удалось получить ответ. Повторите запрос.", "A source did not respond. Try again.");
+                add("failure", () -> messageCard(heading, reason, tr("Повторить", "Retry"), lane::retry));
+                if (count == 0) add("settings", () -> textAction(tr("Настройки каталога", "Catalog settings"), "", CatalogActivity.this::catalogSettings));
+            } else if (count == 0 && !lane.more()) {
+                String heading = editions ? tr("Издания не найдены", "No editions found") :
+                        authorTab ? tr("Авторы не найдены", "No authors found") : tr("Книг не найдено", "No books found");
+                add("empty", () -> messageCard(heading, tr("Попробуйте другое название или имя автора.",
+                        "Try another title or author."), tr("Изменить запрос", "Edit search"), CatalogActivity.this::revise));
+            }
+            if (lane.more()) add("more", () -> control(editions ? tr("Ещё издания", "More editions")
+                    : tr("Показать ещё", "Show more"), "", false, lane::morePages));
+        }
+        private void add(String key, Supplier<View> view) { rows.add(new Item(key, view)); }
+        @Override public int getCount() { return rows.size(); }
+        @Override public Item getItem(int position) { return rows.get(position); }
+        @Override public boolean hasStableIds() { return true; }
+        @Override public long getItemId(int i) { return ids.computeIfAbsent(rows.get(i).key(), ignored -> (long) ids.size()); }
+        @Override public View getView(int i, View recycled, ViewGroup parent) {
+            Item item = rows.get(i);
+            View view = item.view().get();
+            if (view == tabs) return view;
+            view.setTag(item.key());
+            return wrap(view);
+        }
+    }
+
+    private void revise() {
+        if (work != null) {
+            cancelDiscovery(); work = null; workDetail = null; editions = false;
+            if (fromBrowse) fromBrowse = discovery = false;
+            render(); requestDiscovery();
+        }
+        if (input != null) input.post(this::focusSearch);
+    }
+    private TextView centered(String message) {
+        TextView label = text(message, 14, theme.muted()); label.setGravity(Gravity.CENTER); return label;
+    }
+    private LinearLayout messageCard(String title, String detail, String action, Runnable run) {
+        LinearLayout block = column(); gap(block, 22);
+        block.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        block.addView(sectionTitle(title)); gap(block, 12);
+        block.addView(text(detail, 16, theme.muted())); gap(block, 22);
+        block.addView(control(action, "", true, run), match());
+        return block;
+    }
+    private View authorCard(Person person) {
         LinearLayout card = card();
-        String format = entry.format().toUpperCase(Locale.ROOT);
-        card.addView(text(format + (entry.details().size().isBlank() ? "" : " · " + entry.details().size()), 12, theme.accent()));
-        gap(card, 5);
-        TextView title = preview(entry.title(), 16, theme.ink(), 3); title.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(title); gap(card, 4);
-        String language = entry.details().language();
-        card.addView(text(entry.author() + (language.isBlank() ? "" : " · " + language), 13, theme.muted()));
-        gap(card, 6);
-        boolean queued = inDownloads.contains(entry.url());
-        Button action = control(queued ? downloadsLabel() : tr("Скачать ", "Download ") + format,
-                queued ? "check" : "download", false, () -> download(entry));
-        action.setContentDescription(action.getText() + ": " + entry.title() + (queued ? ", " + format : ""));
-        card.addView(action, match());
+        card.addView(sectionTitle(person.name()));
+        if (!person.aliases().isEmpty()) card.addView(preview(String.join(" · ", person.aliases()), 14, theme.muted(), 3));
+        gap(card, 12);
+        card.addView(control(tr("Показать книги", "Show books"), "", false, () -> {
+            rememberDiscoveryScroll(); hideKeyboard();
+            author = person; authorTab = false; positions.remove("author");
+            search.refine(person); render();
+        }), match());
         return card;
     }
-    private void reviseEditionSearch() {
-        EditText title = field(query, tr("Название", "Title"));
-        title.setSingleLine();
-        AlertDialog dialog = new ReaderDialogs(this, theme).setTitle(tr("Поиск файла", "Find a file")).setView(title)
-                .setNegativeButton(tr("Отмена", "Cancel"), null).setPositiveButton(tr("Найти", "Find"), null).show();
-        dialog.getButton(-1).setOnClickListener(v -> {
-            String term = title.getText().toString().strip();
-            try {
-                String address = Flibusta.searchUrl(base(), term, false);
-                query = term; matchEdition = false;
-                dialog.dismiss();
-                load(address, false);
-            } catch (Exception failure) { title.setError(queryHint()); }
+    private View bookCard(Hit hit) {
+        LinearLayout line = row();
+        line.setPadding(dp(12), dp(12), dp(12), dp(12));
+        line.setBackground(theme.tonalFeedback(shape(theme.surface(), 16), getResources().getDisplayMetrics().density));
+        OpenLibrary.Work book = hit.work;
+        line.addView(covers.artwork(this, theme, hit.cover(), new MainActivity.CoverArt(book.title(), book.title().hashCode())),
+                new LinearLayout.LayoutParams(dp(60), dp(90)));
+        space(line);
+        LinearLayout labels = column();
+        labels.setMinimumHeight(dp(90));
+        TextView title = preview(book.title(), 16, theme.ink(), 3);
+        title.setTypeface(Typeface.DEFAULT_BOLD); labels.addView(title);
+        String by = hit.weak() ? tr("Автор не указан", "Author unknown") : workMetadata(book);
+        gap(labels, 3); labels.addView(preview(by, 14, theme.muted(), 2));
+        labels.addView(new View(this), new LinearLayout.LayoutParams(1, dp(6), 1));
+        String status = availability(hit, false);
+        labels.addView(text(status, 13, theme.onSelection()));
+        line.addView(labels, weight());
+        line.setContentDescription(book.title() + ", " + by + ", " + status);
+        line.setFocusable(true);
+        line.setOnClickListener(v -> {
+            if (editions) editions = false;
+            selectHit(hit);
         });
+        return line;
     }
+
+    private String pendingFile(Edition edition) {
+        for (var file : edition.files.values()) if (preparing.containsKey(file.url())) return file.format();
+        return null;
+    }
+    private JSONObject current(Edition edition) {
+        if (chooseAgain.contains(edition.key)) return null;
+        JSONObject latest = null;
+        for (var file : edition.files.values()) {
+            String key = "\n" + file.format() + "\n" + file.url();
+            JSONObject job = fileJobs.get(BookDownloads.edition(edition.entry.details()) + key);
+            if (job == null) job = fileJobs.get(key);
+            if (job != null && (latest == null || job.optLong("created") > latest.optLong("created"))) latest = job;
+        }
+        return latest;
+    }
+    private String readyLabel(JSONObject job) {
+        return prefs.getBoolean("deleted." + job.optString("book"), false)
+                ? tr("Восстановить", "Restore") : tr("Читать", "Read");
+    }
+    private void chooseFile(Edition edition, Flibusta.Acquisition file) {
+        if (pendingFile(edition) != null) return;
+        chooseAgain.remove(edition.key);
+        preparing.put(file.url(), new Preparation(SystemClock.elapsedRealtime(), () -> chooseFile(edition, file)));
+        try {
+            BookDownloadService.enqueue(this, edition.entry.only(file));
+        } catch (RuntimeException error) {
+            preparing.remove(file.url());
+            actionFailed(tr("Не удалось добавить книгу в загрузки", "Could not queue the book"), () -> chooseFile(edition, file));
+        }
+        if (searchRows != null) searchRows.update();
+        refreshJobs();
+    }
+    private String fileSize(Flibusta.Acquisition file) {
+        return file.bytes() > 0 ? downloadBytes(file.bytes()) : "";
+    }
+    private View editionCard(Edition edition) {
+        LinearLayout card = card();
+        var entry = edition.entry;
+        String title = downloadFacts(edition.fact("publisher"), edition.fact("year"));
+        if (title.isEmpty()) {
+            String id = entry.details().recordId();
+            if (id.isEmpty()) id = entry.details().identifier();
+            if (id.isEmpty()) id = android.net.Uri.parse(entry.url()).getLastPathSegment();
+            title = downloadFacts(entry.details().source(), Objects.toString(id, ""));
+        }
+        if (title.isBlank()) title = entry.title();
+        TextView header = text(title, 17, theme.ink());
+        header.setTypeface(Typeface.DEFAULT_BOLD); card.addView(header);
+        String subtitle = languageName(edition.language());
+        if (!edition.fact("translator").isEmpty()) subtitle = downloadFacts(subtitle, tr("Перевод ", "Translated by ") + edition.fact("translator"));
+        gap(card, 4); card.addView(text(subtitle, 14, theme.muted()));
+        gap(card, 14);
+        String preparingFormat = pendingFile(edition);
+        JSONObject job = current(edition);
+        if (preparingFormat != null) {
+            card.addView(text(tr("Подготовка… ", "Preparing… ") + preparingFormat.toUpperCase(Locale.ROOT), 14, theme.accent()));
+        } else if (job != null) {
+            inlineTransfer(card, edition, job);
+        } else {
+            int count = edition.files.size();
+            boolean stack = usableWidth() < 330 || getResources().getConfiguration().fontScale > 1.1f || count > 2;
+            LinearLayout actions = stack ? column() : row();
+            Map<String,Integer> seen = new HashMap<>();
+            for (var file : edition.files.values()) {
+                if (actions.getChildCount() != 0) { if (stack) gap(actions, 8); else space(actions); }
+                String format = file.format().toUpperCase(Locale.ROOT);
+                if (edition.files.values().stream().filter(f -> f.format().equals(file.format())).count() > 1)
+                    format += " · " + seen.merge(format, 1, Integer::sum);
+                String size = fileSize(file);
+                String verb = tr("Скачать ", "Download ");
+                String label = size.isEmpty() ? verb + format : downloadFacts(format, size);
+                Button button = control(label, size.isEmpty() ? "" : "download", false, () -> chooseFile(edition, file));
+                button.setTextColor(theme.onSelection()); button.setGravity(Gravity.CENTER);
+                button.setTextSize(14);
+                if (!size.isEmpty()) button.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                        new ReaderIcon(this, "download", theme.onSelection()), null, null, null);
+                button.setBackground(theme.tonalFeedback(shape(theme.selection(), 14), getResources().getDisplayMetrics().density));
+                button.setContentDescription(verb + downloadFacts(format, size) + ", " + title + ", " + subtitle);
+                button.setTag("file:" + file.url());
+                actions.addView(button, stack ? match() : weight());
+            }
+            card.addView(actions, match());
+        }
+        return card;
+    }
+    private void inlineTransfer(LinearLayout card, Edition edition, JSONObject job) {
+        String state = downloadState(job);
+        String format = job.optString("downloadFormat", job.optString("format")).toUpperCase(Locale.ROOT);
+        long done = job.optLong("done"), total = job.optLong("total", -1);
+        boolean stack = compact() || usableWidth() < 310;
+        if (state.equals("complete")) {
+            LinearLayout ready = stack ? column() : row();
+            LinearLayout copy = column();
+            copy.addView(text(downloadFacts(format, downloadBytes(done)), 14, theme.muted()));
+            String where = prefs.getBoolean("deleted." + job.optString("book"), false)
+                    ? tr("В корзине", "In Trash") : tr("В библиотеке", "In library");
+            TextView status = text(where, 14, theme.onSelection());
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            copy.addView(status);
+            ready.addView(copy, stack ? match() : weight());
+            if (stack) gap(ready, 8); else space(ready);
+            ready.addView(control(readyLabel(job), "", true, () -> readDownload(job)), stack ? match() : weight());
+            card.addView(ready, match());
+        } else if (BookDownloads.pending(state)) {
+            boolean importing = state.equals("importing");
+            int percent = total > 0 ? (int) Math.min(100, done * 100 / total) : 0;
+            String stage = importing ? tr("Добавляем в библиотеку…", "Adding to library…")
+                    : state.equals("queued") ? tr("В очереди", "Queued") : tr("Скачивание ", "Downloading ") + format;
+            LinearLayout line = row(); line.addView(text(stage, 14, theme.ink()), weight());
+            if (total > 0 && !importing) line.addView(text(percent + "%", 14, theme.accent()));
+            card.addView(line, match());
+            if (total > 0) {
+                gap(card, 8);
+                LinearLayout bar = row(); bar.setBackground(shape(theme.surfaceHigh(), 3));
+                bar.setWeightSum(100);
+                View fill = new View(this); fill.setBackground(shape(theme.accent(), 3));
+                bar.addView(fill, new LinearLayout.LayoutParams(0, dp(5), percent));
+                card.addView(bar, match());
+            }
+            if (!importing) {
+                gap(card, 6);
+                LinearLayout info = row();
+                String bytes = downloadBytes(done) + (total > 0 ? tr(" из ", " of ") + downloadBytes(total) : "");
+                info.addView(text(bytes, 13, theme.muted()), weight());
+                info.addView(iconButton(tr("Отменить загрузку", "Cancel download"), "close", () -> command("cancel", job.optString("id"))));
+                card.addView(info, match());
+            }
+        } else {
+            String reason = state.equals("cancelled") ? tr("Отменено", "Cancelled") : switch (job.optString("error")) {
+                case "space" -> tr("Недостаточно места", "Not enough space");
+                case "size" -> tr("Книга больше 32 МБ", "Book exceeds 32 MB");
+                case "file" -> tr("Не удалось открыть файл", "Invalid book file");
+                default -> tr("Соединение прервано", "Connection interrupted");
+            };
+            TextView failure = text(downloadFacts(reason, format), 14, theme.error());
+            failure.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            card.addView(failure); gap(card, 10);
+            LinearLayout actions = stack ? column() : row();
+            actions.addView(control(tr("Повторить", "Retry"), "", false, () -> {
+                for (var file : edition.files.values()) {
+                    if (file.url().equals(job.optString("url")) && file.format().equals(job.optString("format"))) {
+                        chooseFile(edition, file);
+                        return;
+                    }
+                }
+            }), stack ? match() : weight());
+            if (edition.files.size() > 1) {
+                if (stack) gap(actions, 8); else space(actions);
+                actions.addView(textAction(tr("Другой формат", "Other format"), "", () -> {
+                    chooseAgain.add(edition.key); searchRows.update();
+                }), stack ? match() : weight());
+            }
+            card.addView(actions, match());
+        }
+    }
+
     private void searchField() {
         LinearLayout searchBox = row();
-        GradientDrawable outline = shape(theme.background(), 28); outline.setStroke(dp(1), theme.outline());
+        GradientDrawable outline = shape(discovery ? theme.surface() : theme.background(), 28); outline.setStroke(dp(1), theme.outline());
         searchBox.setBackground(outline); searchBox.setPaddingRelative(dp(4), 0, dp(8), 0);
         String draft = discovery ? discoveryQuery : query;
         input = field(draft, searchHint());
@@ -889,24 +1341,20 @@ public class CatalogActivity extends ComponentActivity {
         });
         searchBox.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
         Button clear = iconButton(tr("Очистить поиск", "Clear search"), "close", this::clearSearch);
+        if (discovery) clear.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 18), getResources().getDisplayMetrics().density));
         clear.setVisibility(draft.isEmpty() ? View.GONE : View.VISIBLE);
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { clear.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE); }
-            @Override public void afterTextChanged(Editable editable) {}
+            @Override public void afterTextChanged(Editable editable) { if (discovery) editDiscovery(); }
         });
         searchBox.addView(clear);
         Button submit = iconButton(tr("Найти", "Find"), "forward", this::search);
         submit.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "forward", theme.accent()), null, null, null);
         LinearLayout.LayoutParams submitParams = (LinearLayout.LayoutParams) submit.getLayoutParams();
         submitParams.setMarginStart(dp(8));
-        if (discovery && draft.isEmpty()) submit.setVisibility(View.GONE);
-        if (discovery) input.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { submit.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE); }
-            public void afterTextChanged(Editable editable) {}
-        });
-        searchBox.addView(submit, submitParams); root.addView(searchBox); gap(root, 8);
+        if (!discovery) searchBox.addView(submit, submitParams);
+        root.addView(searchBox); gap(root, 8);
     }
     private void searchPage() {
         if (!failedUrl.isEmpty()) {
@@ -991,16 +1439,7 @@ public class CatalogActivity extends ComponentActivity {
         if (!author.isEmpty()) { gap(captions, 4); captions.addView(preview(author, 14, theme.muted(), 2)); }
         details.addView(captions, weight());
         card.addView(details, weight());
-        if (!entry.format().isEmpty()) {
-            boolean queued = inDownloads.contains(entry.url());
-            if (queued) {
-                captions.addView(text(tr("В загрузках", "In downloads"), 13, theme.accent()));
-                details.setContentDescription(details.getContentDescription() + ". " + tr("В загрузках", "In downloads"));
-            }
-            String action = queued ? downloadsLabel() + ": " : tr("Скачать: ", "Download: ");
-            Button download = iconButton(action + entry.title(), queued ? "check" : "download", () -> download(entry));
-            card.addView(download);
-        }
+        details.setTag("details:" + entry.url());
         return card;
     }
     private View artwork(Flibusta.Entry entry) {
@@ -1038,7 +1477,7 @@ public class CatalogActivity extends ComponentActivity {
     }
     private void clearSearch() {
         if (discovery) {
-            chooseTopic(topic); focusSearch(); return;
+            input.setText(""); focusSearch(); return;
         }
         generation++;
         if (task != null) task.cancel(true);
@@ -1058,7 +1497,7 @@ public class CatalogActivity extends ComponentActivity {
     }
     private void search() {
         rememberQuery();
-        if (discovery) { submitDiscovery(); return; }
+        if (discovery) { submitDiscovery(true); return; }
         String submitted = query.trim().replaceAll("[\\s\\p{Z}]+", " ").trim();
         if (submitted.isEmpty()) { focusSearch(); return; }
         try {
@@ -1073,7 +1512,7 @@ public class CatalogActivity extends ComponentActivity {
     private void searchError() {
         if (query.isBlank() || query.length() > 200) {
             if (input != null) { input.setError(queryHint()); focusSearch(); }
-            else actionFailed(queryHint(), this::reviseEditionSearch);
+            else actionFailed(queryHint(), this::focusSearch);
         } else actionFailed(tr("Проверьте адрес каталога OPDS", "Check the OPDS catalog address"), this::catalogSettings);
     }
     private void load(String address, boolean append) {
@@ -1091,10 +1530,6 @@ public class CatalogActivity extends ComponentActivity {
         }
         int token = ++generation;
         boolean automatic = prefs.getString("catalog", "auto").equals("auto");
-        boolean filesOnly = editions;
-        OpenLibrary.Work selected = filesOnly && matchEdition ? work : null;
-        List<String> knownTitles = editionTitles;
-        Locale locale = getResources().getConfiguration().getLocales().get(0);
         List<String> mirrors = automatic ? Flibusta.mirrors(prefs) : Collections.singletonList(base());
         task = worker.submit(() -> {
             try {
@@ -1103,38 +1538,22 @@ public class CatalogActivity extends ComponentActivity {
                         loadingLabel.setText(tr("Подключаемся к ", "Connecting to ") + host
                                 + (attempt > 1 ? tr("\nПовторная попытка ", "\nRetry ") + (attempt - 1) : ""));
                 });
-                EditionSearch.Result result;
-                if (selected != null && !append) {
-                    result = EditionSearch.load(selected, address, mirrors, locale, connecting);
-                } else {
-                    Flibusta.Loaded page = filesOnly ? Flibusta.loadMirrors(address, mirrors, connecting)
-                            : Flibusta.loadSearch(address, mirrors, connecting);
-                    if (selected != null) page = EditionSearch.matchingPage(page, selected, knownTitles);
-                    result = new EditionSearch.Result(knownTitles, List.of(page));
-                }
+                Flibusta.Loaded loaded = Flibusta.loadSearch(address, mirrors, connecting);
                 runOnUiThread(() -> {
                     if (!valid(token)) return;
-                    Flibusta.Loaded loaded = result.pages().get(0);
                     if (automatic) prefs.edit().putString("catalog.last", loaded.base()).apply();
                     if (append) rememberScroll();
                     Flibusta.Entry visibleEntry = append && catalogItem >= 0 && catalogItem < entries.size() ? entries.get(catalogItem) : null;
                     if (!append) {
-                        entries.clear(); loadedPages.clear(); editionPages.clear();
-                        editionTitles = selected == null ? List.of() : result.titles();
-                        currentUrl = selected == null ? loaded.url() : address;
+                        entries.clear(); loadedPages.clear();
+                        currentUrl = loaded.url();
                         pendingUrl = ""; catalogItem = -1; catalogTop = 0;
                     }
-                    loadedPages.add(address);
+                    loadedPages.add(address); loadedPages.add(loaded.url());
                     Set<String> existing = new HashSet<>(); for (Flibusta.Entry entry : entries) existing.add(entryKey(entry));
-                    for (Flibusta.Loaded page : result.pages()) {
-                        loadedPages.add(page.url());
-                        for (Flibusta.Entry entry : page.feed().entries()) if (existing.add(entryKey(entry))) entries.add(entry);
-                        String follow = page.feed().next();
-                        if (!follow.isEmpty() && !editionPages.contains(follow)) editionPages.addLast(follow);
-                    }
-                    boolean sorted = !editions && Flibusta.sortByDownloads(entries);
-                    editionPages.removeIf(loadedPages::contains);
-                    next = editionPages.isEmpty() ? "" : editionPages.getFirst();
+                    for (Flibusta.Entry entry : loaded.feed().entries()) if (existing.add(entryKey(entry))) entries.add(entry);
+                    boolean sorted = Flibusta.sortByDownloads(entries);
+                    next = loadedPages.contains(loaded.feed().next()) ? "" : loaded.feed().next();
                     feedTitle = loaded.feed().title(); busy = false; loadingMore = false; pagingFailed = false;
                     message = feedTitle + (entries.isEmpty() ? "" : " · " + entries.size())
                             + (sorted ? tr(" · По скачиваниям среди загруженных", " · Most downloaded among loaded books") : "");
@@ -1195,86 +1614,29 @@ public class CatalogActivity extends ComponentActivity {
     }
     private void updatePaging() {
         if (pagingFooter == null) return;
-        if (editionEmpty != null) editionEmpty.setVisibility(adapter.getCount() == 0
-                && next.isEmpty() && failedUrl.isEmpty() ? View.VISIBLE : View.GONE);
-        boolean moreEditions = editions && !next.isEmpty() && !loadingMore && !pagingFailed;
-        pagingFooter.setVisibility(loadingMore || pagingFailed || moreEditions ? View.VISIBLE : View.GONE);
+        pagingFooter.setVisibility(loadingMore || pagingFailed ? View.VISIBLE : View.GONE);
         pagingSkeleton.setVisibility(loadingMore ? View.VISIBLE : View.GONE);
         pagingLabel.setText(pagingFailed ? tr("Страница недоступна", "Page unavailable") : tr("Загружаем следующие книги…", "Loading more books…"));
-        pagingLabel.setVisibility(moreEditions ? View.GONE : View.VISIBLE);
-        pagingRetry.setText(moreEditions ? tr("Ещё издания", "More editions") : tr("Повторить", "Retry"));
-        pagingRetry.setVisibility(pagingFailed || moreEditions ? View.VISIBLE : View.GONE);
+        pagingLabel.setVisibility(View.VISIBLE);
+        pagingRetry.setText(tr("Повторить", "Retry"));
+        pagingRetry.setVisibility(pagingFailed ? View.VISIBLE : View.GONE);
     }
     private boolean valid(int token) { return !isDestroyed() && token == generation; }
     private void bookDetails(Flibusta.Entry entry) {
-        LinearLayout page = column();
-        LinearLayout head = row();
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(artwork(entry), new LinearLayout.LayoutParams(dp(64), dp(96)));
-        space(head);
-        if (!entry.author().isEmpty()) head.addView(text(entry.author(), 17, theme.accent()), weight());
-        page.addView(head, match());
-        gap(page, 16);
-        detail(page, tr("Жанры", "Genres"), String.join(" · ", entry.details().genres()));
-        detail(page, tr("Язык", "Language"), entry.details().language());
-        detail(page, tr("Издательство", "Publisher"), entry.details().publisher());
-        detail(page, tr("Дата издания", "Published"), entry.details().issued());
-        detail(page, tr("Идентификатор издания", "Edition identifier"), entry.details().identifier());
-        detail(page, tr("Форматы загрузки", "Download formats"), downloadFormats(entry));
-        detail(page, tr("Размер в каталоге", "Catalog file size"), entry.details().size());
-        if (entry.details().downloads() >= 0) { page.addView(text(downloadCount(entry), 14, theme.accent())); gap(page, 16); }
-        if (!entry.description().isEmpty()) detail(page, tr("Аннотация", "Description"), entry.description());
-        else { page.addView(text(tr("Каталог не предоставил аннотацию.", "No description supplied by the catalog."), 14, theme.muted())); gap(page, 12); }
-        if (entry.format().isEmpty()) page.addView(text(tr("У этой записи нет прямой ссылки на EPUB, FB2 или TXT.", "This entry has no direct EPUB, FB2 or TXT link."), 14, theme.muted()));
-        ReaderDialogs dialog = new ReaderDialogs(this, theme).setTitle(entry.title()).setView(page)
-                .setNegativeButton(tr("Закрыть", "Close"), null);
-        if (!entry.format().isEmpty()) dialog.pinActions().setProminentAction()
-                .setPositiveButton(inDownloads.contains(entry.url()) ? downloadsLabel() : tr("Скачать", "Download"),
-                        (d, w) -> download(entry));
-        dialog.show();
-    }
-    private void detail(LinearLayout page, String label, String value) {
-        if (value.isEmpty()) return;
-        page.addView(text(label, 12, theme.muted())); gap(page, 4);
-        TextView content = text(value, 16, theme.ink()); content.setTextIsSelectable(true); page.addView(content); gap(page, 14);
-    }
-    private String downloadCount(Flibusta.Entry entry) {
-        return tr("Скачиваний: ", "Downloads: ") + java.text.NumberFormat.getIntegerInstance(getResources().getConfiguration().getLocales().get(0)).format(entry.details().downloads());
-    }
-    private static String downloadFormats(Flibusta.Entry entry) {
-        StringJoiner formats = new StringJoiner(" / ");
-        formats.add(entry.format().toUpperCase(Locale.ROOT));
-        for (Flibusta.Acquisition link : entry.alternatives()) formats.add(link.format().toUpperCase(Locale.ROOT));
-        return formats.toString();
+        rememberQuery(); rememberScroll();
+        if (loadingMore) {
+            generation++; if (task != null) task.cancel(true); loadingMore = false;
+        }
+        fromBrowse = discovery = true;
+        input = null;
+        Hit hit = new Hit(new OpenLibrary.Work("", entry.title(), entry.author(), 0, 0));
+        if (!entry.url().isEmpty()) hit.add(entry);
+        for (var candidate : entries) {
+            if (candidate != entry && candidate.book() && !candidate.url().isEmpty() && hit.accepts(candidate)) hit.add(candidate);
+        }
+        selectHit(hit);
     }
     private String downloadsLabel() { return tr("Открыть загрузки", "Open downloads"); }
-    private void download(Flibusta.Entry entry) {
-        if (inDownloads.contains(entry.url())) {
-            ReaderNavigation.Motion motion = android.animation.ValueAnimator.areAnimatorsEnabled()
-                    ? new ReaderNavigation.Motion(ReaderNavigation.Tab.SEARCH, false, SystemClock.uptimeMillis()) : null;
-            switchTab(true, motion);
-            return;
-        }
-        try { BookDownloadService.enqueue(this, entry); }
-        catch (RuntimeException error) {
-            actionFailed(tr("Не удалось добавить книгу в загрузки", "Could not queue the book"), () -> download(entry));
-            return;
-        }
-        inDownloads.add(entry.url());
-        if (adapter != null) adapter.notifyDataSetChanged();
-        if (resultsList != null) resultsList.announceForAccessibility(tr("В загрузках. ", "In downloads. ") + entry.title());
-        askDownloadNotifications = true;
-        root.post(this::maybeRequestDownloadNotifications);
-    }
-    private void maybeRequestDownloadNotifications() {
-        if (!askDownloadNotifications || !hasWindowFocus() || isFinishing() || isDestroyed()) return;
-        askDownloadNotifications = false;
-        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("catalog.notificationsRequested", false)
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            prefs.edit().putBoolean("catalog.notificationsRequested", true).apply();
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 5);
-        }
-    }
     private void catalogSettings() { catalogSettings(null); }
     private void catalogSettings(String verified) {
         rememberQuery(); rememberScroll();
@@ -1290,7 +1652,7 @@ public class CatalogActivity extends ComponentActivity {
         if (mirrors.size() > Flibusta.MIRRORS.size()) labels.add(tr("Убрать зеркало", "Remove mirror"));
         int selectedIndex = selected.equals("auto") ? 0 : mirrors.contains(selected) ? mirrors.indexOf(selected) + 1 : -1;
         new ReaderDialogs(this, theme).setTitle(tr("Зеркала каталога", "Catalog mirrors"))
-                .setMessage(tr("Авто переключается между адресами и запоминает рабочий. Новое зеркало проверяется перед добавлением.", "Auto switches between addresses and remembers the working one. New mirrors are checked before adding."))
+                .setMessage(tr("Авто переключается между адресами и запоминает рабочий. Новое зеркало проверяется перед добавлением. Текст поиска передаётся выбранному каталогу и Open Library.", "Auto switches between addresses and remembers the working one. New mirrors are checked before adding. Search text is sent to the selected catalog and Open Library."))
                 .setItems(labels.toArray(new String[0]), selectedIndex, (d, which) -> {
                     if (which <= mirrors.size()) { selectSource(which == 0 ? "auto" : mirrors.get(which - 1)); return; }
                     if (which == mirrors.size() + 1) { addMirror(); return; }
@@ -1307,10 +1669,10 @@ public class CatalogActivity extends ComponentActivity {
         next = message = feedTitle = failedUrl = "";
         pagingFailed = false;
         catalogItem = -1; catalogTop = 0;
-        if (editions && !query.isBlank()) {
-            try { load(Flibusta.searchUrl(base(), query, false), false); }
-            catch (Exception failure) { render(); searchError(); }
-        } else render();
+        if (search != null) {
+            author = null; startSession();
+        }
+        render();
     }
     private void addMirror() {
         EditText address = field("", "https://…/opds"); address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
@@ -1529,7 +1891,7 @@ public class CatalogActivity extends ComponentActivity {
                 action.setPadding(dp(14), 0, dp(14), 0);
                 action.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 14), getResources().getDisplayMetrics().density));
             } else {
-                String label = complete ? tr("Читать", "Read") : tr("Повторить", "Retry");
+                String label = complete ? readyLabel(job) : tr("Повторить", "Retry");
                 action = control(label, "", false, () -> { if (complete) readDownload(job); else command("start", id); });
                 action.setTextSize(13); action.setTypeface(Typeface.DEFAULT_BOLD); action.setGravity(Gravity.CENTER);
                 action.setMinWidth(dp(48)); action.setMinimumWidth(dp(48));
@@ -1665,6 +2027,11 @@ public class CatalogActivity extends ComponentActivity {
     }
     private void readDownload(JSONObject job) {
         String id = job.optString("book");
+        if (prefs.getBoolean("deleted." + id, false)) {
+            prefs.edit().remove("deleted." + id).apply();
+            sendBroadcast(new Intent(getPackageName() + ".BOOKS_IMPORTED").setPackage(getPackageName()));
+            render(); return;
+        }
         if (getCallingActivity() == null) {
             startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     .putExtra(EXTRA_READ_BOOK, id));
@@ -1742,6 +2109,11 @@ public class CatalogActivity extends ComponentActivity {
     }
     private Button textAction(String label, String icon, Runnable action) {
         Button button = control(label, icon, false, action); button.setTextColor(theme.muted());
+        if (icon.isEmpty()) {
+            button.setTextColor(theme.onSelection());
+            button.setBackground(theme.tonalFeedback(shape(Color.TRANSPARENT, 14), getResources().getDisplayMetrics().density));
+            return button;
+        }
         button.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, icon, theme.muted()), null, null, null);
         button.setBackground(theme.feedback(shape(theme.surface(), 14), getResources().getDisplayMetrics().density));
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); return button;
@@ -1767,6 +2139,7 @@ public class CatalogActivity extends ComponentActivity {
     }
     private Button control(String label, String icon, boolean accent, Runnable action) {
         Button button = new Button(this); button.setText(label); button.setTextSize(14); button.setAllCaps(false); button.setMinHeight(dp(48)); button.setMinimumHeight(dp(48)); button.setMinWidth(0); button.setMinimumWidth(0); button.setPadding(dp(12), dp(10), dp(12), dp(10));
+        if (accent && discovery && !downloads) button.setTypeface(Typeface.DEFAULT_BOLD);
         int ink = accent ? theme.onAccent() : theme.ink(); button.setTextColor(ink); button.setStateListAnimator(null);
         int fill = accent ? theme.accent() : downloads ? theme.surface() : theme.surfaceHigh();
         button.setBackground(theme.feedback(shape(fill, 12), getResources().getDisplayMetrics().density));

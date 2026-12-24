@@ -67,7 +67,7 @@ jobs:
       matrix:
         include:
           - group: reading-catalog
-            suites: smoke,catalog
+            suites: smoke,catalog,search
           - group: reader-motion-updates
             suites: ${{ inputs.full_ui && 'motion,adaptive,visual,updates' || 'motion,updates' }}
     steps:
