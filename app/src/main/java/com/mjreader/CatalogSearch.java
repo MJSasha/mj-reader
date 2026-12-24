@@ -14,6 +14,7 @@ import static com.mjreader.OpenLibrary.*;
 
 /** One retained query and one independently pageable work. Only the main thread publishes snapshots. */
 final class CatalogSearch {
+    private static final int AUTO_PAGES = 3;
     private static final ExecutorService catalog = Executors.newFixedThreadPool(4);
     private static final ExecutorService metadata = Executors.newFixedThreadPool(3);
     private static final ExecutorService matching = Executors.newSingleThreadExecutor();
@@ -33,9 +34,12 @@ final class CatalogSearch {
     private final Map<String, List<Entry>> records = new LinkedHashMap<>();
     private final Map<String, List<Entry>> extra = new LinkedHashMap<>();
     private final List<EditionTitle> variants = new ArrayList<>();
+    List<EditionTitle> references = List.of();
+    private boolean checkedIsbns;
     private final Set<String> requestedTitles = new LinkedHashSet<>();
     private final Set<String> refinements = new HashSet<>();
     private final Map<String, String> following = new HashMap<>();
+    private final Map<String, String> alternateIndexes = new HashMap<>();
     private final Set<String> waiting = new HashSet<>();
     private boolean localized;
     private Future<?> grouping;
@@ -62,6 +66,12 @@ final class CatalogSearch {
         if (query.contains("ё") || query.contains("Ё"))
             search(results, query.replace('ё', 'е').replace('Ё', 'Е'), false, null);
         library(query, false, 1);
+        // Keep the literal request too. A number can be part of the book's title.
+        DatedTitle dated = datedTitle(query);
+        if (dated != null) {
+            search(results, dated.title(), false, null);
+            library(dated.title(), false, 1);
+        }
         if (id.isEmpty() && query.matches("[\\p{L} .’'\\-]+") && query.split("\\s+").length <= 4) {
             search(results, query, true, null);
             library(query, true, 1);
@@ -177,7 +187,8 @@ final class CatalogSearch {
 
     private void search(Lane lane, String term, boolean authors, Person filter) {
         try {
-            page(lane, searchUrl(mirrors.get(0), term, authors), authors, filter, 0);
+            page(lane, searchUrl(mirrors.get(0), term, authors), authors, filter, 0,
+                    lane == files ? List.of(term) : List.of());
         } catch (java.io.IOException invalid) {
             lane.failed.put("address", () -> search(lane, term, authors, filter));
         }
@@ -200,8 +211,13 @@ final class CatalogSearch {
         page(lane, address, authors, filter, depth, List.of());
     }
 
-    private Loaded loadPage(String address, String fragment) throws Exception {
-        Loaded loaded = loadMirrors(address, mirrors);
+    private Loaded loadPage(String address, String fragment, boolean optionalIndex) throws Exception {
+        List<String> bases = mirrors;
+        if (optionalIndex) {
+            bases = new ArrayList<>();
+            for (String mirror : mirrors) if (MIRRORS.contains(mirror)) bases.add(mirror);
+        }
+        Loaded loaded = loadMirrors(address, bases, null, optionalIndex);
         if (fragment.isEmpty()) return loaded;
         Feed feed = loaded.feed();
         var matches = new ArrayList<Entry>();
@@ -212,8 +228,11 @@ final class CatalogSearch {
 
     private void page(Lane lane, String address, boolean authors, Person filter, int depth, List<String> titles) {
         String key = pageKey(address);
-        String fragment = titles.isEmpty() || titles.get(0).equals(query) ? "" : titles.get(0);
-        lane.request(key, catalog, depth == 0, () -> loadPage(address, fragment), loaded -> {
+        String fragment = lane == files || titles.isEmpty() || titles.get(0).equals(query) ? "" : titles.get(0);
+        String expectedIsbn = lane == files && !titles.isEmpty() ? isbn(titles.get(0)) : "";
+        boolean optionalIndex = depth == 0 && lane == files && alternateIndexes.containsValue(address)
+                && MIRRORS.stream().anyMatch(base -> address.startsWith(base + "/"));
+        lane.request(key, catalog, depth == 0, () -> loadPage(address, fragment, optionalIndex), loaded -> {
             List<Person> found = new ArrayList<>();
             List<Entry> books = new ArrayList<>();
             for (Entry entry : loaded.feed().entries()) {
@@ -222,10 +241,14 @@ final class CatalogSearch {
                         String name = entry.title().replaceFirst("\\s*\\(\\d+\\)\\s*$", "").strip();
                         found.add(new Person(entry.url(), name, List.of(), entry.url()));
                     } else if (filter != null && depth == 0 && entry.title().toLowerCase(Locale.ROOT)
-                            .matches(".*(все книги|по названию|all books|by title).*")) {
+                            .matches(".*(все книги|по названию|по алфавиту|all books|by title).*")) {
                         page(lane, entry.url(), false, filter, 1);
                     }
                 } else if (!entry.url().isEmpty() && (filter == null || identifies(filter, entry.author()))) {
+                    if (!expectedIsbn.isEmpty()) {
+                        String actual = isbn(entry.details().identifier());
+                        if (!actual.isEmpty() && !actual.equals(expectedIsbn)) continue;
+                    }
                     books.add(entry);
                 }
             }
@@ -247,13 +270,27 @@ final class CatalogSearch {
                 }
             }
             String next = loaded.feed().next();
+            if (depth == 0 && !authors && filter == null && next.isEmpty()) {
+                String alternate = alternateSearch(loaded);
+                if (!alternate.isEmpty()) alternateIndexes.put(key, alternate);
+                else alternateIndexes.remove(key);
+            }
             if (depth == 0 && books.isEmpty() && next.isEmpty() && titles.size() > 1)
                 searchTitle(titles.subList(1, titles.size()));
             String previous = following.put(key, next);
             if (previous != null && !previous.isEmpty()) lane.next.remove(pageKey(previous));
             lane.done.add(pageKey(loaded.url()));
-            if (!next.isEmpty() && !lane.done.contains(pageKey(next)))
-                lane.next.put(pageKey(next), () -> page(lane, next, authors, filter, depth + 1, titles));
+            if (next.isEmpty() || lane.done.contains(pageKey(next))) return;
+            Runnable advance = () -> page(lane, next, authors, filter, depth + 1, titles);
+            // The title index is alphabetical. A full page of partial matches can
+            // precede the actual title. Follow only server-provided continuations.
+            boolean primary = lane == results && !titles.isEmpty() && fragment.isEmpty() && query.length() >= 4;
+            boolean crowded = primary && (depth > 0 || books.size() >= 16
+                    && books.stream().noneMatch(b -> normalize(catalogTitle(b.title())).equals(normalize(query))));
+            boolean selectedTitle = lane == files && !titles.isEmpty() && titles.get(0).equalsIgnoreCase(selected.work.title());
+            if (depth < AUTO_PAGES && (crowded || selectedTitle) && SystemClock.elapsedRealtime() < lane.deadline)
+                advance.run();
+            else lane.next.put(pageKey(next), advance);
         });
     }
 
@@ -279,6 +316,8 @@ final class CatalogSearch {
         others = List.of();
         extra.clear();
         variants.clear();
+        references = List.of();
+        checkedIsbns = false;
         requestedTitles.clear(); waiting.clear();
         expand();
         rebuild();
@@ -289,6 +328,11 @@ final class CatalogSearch {
         if (!work.key().isEmpty()) {
             files.request("translations:" + work.key(), metadata, false, () -> editionTitles(work), titles -> {
                 variants.addAll(titles);
+                var byIsbn = new LinkedHashMap<String, EditionTitle>();
+                for (EditionTitle title : variants) if (!title.isbn().isEmpty()) byIsbn.putIfAbsent(title.isbn(), title);
+                var rows = new ArrayList<>(byIsbn.values());
+                rows.sort(Comparator.comparing(row -> !language(row.language()).equals(locale.getLanguage())));
+                references = List.copyOf(rows);
                 searchTitles();
             });
         }
@@ -299,13 +343,38 @@ final class CatalogSearch {
         List<EditionTitle> candidates = new ArrayList<>(selected.work.variants());
         candidates.addAll(variants);
         for (String title : titles(selected.work, candidates, locale)) {
-            if (requestedTitles.size() == 5 || !requestedTitles.add(normalize(title))) continue;
+            if (requestedTitles.size() == MAX_QUERIES || !requestedTitles.add(normalize(title))) continue;
             requestTitle(title);
         }
     }
 
     private void resumeTitles() {
         for (String title : new ArrayList<>(waiting)) requestTitle(title);
+    }
+
+    // A non-empty response may contain only namesakes. Check the second
+    // index for this work before falling back to the linked ISBNs.
+    private void checkAlternatives() {
+        if (!editions.isEmpty() || files.busy() || files.more()) return;
+        String title = selected.work.title();
+        try {
+            String key = pageKey(searchUrl(mirrors.get(0), title.equalsIgnoreCase(query) ? query : title, false));
+            String alternate = alternateIndexes.get(key);
+            if (alternate != null && !files.done.contains(pageKey(alternate)) && !results.done.contains(pageKey(alternate))
+                    && !files.failed.containsKey(pageKey(alternate))) {
+                page(files, alternate, false, null, 0, List.of(title));
+                return;
+            }
+        } catch (java.io.IOException invalid) { return; }
+        if (checkedIsbns || references.isEmpty()) return;
+        checkedIsbns = true;
+        int remaining = MAX_QUERIES - requestedTitles.size();
+        for (EditionTitle row : references) {
+            if (remaining <= 0) break;
+            if (row.isbn().equals(isbn(query))) continue;
+            search(files, row.isbn(), false, null);
+            remaining--;
+        }
     }
 
     // If the same OPDS request is in flight, subscribe to it, including its continuation.
@@ -321,8 +390,11 @@ final class CatalogSearch {
                     String next = following.getOrDefault(key, "");
                     if (next.isEmpty()) break;
                     key = pageKey(next);
+                    if (results.active.containsKey(key)) { waiting.add(title); return; }
                     if (results.done.contains(key) || files.done.contains(key)) continue;
-                    files.next.put(key, () -> page(files, next, false, null, 1));
+                    if (selected.count(locale.getLanguage()) == 0 && visited.size() <= AUTO_PAGES)
+                        page(files, next, false, null, visited.size(), List.of(title));
+                    else files.next.put(key, () -> page(files, next, false, null, 1));
                     break;
                 }
                 return;
@@ -367,6 +439,7 @@ final class CatalogSearch {
                 Hit enriched = new Hit(match.work);
                 enriched.keys.addAll(match.keys);
                 enriched.authors.addAll(match.authors);
+                enriched.authorKeys.addAll(match.authorKeys);
                 enriched.titles.addAll(match.titles);
                 for (EditionTitle variant : translated) enriched.titles.add(normalize(variant.title()));
                 for (Edition edition : match.editions) enriched.editions.add(new Edition(edition));
@@ -388,6 +461,7 @@ final class CatalogSearch {
                     editions = found.editions;
                     others = otherMatches;
                     if (linked) expand();
+                    checkAlternatives();
                 }
                 // One confirmed translation or ISBN title per query, never a request per result.
                 if (!localized && !query.isBlank()) for (Hit hit : next.books()) {

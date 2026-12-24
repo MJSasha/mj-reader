@@ -24,6 +24,8 @@ final class SearchCheck {
     private final AtomicInteger bodies = new AtomicInteger(), queries = new AtomicInteger();
     private final AtomicInteger attempts = new AtomicInteger();
     private final List<String> shortQueries = new CopyOnWriteArrayList<>();
+    private final List<String> volumePages = new CopyOnWriteArrayList<>();
+    private final List<String> isbnQueries = new CopyOnWriteArrayList<>();
     private final CountDownLatch slow = new CountDownLatch(1);
     private boolean manual;
     private volatile boolean offline;
@@ -36,6 +38,17 @@ final class SearchCheck {
         {"title":"El jilguero","language":["spa"]},{"title":"Щегол","language":["eng","rus"],"isbn":["9781234567897"]}]}}]}
         """;
     private static final String EMPTY = "{\"docs\":[]}";
+    private static final String TWILIGHT = """
+        {"docs":[{"key":"OL401W","title":"Twilight","author_key":["OL41A"],"author_name":["Stephenie Meyer"],
+            "first_publish_year":2005,"editions":{"docs":[{"title":"Сумерки","language":["rus"]}]}},
+            {"key":"OL402W","title":"Сумерки","author_key":["OL42A"],"author_name":["Дмитрий Глуховский"],"first_publish_year":2009},
+            {"key":"OL403W","title":"Сумерки","author_key":["OL43A"],"author_name":["Стефани Майер"],"first_publish_year":2005}]}
+        """;
+    private static final String YESTERYEAR = """
+        {"docs":[{"key":"OL501W","title":"Yesteryear","author_key":["OL51A"],"author_name":["Caro Claire Burke"],"first_publish_year":2026},
+            {"key":"OL502W","title":"Yesteryear","author_key":["OL52A"],"author_name":["Dorothy Garlock"],"first_publish_year":1995},
+            {"key":"OL503W","title":"Yesteryear","author_key":["OL52A"],"author_name":["Dorothy Garlock"],"first_publish_year":1995}]}
+        """;
     private static final String AUTHOR = """
         {"docs":[{"key":"OL901A","name":"Donna Tartt","alternate_names":["Донна Тартт"]}]}
         """;
@@ -43,6 +56,14 @@ final class SearchCheck {
     private JSONObject response(String address) throws IOException, JSONException {
         Uri uri = Uri.parse(address);
         String term = uri.getQueryParameter("q");
+        if (address.contains("/OL601W/editions.json")) return new JSONObject("""
+            {"entries":[{"title":"Орбита","languages":[{"key":"/languages/rus"}],"isbn_13":["9781234567880"]}]}
+            """);
+        if (address.contains("/OL501W/editions.json")) return new JSONObject("""
+            {"entries":[{"title":"Yesteryear","languages":[{"key":"/languages/eng"}],
+              "publishers":["Knopf"],"publish_date":"April 2026","isbn_13":["9780593804216"]},
+              {"title":"Yesteryear","languages":[{"key":"/languages/dut"}],"isbn_13":["9789028454057"]}]}
+            """);
         if (address.contains("editions.json")) return new JSONObject("{\"entries\":[]}");
         if (term == null) return new JSONObject("{}");
         if (offline || "Сбой".equals(term) || "Частично".equals(term)) throw new IOException("Offline");
@@ -51,6 +72,11 @@ final class SearchCheck {
             return new JSONObject(META);
         }
         boolean authors = address.contains("/authors.json");
+        if (!authors && term.equalsIgnoreCase("Сумерки")) return new JSONObject(TWILIGHT);
+        if (!authors && term.equalsIgnoreCase("Yesteryear")) return new JSONObject(YESTERYEAR);
+        if (!authors && term.equals("Орбита")) return new JSONObject("""
+            {"docs":[{"key":"OL601W","title":"Орбита","author_name":["Мира Соколова"]}]}
+            """);
         if (!authors && term.equals("пять языков любви"))
             return new JSONObject("""
                     {"docs":[{"key":"OL9001W","title":"Пять языков любви / The Five Love Languages","author_name":["Gary Chapman"]},
@@ -92,9 +118,33 @@ final class SearchCheck {
             String q = uri.getQueryParameter("q");
             boolean authors = path.contains("searchType=authors");
             String body = "";
-            if (term.equals("Сбой") || path.startsWith("/broken/")) code = 404;
             if (path.startsWith("/old/")) Thread.sleep(1600);
-            if (path.contains("/more")) {
+            if (term.equals("Сбой") || path.startsWith("/broken/")) code = 404;
+            else if (path.startsWith("/incompatible/opds"))
+                body = "<link rel='search' type='application/atom+xml' href='/opds/search?q={searchTerms}'/>";
+            else if (path.startsWith("/mixed/opds") && !authors) {
+                if ("Yesteryear".equals(term)) body = entry("garlock", "Роковые тайны [Yesteryear - ru]", "Гарлок Дороти", "ru", "1997")
+                        + "<link rel='search' type='application/atom+xml' href='https://invalid.test/search?q={searchTerms}'/>";
+                if ("Yesteryear".equals(q)) body = unlabelled("31", q, "Caro Claire Burke")
+                        + unlabelled("32", q, "Caro Claire Burke") + unlabelled("33", "The Snows of Yesteryear", "Gregor von Rezzori");
+            } else if (path.contains("/volume/")) {
+                String number = uri.getLastPathSegment();
+                volumePages.add(number);
+                body = switch (number) {
+                    case "2" -> {
+                        Thread.sleep(450);
+                        yield entry("other", "Летние сумерки", "Мира", "ru", "2003") + "<link rel='next' href='/ru/opds/volume/3'/>";
+                    }
+                    case "3" -> entry("one", "Сумерки", "Майер Стефани", "ru", "2010")
+                            + entry("two", "Сумерки", "Стефани Майер", "ru", "2010")
+                            + entry("third", "Сумерки", "Глуховский Дмитрий", "ru", "2007")
+                            + "<link rel='next' href='/ru/opds/volume/4'/>";
+                    case "4" -> entry("print", "Сумерки [litres с оптимизированной обложкой]", "Майер Стефани", "ru", "2008")
+                            + entry("adaptation", "Сумерки [пересказ]", "Майер Стефани", "ru", "2010")
+                            + "<link rel='next' href='/ru/opds/volume/3'/>";
+                    default -> "";
+                };
+            } else if (path.contains("/more")) {
                 if (attempts.getAndIncrement() == 0) code = 404;
                 body = entry("more", "Продолжение", "Ирина Луговая", "ru", "2018")
                         + "<link rel='next' href='/ru/opds/more'/>";
@@ -120,6 +170,17 @@ final class SearchCheck {
             } else {
                 queries.incrementAndGet();
                 body = switch (term) {
+                    case "Сумерки" -> entry("partial", "Другие сумерки", "Мира", "ru", "2000").repeat(20)
+                            + "<link rel='next' href='/ru/opds/volume/2'/>";
+                    case "Yesteryear" -> entry("garlock", "Роковые тайны [Yesteryear - ru]", "Гарлок Дороти", "ru", "1997");
+                    case "9780593804216", "9789028454057" -> {
+                        isbnQueries.add(term);
+                        yield entry("wrong", "Yesteryear", "Dorothy Garlock", "en", "1995");
+                    }
+                    case "9781234567880" -> entry("byisbn", "Орбита", "Соколова Мира", "ru", "2020")
+                            .replace("</entry>", "<dc:identifier>urn:isbn:9781234567880</dc:identifier></entry>")
+                            + entry("conflict", "Орбита", "Соколова Мира", "ru", "2017")
+                            .replace("</entry>", "<dc:identifier>urn:isbn:9781234567897</dc:identifier></entry>");
                     case "Щегол", "щегол", "Медленно", "Частично", "9781234567897" -> rows();
                     case "Жюль Верн" -> entry("life", "Жюль Верн", "Иван Иванов", "ru", "2025");
                     case "Тартт" -> entry("bio", "Тартт", "Иван Иванов", "ru", "2021");
@@ -153,7 +214,42 @@ final class SearchCheck {
         } else out.write(data);
     }
 
+    private void checkMirrorIndexes() throws Exception {
+        String absent = origin + "/broken/opds";
+        String supplemental = absent + "/search?searchType=books&q=query";
+        require(Flibusta.loadMirrors(supplemental, List.of(absent), null, true).feed().entries().isEmpty(),
+                "A legacy mirror can lack the optional index without breaking the main results");
+        try {
+            Flibusta.loadMirrors(supplemental, List.of(absent));
+            throw new AssertionError("A required request cannot ignore 404");
+        } catch (IOException expected) { }
+        String mismatched = origin + "/incompatible/opds";
+        String continuation = Flibusta.searchUrl(mismatched, "Щегол", false) + "&pageNumber=3";
+        var page = Flibusta.loadMirrors(continuation, List.of(mismatched, origin + "/ru/opds"));
+        require(!page.feed().entries().isEmpty() && page.base().endsWith("/ru/opds"),
+                "A different mirror's empty q template must not terminate searchTerm pagination");
+    }
+
     private void grouping() throws Exception {
+        require(datedTitle("1984") == null && datedTitle("Yesteryear 2026го").year() == 2026,
+                "A year can qualify a title but is also a title in its own right");
+        var numbered = parse(entry("first", "Метро", "Ирина Иванова", "ru", "2033")
+                + entry("second", "Метро 2033", "Дмитрий Глуховский", "ru", "2005"));
+        require(group("Метро 2033", "ru", List.of(), List.of(), numbered).books().get(0).work.title().equals("Метро 2033"),
+                "Keep literal titles ahead of publication years");
+        var originals = OpenLibrary.works(new JSONObject(TWILIGHT), true);
+        var translated = parse(entry("rus", "Сумерки", "Майер Стефани", "ru", "2010"));
+        require(group("Сумерки", "ru", List.of(originals.get(0)), List.of(), translated).books().size() == 1,
+                "A linked Russian title is sufficient even when the duplicate metadata record disappears");
+        require(group("Сумерки", "ru", originals, List.of(), List.of()).books().size() == 2,
+                "Link the translated work to the local record");
+        for (String different : List.of(TWILIGHT.replace("Стефани Майер", "Стефани Майерс"),
+                TWILIGHT.replace("Майер\"],\"first_publish_year\":2005", "Майер\"],\"first_publish_year\":2011"),
+                TWILIGHT.replace("\"rus\"", "\"eng\""))) {
+            var works = OpenLibrary.works(new JSONObject(different), true);
+            require(group("Сумерки", "ru", works, List.of(), List.of()).books().size() == 3,
+                    "Require matching names, publication year and a confirmed translation");
+        }
         require(titleFragments("Война и мир. Том 1").isEmpty() && titleFragments("три слова том").isEmpty()
                 && titleFragments("978-1-23456-789-7").isEmpty() && titleFragments("Жюль Верн").isEmpty(),
                 "Do not shorten volumes, ISBNs or short queries");
@@ -241,7 +337,9 @@ final class SearchCheck {
             Thread.sleep(480);
             require(queries.get() == 0, "One character waits for explicit submission");
             submit(); awaitTag("empty");
+            checkMirrorIndexes();
             checkTitleSearch();
+            checkEditionSearch();
             changeMirror("/old/opds"); type("Щегол", true);
             Thread.sleep(300);
             changeMirror("/ru/opds");
@@ -389,6 +487,53 @@ final class SearchCheck {
         click("In Russian · 0"); awaitTag("foreign");
         click("All languages · 2"); awaitTag("file:" + origin + "/b/11/fb2");
         require(bodies.get() == 0 && shortQueries.size() == 3, "No automatic download or unnecessary fallback query");
+        back(); back();
+    }
+
+    private void checkEditionSearch() throws Exception {
+        type("Сумерки", true);
+        tap("book:OL401W"); click("Choose edition");
+        await(() -> !session().files.busy() && !session().results.busy() && session().editions.size() == 3,
+                "Reach translations on pages three and four after selecting a metadata result");
+        require(volumePages.equals(List.of("2", "3", "4")) && !session().files.more(),
+                "Reuse in-flight pages and stop on a repeated link");
+        require(session().index.books().stream().filter(hit -> hit.work.title().equals("Сумерки")).count() == 2
+                && session().index.books().stream().anyMatch(hit -> hit.work.key().equals("OL402W") && hit.count("ru") == 1),
+                "Merge linked names across scripts and leave the unrelated work separate");
+        awaitTag("file:" + origin + "/one.fb2");
+        awaitTag("file:" + origin + "/two.epub");
+        awaitTag("file:" + origin + "/print.epub");
+        back(); back();
+        type("Yesteryear", true);
+        awaitTag("book:OL501W");
+        await(() -> !session().results.busy(), "Namesake lookup");
+        require(session().index.books().stream().filter(hit -> hit.work.title().equals("Yesteryear")).count() == 2,
+                "Deduplicate identical metadata without merging Burke and Garlock");
+        tap("book:OL501W"); click("Choose edition");
+        awaitTag("no-files"); awaitTag("isbn:9780593804216"); awaitText("Knopf · 2026");
+        require(session().editions.isEmpty() && session().references.size() == 2
+                && session().references.stream().anyMatch(row -> language(row.language()).equals("nl"))
+                && isbnQueries.size() == 2 && isbnQueries.containsAll(List.of("9780593804216", "9789028454057")),
+                "Show publication facts separately when the catalog contains only a namesake");
+        back(); back();
+        type("Yesteryear 2026", true);
+        await(() -> !session().results.busy() && !session().index.books().isEmpty()
+                && session().index.books().get(0).work.key().equals("OL501W") && session().index.books().get(0).score >= 4,
+                "Year-qualified lookup prefers the 2026 work and keeps namesakes below it");
+        changeMirror("/mixed/opds");
+        tap("book:OL501W"); click("Choose edition");
+        awaitTag("file:" + origin + "/b/31/epub");
+        awaitTag("file:" + origin + "/b/32/fb2");
+        require(session().editions.size() == 2 && session().selected.count("") == 2
+                && session().editions.stream().allMatch(edition -> edition.files.size() == 2 && edition.fact("year").isEmpty()),
+                "A nonempty legacy search must not hide newer files or supply an unverified edition year");
+        capture("search-mixed-index");
+        back(); back();
+        changeMirror("/ru/opds");
+        type("Орбита", true);
+        tap("book:OL601W"); click("Choose edition");
+        awaitTag("file:" + origin + "/byisbn.epub");
+        require(session().editions.size() == 1 && bodies.get() == 0, "ISBN-only file still needs an explicit format choice");
         back(); back();
     }
 

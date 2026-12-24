@@ -412,7 +412,7 @@ public class CatalogActivity extends ComponentActivity {
         if (editions && !downloads && work != null && !compact()) {
             LinearLayout headingCopy = column();
             headingCopy.addView(title);
-            headingCopy.addView(preview(work.title(), 14, theme.muted(), 1));
+            headingCopy.addView(preview(downloadFacts(work.title(), work.author()), 14, theme.muted(), 1));
             mast.addView(headingCopy, weight());
         } else mast.addView(title, weight());
         if (!downloads && !discovery && work == null) {
@@ -862,6 +862,8 @@ public class CatalogActivity extends ComponentActivity {
         }
         if (detail && search.files.busy()) return tr("Проверяем издания…", "Checking editions…");
         if (detail && search.files.error()) return tr("Проверка не завершена", "Check incomplete");
+        if (detail && !search.files.more() && !search.references.isEmpty())
+            return tr("Издания найдены, файлы недоступны", "Edition details only, no files found");
         return detail ? "" : tr("О книге", "About the book");
     }
 
@@ -924,7 +926,10 @@ public class CatalogActivity extends ComponentActivity {
             scope = editions ? allLanguages ? "all" : "files" : authorTab ? "authors" : author == null ? "books" : "author";
             rows.clear();
             anchors.clear();
-            if (compact()) add("tabs", () -> tabs);
+            boolean referencesOnly = editions && search.editions.isEmpty() && !search.references.isEmpty()
+                    && !search.files.more();
+            tabs.setVisibility(referencesOnly ? View.GONE : View.VISIBLE);
+            if (compact() && !referencesOnly) add("tabs", () -> tabs);
             if (editions) files(); else books();
             notifyDataSetChanged();
             String key = positions.getString(scope, "");
@@ -1027,7 +1032,35 @@ public class CatalogActivity extends ComponentActivity {
                 add("other", () -> sectionTitle(tr("Другие совпадения", "Other matches")));
                 for (Hit hit : search.others) book(hit);
             }
-            footer(search.files, total);
+            if (total == 0 && !search.references.isEmpty() && !search.files.more()) {
+                if (search.files.busy() || search.files.error()) footer(search.files, 0);
+                else add("no-files", () -> {
+                    LinearLayout block = column();
+                    block.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                    block.addView(sectionTitle(tr("Файлы не найдены", "No files found")));
+                    gap(block, 8);
+                    block.addView(text(tr("В этом каталоге не удалось найти файл для скачивания.",
+                            "No download was found in this catalog."), 16, theme.muted()));
+                    return block;
+                });
+                add("references", () -> sectionTitle(tr("Издания в Open Library", "Editions in Open Library")));
+                for (var reference : search.references)
+                    add("isbn:" + reference.isbn(), () -> referenceCard(reference));
+                add("open-work", () -> textAction(tr("Открыть в Open Library", "Open in Open Library"), "external",
+                        CatalogActivity.this::openWorkLink));
+                add("revise", () -> textAction(tr("Уточнить запрос", "Edit search"), "", CatalogActivity.this::revise));
+            } else footer(search.files, total);
+        }
+        private View referenceCard(OpenLibrary.EditionTitle reference) {
+            LinearLayout card = card();
+            String title = downloadFacts(reference.publisher(), reference.year());
+            TextView heading = text(title.isEmpty() ? reference.title() : title, 17, theme.ink());
+            heading.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(heading);
+            gap(card, 4);
+            String language = languageName(EditionSearch.language(reference.language()));
+            card.addView(text(downloadFacts(language, "ISBN " + reference.isbn()), 14, theme.muted()));
+            return card;
         }
         private void footer(CatalogSearch.Lane lane, int count) {
             if (announced == 0 && count > 0) list.announceForAccessibility(tr("Найдено ", "Found ") + count);
@@ -1119,7 +1152,9 @@ public class CatalogActivity extends ComponentActivity {
         String by = hit.weak() ? tr("Автор не указан", "Author unknown") : workMetadata(book);
         gap(labels, 3); labels.addView(preview(by, 14, theme.muted(), 2));
         labels.addView(new View(this), new LinearLayout.LayoutParams(1, dp(6), 1));
-        String status = availability(hit, false);
+        boolean selected = search.selected != null && hit.sameWork(search.selected);
+        String status = availability(selected ? search.selected : hit, selected);
+        if (status.isEmpty()) status = tr("О книге", "About the book");
         labels.addView(text(status, 13, theme.onSelection()));
         line.addView(labels, weight());
         line.setContentDescription(book.title() + ", " + by + ", " + status);

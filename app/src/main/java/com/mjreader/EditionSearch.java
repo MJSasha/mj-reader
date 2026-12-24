@@ -7,7 +7,9 @@ import static com.mjreader.Flibusta.*;
 
 /** Pure matching and grouping. A work is not a download identity. */
 final class EditionSearch {
-    private static final int MAX_QUERIES = 5;
+    static final int MAX_QUERIES = 5;
+    private static final java.util.regex.Pattern TITLE_YEAR = java.util.regex.Pattern.compile(
+            "(?iu)^(.+\\p{L})\\s+((?:19|20)[0-9]{2})(?:-?го| года)?$");
     private static final String[] RUSSIAN_LATIN = {
             "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
             "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"
@@ -23,6 +25,7 @@ final class EditionSearch {
             case "fra", "fre", "french", "французский" -> "fr";
             case "spa" -> "es";
             case "ger", "deu" -> "de";
+            case "dut", "nld" -> "nl";
             default -> value;
         };
     }
@@ -73,6 +76,49 @@ final class EditionSearch {
                 .replaceAll("(?<=\\p{IsLatin})\\p{M}+", "");
         return Normalizer.normalize(decomposed, Normalizer.Form.NFKC)
                 .replaceAll("[^\\p{L}\\p{M}\\p{N}]+", " ").strip();
+    }
+
+    // Ignore only known distribution labels. Keep subtitles, volume numbers and adaptations.
+    static String catalogTitle(String title) {
+        return title.endsWith("]") ? title.replaceFirst("(?iu)\\s+\\[litres(?: с оптимизированной обложкой)?\\]$", "") : title;
+    }
+
+    record DatedTitle(String title, int year) {}
+
+    static DatedTitle datedTitle(String query) {
+        var match = TITLE_YEAR.matcher(query);
+        if (!match.matches()) return null;
+        return new DatedTitle(match.group(1), Integer.parseInt(match.group(2)));
+    }
+
+    private static List<String> nameSounds(String name) {
+        List<String> parts = new ArrayList<>();
+        for (String word : normalize(romanizeRussian(name)).split(" ")) {
+            if (word.length() < 3) return List.of();
+            parts.add(word.replace("ph", "f").replaceFirst("enie$", "ani").replaceFirst("ie$", "i").replace("ey", "ay"));
+        }
+        Collections.sort(parts);
+        return parts;
+    }
+
+    // Open Library can list the translation as its own work. Require a linked
+    // Russian title, the same publication year and matching full names in both scripts.
+    private static boolean sameRecord(Work a, Work b) {
+        if (a.year() <= 0 || a.year() != b.year() || !normalize(a.title()).equals(normalize(b.title()))) return false;
+        if (!a.authorKey().isEmpty() && a.authorKey().equals(b.authorKey()))
+            return normalize(a.originalTitle()).equals(normalize(b.originalTitle()));
+        Work local = a.author().matches("[а-яА-ЯёЁ -]+") ? a : b;
+        Work foreign = local == a ? b : a;
+        return local.title().equals(local.originalTitle()) && translatedName(foreign, local.author(), normalize(local.title()));
+    }
+
+    private static boolean translatedName(Work foreign, String author, String title) {
+        if (!author.matches("[а-яА-ЯёЁ -]+") || !foreign.author().matches("[a-zA-Z -]+")
+                || title.equals(normalize(foreign.originalTitle()))) return false;
+        List<String> names = nameSounds(author);
+        return names.size() >= 2 && names.equals(nameSounds(foreign.author()))
+                && foreign.variants().stream().anyMatch(v -> language(v.language()).equals("ru")
+                        && normalize(v.title()).equals(title));
     }
 
     // One missing or misremembered edge word. Keep identifiers, volume numbers,
@@ -238,6 +284,7 @@ final class EditionSearch {
         final String key;
         final Set<String> titles = new LinkedHashSet<>();
         final Set<String> authors = new LinkedHashSet<>();
+        final Set<String> authorKeys = new HashSet<>();
         private final Set<String> observed = new HashSet<>();
         final List<Edition> editions = new ArrayList<>();
         final Set<String> keys = new LinkedHashSet<>();
@@ -248,10 +295,12 @@ final class EditionSearch {
             this.work = work;
             key = work.key().isEmpty() ? normalize(work.title()) + "\n" + normalize(work.author()) : work.key();
             keys.add(key);
-            authors.add(work.author());
             addTitles(work);
         }
         void addTitles(Work item) {
+            if (!item.key().isEmpty()) keys.add(item.key());
+            if (!item.authorKey().isEmpty()) authorKeys.add(item.authorKey());
+            authors.add(item.author());
             titles.add(normalize(item.title()));
             titles.add(normalize(item.originalTitle()));
             for (EditionTitle variant : item.variants()) titles.add(normalize(variant.title()));
@@ -262,11 +311,11 @@ final class EditionSearch {
         }
         boolean matches(Person person) {
             if (person == null) return true;
-            if (!work.authorKey().isEmpty() && person.id().matches("OL[0-9]+A")) return work.authorKey().equals(person.id());
+            if (!authorKeys.isEmpty() && person.id().matches("OL[0-9]+A")) return authorKeys.contains(person.id());
             return names(person).stream().anyMatch(this::matchesAuthor);
         }
         boolean accepts(Entry entry) {
-            String title = normalize(entry.title());
+            String title = normalize(catalogTitle(entry.title()));
             if (!titles.contains(title)) return false;
             if (entry.author().isBlank() || work.author().isBlank())
                 return keys.contains(entry.url()) || editions.stream().anyMatch(edition -> edition.accepts(entry));
@@ -277,6 +326,7 @@ final class EditionSearch {
                 return true;
             }
             String isbn = isbn(entry.details().identifier());
+            if (!work.key().isEmpty() && translatedName(work, entry.author(), title)) return true;
             // Transliteration is evidence only alongside a linked translated title or exact identifier.
             return (!isbn.isEmpty() && work.identifiers().contains(isbn)
                     || !work.key().isEmpty() && !normalize(work.originalTitle()).equals(title))
@@ -305,7 +355,7 @@ final class EditionSearch {
         boolean weak() { return work.author().isBlank(); }
 
         boolean related(Entry entry) {
-            if (!titles.contains(normalize(entry.title()))) return false;
+            if (!titles.contains(normalize(catalogTitle(entry.title())))) return false;
             if (entry.author().isBlank() || weak()) return true;
             if (new SetOfNames(work.author()).transliterated(entry.author())) return true;
             Set<String> parts = new HashSet<>(List.of(normalize(work.author()).split(" ")));
@@ -313,14 +363,14 @@ final class EditionSearch {
             return parts.size() >= 2;
         }
         boolean sameWork(Hit other) {
-            if (!work.key().isEmpty() && !other.work.key().isEmpty()) return work.key().equals(other.work.key());
+            if (!work.key().isEmpty() && !other.work.key().isEmpty()) return keys.contains(other.work.key()) || other.keys.contains(work.key());
             if (weak() || other.weak()) {
                 for (String key : other.keys) if (key.startsWith("https://") && keys.contains(key)) return true;
                 return false;
             }
             return !Collections.disjoint(keys, other.keys);
         }
-        private void rank(String query, List<String> fragments) {
+        private void rank(String query, List<String> fragments, DatedTitle dated) {
             String id = isbn(query);
             if (!id.isEmpty()) {
                 boolean exact = editions.stream().anyMatch(e -> id.equals(e.fact("isbn")));
@@ -330,6 +380,11 @@ final class EditionSearch {
             }
             String q = normalize(query);
             if (normalize(work.title()).equals(q) || normalize(work.originalTitle()).equals(q)) score = 5;
+            else if (dated != null && titles.contains(normalize(dated.title()))) {
+                boolean match = work.year() == dated.year()
+                        || editions.stream().anyMatch(e -> Integer.toString(dated.year()).equals(e.fact("year")));
+                score = match ? 4 : 3;
+            }
             else if (titles.contains(q)) score = 4;
             else if (matchesAuthor(q)) score = 4;
             else {
@@ -374,10 +429,17 @@ final class EditionSearch {
         for (Work work : metadata) {
             Hit hit = byKey.get(work.key());
             if (hit == null) {
+                for (Hit candidate : byTitle.getOrDefault(normalize(work.title()), List.of())) {
+                    if (!sameRecord(candidate.work, work)) continue;
+                    if (hit != null) { hit = null; break; }
+                    hit = candidate;
+                }
+            }
+            if (hit == null) {
                 hit = new Hit(work);
-                byKey.put(work.key(), hit);
                 books.add(hit);
             } else hit.addTitles(work);
+            byKey.put(work.key(), hit);
             for (Person person : authors) if (person.id().equals(work.authorKey()) || work.authorKey().isEmpty()
                     && identifies(person, work.author())) hit.authors.addAll(names(person));
             for (String title : hit.titles) {
@@ -387,7 +449,7 @@ final class EditionSearch {
         }
         for (Entry entry : entries) {
             if (!entry.book() || entry.url().isEmpty() || entry.title().isBlank()) continue;
-            String title = normalize(entry.title());
+            String title = normalize(catalogTitle(entry.title()));
             var candidates = byTitle.computeIfAbsent(title, unused -> new ArrayList<>());
             Hit match = null;
             for (Hit hit : candidates) if (hit.accepts(entry)) {
@@ -396,7 +458,7 @@ final class EditionSearch {
             }
             if (match == null) {
                 String year = year(entry.details());
-                match = new Hit(new Work("", entry.title(), entry.author(), year.isEmpty() ? 0 : Integer.parseInt(year), 0));
+                match = new Hit(new Work("", catalogTitle(entry.title()), entry.author(), year.isEmpty() ? 0 : Integer.parseInt(year), 0));
                 for (Person person : authors) if (identifies(person, entry.author())) match.authors.addAll(names(person));
                 books.add(match);
                 candidates.add(match);
@@ -406,15 +468,16 @@ final class EditionSearch {
         var knownNames = new HashSet<String>();
         for (Person person : authors) for (String name : names(person)) knownNames.add(normalize(name));
         var fragments = titleFragments(query);
+        DatedTitle dated = datedTitle(query);
         for (Hit hit : books) {
-            hit.rank(query, fragments);
+            hit.rank(query, fragments, dated);
             String name = hit.work.author();
             if (!name.isBlank() && knownNames.add(normalize(name)))
                 authors.add(new Person(hit.work.authorKey().isEmpty() ? "name:" + normalize(name) : hit.work.authorKey(), name, List.of(), ""));
             if (language.equals("ru") && !hit.editions.isEmpty()) {
                 Work w = hit.work;
                 for (Edition edition : hit.editions) if (edition.language().equals("ru")) {
-                    hit.work = new Work(w.key(), edition.entry.title(), edition.entry.author(), w.year(), w.cover(), w.originalTitle(),
+                    hit.work = new Work(w.key(), catalogTitle(edition.entry.title()), edition.entry.author(), w.year(), w.cover(), w.originalTitle(),
                             w.authorKey(), w.variants(), w.identifiers());
                     break;
                 }

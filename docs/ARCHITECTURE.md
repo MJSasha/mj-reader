@@ -145,10 +145,19 @@ Only after a successful empty title search without a continuation may discovery
 try up to two shorter Russian phrases, dropping one outer word at a time. Each
 must retain two words of at least three letters. Only contiguous title matches
 qualify. These searches share the original budget and leave the input unchanged.
+An optional trailing publication year also starts a title-only lookup. The
+literal title still ranks first. A crowded first page without a title match
+can trigger up to three automatic continuations within the same deadline.
+Selection follows the in-flight chain, stopping on a repeated page.
 
 A work can come from either provider. A known author feed or a confirmed author plus
-the remaining title can refine the query. Up to five distinct titles from the selected
-work and its linked translations supply further OPDS matches. Unattributed copies stay
+the remaining title can refine the query. Up to five distinct terms from the selected
+work and its linked translations supply further OPDS matches. If a nonempty feed
+has no files for that work, check the alternate `q` index on built-in mirrors
+or catalogs advertising that parameter. The remaining term budget can be used
+for edition ISBNs. Open Library publication details are shown separately when
+no file is found. They never supply a file URL, language or release year for an
+unlabelled acquisition. Unattributed copies stay
 separate. Compatible source records, ISBNs and shared acquisition links group formats
 under an edition. Conflicting language, translator, publisher or year keep editions apart.
 On built-in mirrors, matching book IDs and formats with and without the trailing

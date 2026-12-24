@@ -46,7 +46,9 @@ final class OpenLibrary {
     }
 
     record Detail(String description, String subject) {}
-    record EditionTitle(String title, String language) {}
+    record EditionTitle(String title, String language, String isbn, String publisher, String year) {
+        EditionTitle(String title, String language) { this(title, language, "", "", ""); }
+    }
 
     private OpenLibrary() {}
 
@@ -155,12 +157,24 @@ final class OpenLibrary {
             if (entry == null) continue;
             String title = clean(entry, "title", 240);
             if (title.isBlank() || title.length() > 200) continue;
+            String isbn = "";
+            for (String field : List.of("isbn_13", "isbn_10")) {
+                for (String number : strings(entry.optJSONArray(field), 5)) {
+                    isbn = EditionSearch.isbn(number);
+                    if (!isbn.isEmpty()) break;
+                }
+                if (!isbn.isEmpty()) break;
+            }
+            String publisher = String.join(", ", strings(entry.optJSONArray("publishers"), 2));
+            var date = java.util.regex.Pattern.compile("\\b[12][0-9]{3}\\b").matcher(clean(entry, "publish_date", 120));
+            String year = date.find() ? date.group() : "";
             JSONArray languages = entry.optJSONArray("languages");
-            if (languages == null || languages.length() == 0) titles.add(new EditionTitle(title, ""));
+            if (languages == null || languages.length() == 0) titles.add(new EditionTitle(title, "", isbn, publisher, year));
             else for (int j = 0; j < languages.length(); j++) {
                 JSONObject language = languages.optJSONObject(j);
                 String key = language == null ? "" : language.optString("key");
-                titles.add(new EditionTitle(title, key.matches("/languages/[a-z]{3}") ? key.substring(11) : ""));
+                titles.add(new EditionTitle(title, key.matches("/languages/[a-z]{3}") ? key.substring(11) : "",
+                        isbn, publisher, year));
             }
         }
         return List.copyOf(titles);

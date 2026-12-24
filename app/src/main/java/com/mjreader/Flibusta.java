@@ -86,6 +86,13 @@ final class Flibusta {
         }
     }
     static Loaded loadMirrors(String requested, List<String> bases, java.util.function.BiConsumer<String, Integer> progress) throws Exception {
+        return loadMirrors(requested, bases, progress, false);
+    }
+
+    // Some built-in mirrors serve two indexes. A legacy-only host can return
+    // 404 for the optional second index. Let all other mirrors finish first.
+    static Loaded loadMirrors(String requested, List<String> bases, java.util.function.BiConsumer<String, Integer> progress,
+                              boolean optionalIndex) throws Exception {
         URL request = https(requested); int opds = request.getFile().indexOf("/opds");
         if (opds < 0) throw new IOException("Invalid OPDS path");
         String suffix = request.getFile().substring(opds + 5);
@@ -98,6 +105,7 @@ final class Flibusta {
             if (closed.get()) { connection.disconnect(); throw new InterruptedIOException(); }
         };
         Exception failure = null; int attempts = 0;
+        boolean unsupported = optionalIndex;
         long deadline = android.os.SystemClock.elapsedRealtime() + 20000;
         try {
             for (int round = 0; round < 3 && !remaining.isEmpty(); round++) {
@@ -124,6 +132,7 @@ final class Flibusta {
                     running--; Attempt result = done.get();
                     if (result.loaded() != null) return result.loaded();
                     failure = result.error(); if (retryable(failure)) retry.add(result.base());
+                    if (!(failure instanceof HttpError http && http.code == 404)) unsupported = false;
                     hedge = 0; // A definite failure needs no head start for the next mirror.
                 }
                 remaining = retry;
@@ -132,9 +141,20 @@ final class Flibusta {
             closed.set(true); pool.shutdownNow();
             for (HttpURLConnection connection : connections) connection.disconnect();
         }
+        if (unsupported && failure != null)
+            return new Loaded(new Feed("", List.of(), "", SearchParameter.UNSPECIFIED), requested, bases.get(0));
         throw new IOException("Каталог недоступен / Catalog unavailable: " + (failure == null ? "" : failure.getMessage()), failure);
     }
     private static final String BOOK_SEARCH = "/search?searchType=books&searchTerm=";
+    private static final String BOOK_INDEX = "/search?searchType=books&q=";
+
+    static String alternateSearch(Loaded loaded) {
+        String prefix = loaded.base() + BOOK_SEARCH;
+        if (!loaded.url().startsWith(prefix) || loaded.url().indexOf('&', prefix.length()) >= 0) return "";
+        if (!MIRRORS.contains(loaded.base()) && loaded.feed().searchParameter() != SearchParameter.Q) return "";
+        String suffix = MIRRORS.contains(loaded.base()) ? BOOK_INDEX : "/search?q=";
+        return loaded.base() + suffix + loaded.url().substring(prefix.length());
+    }
 
     private static Loaded loadMirror(String base, String suffix, ConnectionObserver observer) throws Exception {
         String url = base + suffix;
@@ -143,7 +163,9 @@ final class Flibusta {
         // response. Keep the configured origin and the encoded term, never follow
         // the template URL or rewrite author searches and pagination links.
         if (feed.entries().isEmpty() && feed.next().isEmpty() && feed.searchParameter() == SearchParameter.Q
-                && suffix.startsWith(BOOK_SEARCH) && suffix.indexOf('&', BOOK_SEARCH.length()) < 0) {
+                && suffix.startsWith(BOOK_SEARCH)) {
+            if (suffix.indexOf('&', BOOK_SEARCH.length()) >= 0)
+                throw new IOException("Mirror does not support this OPDS continuation");
             url = base + "/search?q=" + suffix.substring(BOOK_SEARCH.length());
             feed = loadCached(url, observer);
             if (feed.entries().isEmpty() && feed.next().isEmpty() && feed.searchParameter() == SearchParameter.SEARCH_TERM)

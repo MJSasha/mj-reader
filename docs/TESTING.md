@@ -76,6 +76,15 @@ title through “одни идиоты”, omit unrelated hits and retain the fu
 Checks cover unlabelled languages and equivalent built-in acquisition paths with
 and without the `/opds` suffix. Live provider responses are optional.
 
+For “Сумерки”, the first two pages contain partial matches. A delayed response,
+a repeated continuation and a distributor suffix exercise the selection while
+pagination is still in flight. The three Meyer editions must remain distinct
+from a retelling and another author's work. “Yesteryear 2026” checks year ranking
+and two catalogs. One returns only a namesake and must show publication details
+without downloads. The other returns two unlabelled files per format through
+`q` after a nonempty `searchTerm` response. A separate ISBN-only match rejects
+a conflicting identifier. None of these checks need access to a live catalog.
+
 For interactive inspection of the search fixture on a disposable emulator, use
 `adb -s emulator-5554 shell am instrument -w -e search manual com.mjreader.test/com.mjreader.ReaderSmokeTest`.
 It opens a search for “Щегол” and waits up to five minutes. End it with
