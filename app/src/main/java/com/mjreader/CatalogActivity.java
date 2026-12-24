@@ -692,7 +692,12 @@ public class CatalogActivity extends ComponentActivity {
                 bottom.addView(summary, match()); gap(bottom, 12);
             }
             Button files = control(tr("Выбрать издание", "Choose edition"), "", true, this::chooseEdition);
-            files.setTag("choose-edition"); files.setMinimumHeight(dp(56)); bottom.addView(files, match()); gap(bottom, 12);
+            files.setTag("choose-edition");
+            files.setMinimumHeight(dp(56));
+            // Let the count scroll on short windows. Keep the action within reach.
+            LinearLayout actions = getResources().getConfiguration().screenHeightDp < 260 ? pane : content;
+            actions.addView(files, match());
+            gap(actions, compact() ? 4 : 12);
             scroll.post(() -> scroll.scrollTo(0, detailY));
             return;
         }

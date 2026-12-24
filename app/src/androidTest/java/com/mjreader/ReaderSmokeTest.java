@@ -454,7 +454,10 @@ public class ReaderSmokeTest extends Instrumentation {
                     || !caption.getContentDescription().toString().contains(title)
                     || android.view.inspector.WindowInspector.getGlobalWindowViews().stream()
                     .anyMatch(window -> window.findViewWithTag("dialog-panel") != null))
-                throw new AssertionError("Expected one non-modal Undo for " + title);
+                throw new AssertionError("Expected one non-modal Undo. ID matches=" + id.equals(notice.undoId())
+                        + ", window focused=" + screen.hasWindowFocus() + ", action visible=" + action.isShown()
+                        + ", action focused=" + action.isFocused() + ", title matches=" + caption.getContentDescription().toString().contains(title)
+                        + ", live region=" + caption.getAccessibilityLiveRegion());
             android.graphics.Rect bounds = new android.graphics.Rect(), dock = new android.graphics.Rect();
             View navigation = decor.findViewWithTag(ReaderNavigation.TAG);
             if (!action.getGlobalVisibleRect(bounds) || bounds.height() < 48 * screen.getResources().getDisplayMetrics().density
@@ -1499,6 +1502,9 @@ public class ReaderSmokeTest extends Instrumentation {
         }
     }
     private void noticeCheck() throws Exception {
+        // Accessibility clicks do not switch the emulator out of the previous suite's keyboard mode.
+        // Start with touch, then explicitly acquire keyboard focus and check the extended lifetime.
+        setInTouchMode(true);
         Context context = getTargetContext();
         var prefs = context.getSharedPreferences("reader", 0);
         String longTitle = "A very long title ".repeat(20);
@@ -1562,6 +1568,7 @@ public class ReaderSmokeTest extends Instrumentation {
             awaitText(second, "Books you remove from your library will appear here.");
         } finally {
             if (activity != null) runOnMainSync(activity::finish);
+            setInTouchMode(true);
             var editor = prefs.edit();
             for (String key : new String[]{"title.demo-ru", "grid", "sort", "deleted.demo-en", "deleted.demo-ru"}) {
                 Object value = before.get(key);
@@ -1646,6 +1653,8 @@ public class ReaderSmokeTest extends Instrumentation {
         Context context = getTargetContext();
         var prefs = context.getSharedPreferences("reader", 0);
         String oldOptions = prefs.getString("options", "{}");
+        String oldCatalog = prefs.getString("catalog", null);
+        prefs.edit().putString("catalog", "https://localhost:1/opds").commit();
         try {
             for (int scenario = 0; scenario < 4; scenario++) {
                 int theme = scenario % 2 == 0 ? 0 : 2;
@@ -1682,20 +1691,31 @@ public class ReaderSmokeTest extends Instrumentation {
                     awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
                     click(catalog, book.title());
                     waitForIdleSync();
-                    android.view.accessibility.AccessibilityNodeInfo dialogWindow = getUiAutomation().getRootInActiveWindow();
-                    String download = russian ? "Скачать" : "Download";
-                    if (dialogWindow == null || dialogWindow.findAccessibilityNodeInfosByText(download).stream()
+                    AccessibilityNodeInfo window = getUiAutomation().getRootInActiveWindow();
+                    String choose = russian ? "Выбрать издание" : "Choose edition";
+                    if (window == null || window.findAccessibilityNodeInfosByText(choose).stream()
                             .noneMatch(node -> node.isClickable() && node.isVisibleToUser()))
-                        throw new AssertionError("Catalog details must keep Download visible without scrolling");
-                    waitForIdleSync(); capture("chrome-book-details-" + scenario);
-                    clickSystem(russian ? "Закрыть" : "Close");
+                        throw new AssertionError("Book details must keep Choose edition visible without scrolling");
+                    assertTouchTargets(catalog.getWindow().getDecorView());
+                    capture("chrome-book-details-" + scenario);
+                    clickSystem(choose);
+                    if (!russian) clickSystem("All languages · 1");
+                    waitForIdleSync();
+                    View format = catalog.getWindow().getDecorView().findViewWithTag("file:" + book.url());
+                    if (format == null || !format.isClickable() || !format.getContentDescription().toString().contains("EPUB"))
+                        throw new AssertionError("The only advertised EPUB must have its own accessible button");
+                    assertTouchTargets(catalog.getWindow().getDecorView());
+                    capture("chrome-editions-" + scenario);
+                    clickSystem(russian ? "Назад" : "Back");
+                    awaitText(catalog, choose);
+                    clickSystem(russian ? "Назад" : "Back");
                     if (usesCatalogScaffold(catalog)) awaitCatalogTab(catalog, ReaderNavigation.Tab.DOWNLOADS);
                     else if (catalog.getWindow().getDecorView().findViewWithTag(ReaderNavigation.Tab.DOWNLOADS) == null)
                         throw new AssertionError("Downloads missing from top-level navigation");
                 } finally { runOnMainSync(catalog::finish); }
             }
         } finally {
-            prefs.edit().putString("options", oldOptions).commit();
+            prefs.edit().putString("options", oldOptions).putString("catalog", oldCatalog).commit();
             shell("wm size 430x932");
             shell("settings put system font_scale 1.0");
             shell("settings put global animator_duration_scale 1");
