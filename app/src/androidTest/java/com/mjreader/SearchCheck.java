@@ -23,6 +23,7 @@ final class SearchCheck {
     private String origin;
     private final AtomicInteger bodies = new AtomicInteger(), queries = new AtomicInteger();
     private final AtomicInteger attempts = new AtomicInteger();
+    private final AtomicInteger originalTitleAttempts = new AtomicInteger();
     private final List<String> shortQueries = new CopyOnWriteArrayList<>();
     private final List<String> volumePages = new CopyOnWriteArrayList<>();
     private final List<String> isbnQueries = new CopyOnWriteArrayList<>();
@@ -120,6 +121,7 @@ final class SearchCheck {
             String body = "";
             if (path.startsWith("/old/")) Thread.sleep(1600);
             if (term.equals("Сбой") || path.startsWith("/broken/")) code = 404;
+            else if (term.equals("Twilight") && originalTitleAttempts.getAndIncrement() == 0) code = 404;
             else if (path.startsWith("/incompatible/opds"))
                 body = "<link rel='search' type='application/atom+xml' href='/opds/search?q={searchTerms}'/>";
             else if (path.startsWith("/mixed/opds") && !authors) {
@@ -503,6 +505,12 @@ final class SearchCheck {
         awaitTag("file:" + origin + "/one.fb2");
         awaitTag("file:" + origin + "/two.epub");
         awaitTag("file:" + origin + "/print.epub");
+        awaitText("Some editions may be missing");
+        capture("search-partial-editions");
+        click("Retry");
+        await(() -> !session().files.busy() && !session().files.error() && session().editions.size() == 3,
+                "Retry only the missing edition lookup and keep the three valid files");
+        require(originalTitleAttempts.get() == 2 && volumePages.size() == 3, "Successful continuations are not repeated");
         back(); back();
         type("Yesteryear", true);
         awaitTag("book:OL501W");
@@ -521,6 +529,7 @@ final class SearchCheck {
                 && session().index.books().get(0).work.key().equals("OL501W") && session().index.books().get(0).score >= 4,
                 "Year-qualified lookup prefers the 2026 work and keeps namesakes below it");
         changeMirror("/mixed/opds");
+        await(() -> !session().results.busy(), "Wait for the replacement catalog");
         tap("book:OL501W"); click("Choose edition");
         awaitTag("file:" + origin + "/b/31/epub");
         awaitTag("file:" + origin + "/b/32/fb2");
@@ -594,8 +603,18 @@ final class SearchCheck {
     }
     private void submit() { onMain(() -> input().onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)); }
     private void back() { onMain(screen::onBackPressed); test.waitForIdleSync(); }
-    private void tap(String tag) throws Exception { awaitTag(tag); onMain(() -> tagged(tag).performClick()); test.waitForIdleSync(); }
-    private void click(String text) throws Exception { awaitText(text); onMain(() -> find(root(), text).performClick()); test.waitForIdleSync(); }
+    // Provider replies can rebind a list row between two main-thread callbacks.
+    private void tap(String tag) throws Exception {
+        await(() -> performClick(tagged(tag)), tag);
+        test.waitForIdleSync();
+    }
+    private void click(String text) throws Exception {
+        await(() -> performClick(find(root(), text)), text);
+        test.waitForIdleSync();
+    }
+    private static boolean performClick(View view) {
+        return view != null && view.performClick();
+    }
     private void awaitText(String text) throws Exception { await(() -> find(root(), text) != null, text); }
     private void awaitTag(String tag) throws Exception { await(() -> tagged(tag) != null, tag); }
     private void onMain(Runnable action) { test.runOnMainSync(action); }

@@ -1076,8 +1076,11 @@ public class CatalogActivity extends ComponentActivity {
                 return;
             }
             if (lane.error()) {
-                String heading = editions ? tr("Не удалось проверить издания", "Could not check editions") :
-                        lane.unavailable() ? tr("Поиск недоступен", "Search unavailable") : tr("Показаны не все книги", "Some books may be missing");
+                String heading;
+                if (editions) heading = count > 0 ? tr("Список изданий может быть неполным", "Some editions may be missing")
+                        : tr("Не удалось проверить издания", "Could not check editions");
+                else heading = lane.unavailable() ? tr("Поиск недоступен", "Search unavailable")
+                        : tr("Показаны не все книги", "Some books may be missing");
                 String reason = lane.stale()
                         ? tr("Часть результатов сохранена более пяти минут назад.", "Some results are more than five minutes old.")
                         : tr("Не удалось получить ответ. Повторите запрос.", "A source did not respond. Try again.");
