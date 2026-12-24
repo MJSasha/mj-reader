@@ -17,6 +17,7 @@ import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -37,8 +38,8 @@ final class ReaderNavigation {
     static final String TAG = "main-navigation";
     private static final int GAP = 8;
     private static final int CONTENT_INSET = 12;
-    private static final PathInterpolator ARRIVAL = new PathInterpolator(0f, 0f, .2f, 1f);
-    private static final PathInterpolator DEPARTURE = new PathInterpolator(.4f, 0f, 1f, 1f);
+    static final PathInterpolator EASE_OUT = new PathInterpolator(.23f, 1, .32f, 1);
+    static final int INDICATOR_MS = 200;
     static final float SWIPE_ARRIVAL_FRACTION = .26f;
     static final int SWIPE_ARRIVAL_MS = 180;
     static final int MAX_WIDTH = 1040;
@@ -52,24 +53,32 @@ final class ReaderNavigation {
         Tab(int title, String icon) { this.title = title; this.icon = icon; }
     }
 
-    record Motion(Tab from, boolean swipe, long started) {
+    record Motion(Tab from, boolean swipe, long started, float head, float tail, int duration) {
         int directionTo(Tab destination, int layoutDirection) {
             return Integer.signum(destination.ordinal() - from.ordinal())
                     * (layoutDirection == View.LAYOUT_DIRECTION_RTL ? 1 : -1);
         }
 
         void put(Intent intent) {
-            intent.putExtra("tabMotionFrom", from.ordinal()).putExtra("tabMotionSwipe", swipe).putExtra("tabMotionStart", started);
+            intent.putExtra("tabMotionFrom", from.ordinal()).putExtra("tabMotionSwipe", swipe).putExtra("tabMotionStart", started)
+                    .putExtra("tabHead", head).putExtra("tabTail", tail).putExtra("tabDuration", duration);
         }
 
         static Motion take(Intent intent) {
             int ordinal = intent.getIntExtra("tabMotionFrom", -1);
             if (ordinal < 0 || ordinal >= Tab.values().length) return null;
             Motion motion = new Motion(Tab.values()[ordinal], intent.getBooleanExtra("tabMotionSwipe", false),
-                    intent.getLongExtra("tabMotionStart", 0));
+                    intent.getLongExtra("tabMotionStart", 0), intent.getFloatExtra("tabHead", ordinal),
+                    intent.getFloatExtra("tabTail", ordinal), intent.getIntExtra("tabDuration", SWIPE_ARRIVAL_MS));
+            intent.removeExtra("tabHead");
+            intent.removeExtra("tabTail");
+            intent.removeExtra("tabDuration");
             intent.removeExtra("tabMotionFrom");
             intent.removeExtra("tabMotionSwipe");
             intent.removeExtra("tabMotionStart");
+            if (!(motion.head >= 0 && motion.head <= Tab.values().length - 1
+                    && motion.tail >= 0 && motion.tail <= Tab.values().length - 1)
+                    || motion.duration < 100 || motion.duration > SWIPE_ARRIVAL_MS) return null;
             long age = SystemClock.uptimeMillis() - motion.started();
             return age >= 0 && age <= 1_000 ? motion : null;
         }
@@ -106,6 +115,21 @@ final class ReaderNavigation {
         stage.addView(body, contentParams);
         parent.addView(stage, index, bodyParams);
         dock.setTag(TAG);
+        populateDock(dock, theme, selected, stage::select);
+        stage.addView(dock, new FrameLayout.LayoutParams(
+                -1, dp(context, MjDimensions.BOTTOM_NAVIGATION_HEIGHT_DP), Gravity.BOTTOM));
+        dock.applyInsets(parent.getRootWindowInsets());
+        parent.requestApplyInsets();
+    }
+
+    static Dock catalogDock(Context context, ReaderOptions theme, Tab selected, Consumer<Tab> select) {
+        Dock dock = new Dock(context, null, theme, selected);
+        populateDock(dock, theme, selected, select);
+        return dock;
+    }
+
+    private static void populateDock(Dock dock, ReaderOptions theme, Tab selected, Consumer<Tab> select) {
+        Context context = dock.getContext();
         dock.setOrientation(LinearLayout.HORIZONTAL);
         dock.setGravity(Gravity.CENTER_VERTICAL);
         dock.setPadding(dp(context, GAP / 2), 0, dp(context, GAP / 2), 0);
@@ -113,12 +137,8 @@ final class ReaderNavigation {
         for (Tab tab : Tab.values()) {
             var params = new LinearLayout.LayoutParams(0, dp(context, MjDimensions.BOTTOM_NAVIGATION_HEIGHT_DP), 1);
             if (tab != Tab.HOME) params.setMarginStart(dp(context, GAP));
-            dock.addView(destination(context, theme, tab, selected, stage::select, false), params);
+            dock.addView(destination(context, theme, tab, selected, select, false), params);
         }
-        stage.addView(dock, new FrameLayout.LayoutParams(
-                -1, dp(context, MjDimensions.BOTTOM_NAVIGATION_HEIGHT_DP), Gravity.BOTTOM));
-        dock.applyInsets(parent.getRootWindowInsets());
-        parent.requestApplyInsets();
     }
 
     static int railWidth(Context context) {
@@ -200,11 +220,11 @@ final class ReaderNavigation {
 
     /** Move only the incoming content. The heading, dock and window stay in place. */
     static void enter(View content) {
-        if (content == null || !ValueAnimator.areAnimatorsEnabled()) return;
+        if (content == null || !content.isInTouchMode() || !ValueAnimator.areAnimatorsEnabled()) return;
         content.animate().cancel();
         content.setTranslationY(dp(content.getContext(), 8));
         content.setAlpha(.82f);
-        content.animate().translationY(0).alpha(1).setDuration(220).setInterpolator(ARRIVAL).start();
+        content.animate().translationY(0).alpha(1).setDuration(220).setInterpolator(EASE_OUT).start();
     }
 
     static void arrive(View root, View content, Motion motion) {
@@ -293,7 +313,10 @@ final class ReaderNavigation {
         private float downX, downY;
         private boolean tracking;
         private Tab target;
-        private ValueAnimator transition;
+        private VelocityTracker velocity;
+        private ValueAnimator horizontal;
+        private float startOffset;
+        private int arrivalDuration = SWIPE_ARRIVAL_MS;
         private boolean departing, pendingArrival;
 
         Stage(Context context, View body, Dock dock, Tab selected, BiConsumer<Tab, Motion> navigate) {
@@ -306,37 +329,40 @@ final class ReaderNavigation {
         }
 
         void select(Tab destination) {
-            if (transition != null) return;
-            Motion motion = destination == selected || !ValueAnimator.areAnimatorsEnabled()
-                    ? null : new Motion(selected, false, SystemClock.uptimeMillis());
-            if (motion != null) {
-                departing = true;
-                dock.travel(selected, destination, motion.elapsed());
-            }
+            depart(destination, false, SWIPE_ARRIVAL_MS);
+        }
+
+        private void depart(Tab destination, boolean swipe, int duration) {
+            Motion motion = dock.begin(selected, destination, swipe, duration);
+            departing = motion != null;
             navigate.accept(destination, motion);
         }
 
         void arrive(Motion motion, View content) {
             departing = false;
-            dock.travel(motion.from(), selected, motion.elapsed());
+            dock.travel(motion, selected);
             if (!motion.swipe() || motion.from() == selected) { enter(content); return; }
             float offset = -motion.directionTo(selected, getLayoutDirection()) * swipeWidth() * SWIPE_ARRIVAL_FRACTION;
-            forContent(view -> {
-                view.animate().cancel();
-                view.setTranslationX(offset);
-                view.setAlpha(1);
-            });
+            translateContent(offset);
+            arrivalDuration = motion.duration();
             pendingArrival = true;
             if (hasWindowFocus()) settleArrival();
         }
 
+        // A drag owns only X. Cancelling View.animate() here would also freeze the
+        // entrance's opacity and vertical offset on a partially visible settings page.
         private void settleArrival() {
             pendingArrival = false;
-            forContent(view -> {
-                if (ValueAnimator.areAnimatorsEnabled())
-                    view.animate().translationX(0).setDuration(SWIPE_ARRIVAL_MS).setInterpolator(ARRIVAL).start();
-                else view.setTranslationX(0);
-            });
+            if (horizontal != null) horizontal.cancel();
+            if (!ValueAnimator.areAnimatorsEnabled() || body.getTranslationX() == 0) {
+                translateContent(0);
+                return;
+            }
+            horizontal = ValueAnimator.ofFloat(body.getTranslationX(), 0);
+            horizontal.setDuration(arrivalDuration);
+            horizontal.setInterpolator(EASE_OUT);
+            horizontal.addUpdateListener(frame -> translateContent((float) frame.getAnimatedValue()));
+            horizontal.start();
         }
 
         private int swipeWidth() {
@@ -366,9 +392,11 @@ final class ReaderNavigation {
         }
 
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-            if (transition != null) return true;
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 downX = event.getX(); downY = event.getY(); target = null;
+                if (velocity == null) velocity = VelocityTracker.obtain();
+                else velocity.clear();
+                velocity.addMovement(event);
                 tracking = getResources().getConfiguration().screenWidthDp < 600
                         && dock.getVisibility() == VISIBLE && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
                         && outsideBackGestureInsets(event)
@@ -382,6 +410,11 @@ final class ReaderNavigation {
                         if (index >= 0 && index < Tab.values().length) target = Tab.values()[index];
                     }
                     tracking = target != null;
+                    if (tracking) {
+                        velocity.addMovement(event);
+                        if (horizontal != null) horizontal.cancel();
+                        startOffset = body.getTranslationX();
+                    }
                     return tracking;
                 }
             } else if (event.getActionMasked() != MotionEvent.ACTION_MOVE) tracking = false;
@@ -389,26 +422,32 @@ final class ReaderNavigation {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (transition != null) return true;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> { return tracking; }
                 case MotionEvent.ACTION_MOVE -> {
                     // With no child touch target, Android sends moves directly to this view.
                     if (target == null && tracking) onInterceptTouchEvent(event);
+                    else if (target != null) velocity.addMovement(event);
                     if (target != null && ValueAnimator.areAnimatorsEnabled()) {
-                        float distance = event.getX() - downX;
+                        int sign = swipeDirection();
+                        float distance = Math.max(0, (event.getX() - downX) * sign);
                         float limit = swipeWidth() * SWIPE_ARRIVAL_FRACTION;
-                        float offset = Math.max(-limit, Math.min(limit, distance));
-                        if (offset * swipeDirection() < 0) offset = 0;
-                        translateContent(offset);
+                        float drag = limit * distance / (limit + distance);
+                        translateContent(startOffset + (sign * limit - startOffset) * (drag / limit));
                     }
                 }
                 case MotionEvent.ACTION_UP -> {
-                    float dx = event.getX() - downX;
                     int direction = target == null ? 0 : swipeDirection();
-                    if (tracking && direction * dx >= dp(getContext(), 56) && dock.getVisibility() == VISIBLE)
-                        completeSwipe(target, direction);
-                    else cancelSwipe();
+                    float distance = direction * (event.getX() - downX);
+                    velocity.addMovement(event);
+                    velocity.computeCurrentVelocity(1000);
+                    float speed = direction * velocity.getXVelocity();
+                    // Same projected travel as MJ Base's compact catalog swipe.
+                    if (tracking && distance >= slop && distance + speed * .12f >= dp(getContext(), 56)
+                            && hasWindowFocus() && dock.getVisibility() == VISIBLE) {
+                        int duration = Math.round(1000 * swipeWidth() * SWIPE_ARRIVAL_FRACTION / Math.max(1, speed));
+                        depart(target, true, Math.max(100, Math.min(SWIPE_ARRIVAL_MS, duration)));
+                    } else cancelSwipe();
                     tracking = false; target = null;
                 }
                 case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> cancelSwipe();
@@ -432,115 +471,111 @@ final class ReaderNavigation {
         }
 
         private void translateContent(float offset) {
-            forContent(view -> {
-                view.animate().cancel();
-                view.setTranslationX(offset);
-            });
+            forContent(view -> view.setTranslationX(offset));
         }
 
         private void cancelSwipe() {
             if (target != null) {
-                forContent(view -> {
-                    if (ValueAnimator.areAnimatorsEnabled())
-                        view.animate().translationX(0).setDuration(SWIPE_ARRIVAL_MS).setInterpolator(ARRIVAL).start();
-                    else view.setTranslationX(0);
-                });
+                arrivalDuration = SWIPE_ARRIVAL_MS;
+                settleArrival();
             }
             tracking = false;
             target = null;
         }
 
-        private void completeSwipe(Tab destination, int direction) {
-            if (!ValueAnimator.areAnimatorsEnabled()) { navigate.accept(destination, null); return; }
-            Motion motion = new Motion(selected, true, SystemClock.uptimeMillis());
-            departing = true;
-            int width = swipeWidth();
-            forContent(view -> view.animate().cancel());
-            dock.travel(selected, destination, motion.elapsed());
-            transition = ValueAnimator.ofFloat(body.getTranslationX(), direction * width * SWIPE_ARRIVAL_FRACTION);
-            transition.setDuration(90);
-            transition.setInterpolator(DEPARTURE);
-            transition.addUpdateListener(frame -> translateContent((float) frame.getAnimatedValue()));
-            transition.addListener(new android.animation.AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(android.animation.Animator animator) {
-                    transition = null;
-                    if (isAttachedToWindow() && hasWindowFocus() && dock.getVisibility() == VISIBLE)
-                        navigate.accept(destination, motion);
-                    else resetDeparture();
-                }
-            });
-            transition.start();
-        }
-
-        private void resetDeparture() {
-            departing = false;
-            forContent(view -> {
-                view.setTranslationX(0);
-                view.setAlpha(1);
-            });
-            dock.travel(selected, selected, 319);
-        }
-
         @Override public void onWindowFocusChanged(boolean focused) {
             super.onWindowFocusChanged(focused);
             if (focused && pendingArrival) settleArrival();
-            else if (!focused && departing && transition == null) resetDeparture();
+            else if (!focused && departing) {
+                departing = false;
+                translateContent(0);
+                dock.travel(null, selected);
+            }
         }
 
         @Override protected void onDetachedFromWindow() {
-            if (transition != null) {
-                transition.removeAllListeners();
-                transition.cancel(); transition = null;
+            if (horizontal != null) horizontal.cancel();
+            if (velocity != null) {
+                velocity.recycle();
+                velocity = null;
             }
             forContent(view -> view.animate().cancel());
             super.onDetachedFromWindow();
         }
     }
 
-    private static final class Dock extends LinearLayout {
+    static final class Dock extends LinearLayout {
         private final View scrolling;
         private final int initialPadding;
         private final Paint indicator = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path silhouette = new Path();
         private final RectF arc = new RectF();
-        private Tab indicatorStart;
-        private Tab indicatorTarget;
-        private float playTime;
+        private float leading, trailing;
+        private Tab destination;
+        private final ReaderOptions theme;
         private ValueAnimator travel;
 
         Dock(Context context, View scrolling, ReaderOptions theme, Tab selected) {
             super(context);
             this.scrolling = scrolling;
-            indicatorStart = indicatorTarget = selected;
+            this.theme = theme;
+            destination = selected;
+            leading = trailing = selected.ordinal();
             indicator.setColor(theme.selection());
-            initialPadding = scrolling.getPaddingBottom();
+            initialPadding = scrolling == null ? 0 : scrolling.getPaddingBottom();
             if (scrolling instanceof ViewGroup group) group.setClipToPadding(false);
         }
 
-        void travel(Tab from, Tab target, int elapsed) {
-            if (travel != null) travel.cancel();
-            indicatorStart = from;
-            indicatorTarget = target;
-            playTime = Math.min(319, elapsed);
-            if (from != target && playTime < 319) {
-                travel = ValueAnimator.ofFloat(playTime, 319);
-                travel.setInterpolator(new LinearInterpolator());
-                travel.setDuration(319 - (long) playTime);
-                travel.addUpdateListener(frame -> {
-                    playTime = (float) frame.getAnimatedValue();
-                    invalidate();
-                });
-                travel.start();
+        Motion begin(Tab from, Tab target, boolean swipe, int duration) {
+            if (from == target || (!swipe && !isInTouchMode()) || !ValueAnimator.areAnimatorsEnabled()) return null;
+            Motion motion = new Motion(from, swipe, SystemClock.uptimeMillis(), leading, trailing, duration);
+            travel(motion, target);
+            return motion;
+        }
+
+        void show(Tab selected, Tab preview) {
+            for (int i = 0; i < getChildCount(); i++) {
+                View item = getChildAt(i);
+                Tab tab = (Tab) item.getTag();
+                if (item.isSelected() == (tab == selected)) continue;
+                item.setSelected(tab == selected);
+                ((LayerDrawable) item.getBackground()).setDrawable(1, new ReaderIcon(getContext(), tab.icon,
+                        tab == selected ? theme.onSelection() : theme.muted()));
             }
-            invalidate();
+            Tab target = preview == null ? selected : preview;
+            if (destination != target) {
+                Motion motion = begin(destination, target, false, SWIPE_ARRIVAL_MS);
+                if (motion == null) travel(null, target);
+            }
+        }
+
+        void travel(Motion motion, Tab target) {
+            if (travel != null) travel.cancel();
+            destination = target;
+            int elapsed = motion == null ? INDICATOR_MS : motion.elapsed();
+            if (elapsed >= INDICATOR_MS || !ValueAnimator.areAnimatorsEnabled()) {
+                leading = trailing = target.ordinal();
+                invalidate();
+                return;
+            }
+            travel = ValueAnimator.ofFloat(elapsed, INDICATOR_MS);
+            travel.setInterpolator(new LinearInterpolator());
+            travel.setDuration(INDICATOR_MS - elapsed);
+            travel.addUpdateListener(frame -> {
+                float time = (float) frame.getAnimatedValue();
+                leading = motion.head + (target.ordinal() - motion.head) * ease(time / 160f);
+                trailing = motion.tail + (target.ordinal() - motion.tail) * ease(time / INDICATOR_MS);
+                invalidate();
+            });
+            travel.start();
         }
 
         @Override protected void dispatchDraw(Canvas canvas) {
-            View from = getChildAt(indicatorStart.ordinal()), to = getChildAt(indicatorTarget.ordinal());
+            View from = getChildAt(0), to = getChildAt(getChildCount() - 1);
             float start = (from.getLeft() + from.getRight()) / 2f;
-            float end = (to.getLeft() + to.getRight()) / 2f;
-            float head = start + (end - start) * ease(playTime / 230);
-            float tail = start + (end - start) * ease((playTime - 24) / 295);
+            float step = ((to.getLeft() + to.getRight()) / 2f - start) / (getChildCount() - 1);
+            float head = start + step * leading;
+            float tail = start + step * trailing;
             float center = (head + tail) / 2f;
             float half = Math.min(dp(getContext(), 60), from.getWidth()) / 2f;
             float radius = dp(getContext(), 16), y = getHeight() / 2f;
@@ -572,11 +607,12 @@ final class ReaderNavigation {
         }
 
         private static float ease(float fraction) {
-            return ARRIVAL.getInterpolation(Math.max(0, Math.min(1, fraction)));
+            return EASE_OUT.getInterpolation(Math.max(0, Math.min(1, fraction)));
         }
 
         @Override protected void onDetachedFromWindow() {
             if (travel != null) travel.cancel();
+            leading = trailing = destination.ordinal();
             super.onDetachedFromWindow();
         }
 

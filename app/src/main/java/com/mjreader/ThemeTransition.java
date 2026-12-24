@@ -3,31 +3,22 @@ package com.mjreader;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.ColorFilter;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PixelFormat;
 import android.graphics.PointF;
-import android.graphics.drawable.Drawable;
 import android.view.View;
-import android.view.animation.DecelerateInterpolator;
+import android.view.ViewAnimationUtils;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
-/** Keeps the old palette outside an expanding circle while the live view uses the new palette. */
-final class ThemeTransition extends Drawable {
-    private static final int PREPARE_MS = 300;
-    private static final int MAX_PIXELS = 4_000_000;
-    private final View host;
-    private final Bitmap snapshot;
+/** Keep the previous root in place until the new palette can reveal over it. */
+final class ThemeTransition {
+    private final FrameLayout host;
+    private final View outgoing;
     private final PointF origin;
     private final Runnable finished;
     private final Runnable timeout = this::cancel;
-    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final Path circle = new Path();
-    private ValueAnimator motion;
+    private View incoming;
+    private Animator motion;
     private boolean active = true;
-    private float radius;
 
     static PointF centerOnScreen(View view) {
         int[] position = new int[2];
@@ -35,56 +26,52 @@ final class ThemeTransition extends Drawable {
         return new PointF(position[0] + view.getWidth() / 2f, position[1] + view.getHeight() / 2f);
     }
 
-    static ThemeTransition capture(View host, View outgoing, PointF source, Runnable finished) {
-        if (!ValueAnimator.areAnimatorsEnabled() || outgoing == null || !outgoing.isAttachedToWindow()) return null;
-        int width = outgoing.getWidth(), height = outgoing.getHeight();
-        if (width <= 0 || height <= 0) return null;
-        double scale = Math.min(1, Math.sqrt((double) MAX_PIXELS / ((double) width * height)));
-        Bitmap snapshot = Bitmap.createBitmap(Math.max(1, (int) (width * scale)),
-                Math.max(1, (int) (height * scale)), Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(snapshot);
-        canvas.scale((float) snapshot.getWidth() / width, (float) snapshot.getHeight() / height);
-        outgoing.draw(canvas);
-
-        int[] hostPosition = new int[2], viewPosition = new int[2];
-        host.getLocationOnScreen(hostPosition);
-        outgoing.getLocationOnScreen(viewPosition);
-        int left = viewPosition[0] - hostPosition[0], top = viewPosition[1] - hostPosition[1];
-        ThemeTransition transition = new ThemeTransition(host, snapshot,
-                new PointF(source.x - hostPosition[0], source.y - hostPosition[1]), finished);
-        transition.setBounds(left, top, left + width, top + height);
-        return transition;
+    static ThemeTransition start(View outgoing, PointF source, Runnable finished) {
+        if (!ValueAnimator.areAnimatorsEnabled() || !outgoing.isHardwareAccelerated()
+                || !outgoing.isLaidOut() || !(outgoing.getParent() instanceof FrameLayout host)) return null;
+        int[] location = new int[2];
+        outgoing.getLocationOnScreen(location);
+        return new ThemeTransition(host, outgoing, new PointF(source.x - location[0], source.y - location[1]), finished);
     }
 
-    private ThemeTransition(View host, Bitmap snapshot, PointF origin, Runnable finished) {
+    private ThemeTransition(FrameLayout host, View outgoing, PointF origin, Runnable finished) {
         this.host = host;
-        this.snapshot = snapshot;
+        this.outgoing = outgoing;
         this.origin = origin;
         this.finished = finished;
     }
 
-    void attach() {
-        host.getOverlay().add(this);
-        host.postDelayed(timeout, PREPARE_MS);
+    boolean preparing() { return incoming == null; }
+
+    void attach(View content) {
+        incoming = content;
+        outgoing.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        if (outgoing instanceof ViewGroup group) group.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        content.setAlpha(0f);
+        // Consume taps on empty space before they reach controls in the old hierarchy.
+        content.setClickable(true);
+        host.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        host.postDelayed(timeout, 300);
     }
 
     void reveal() {
-        if (!active || motion != null) return;
-        if (!ValueAnimator.areAnimatorsEnabled()) { cancel(); return; }
+        if (!active || motion != null || incoming == null) return;
+        if (!incoming.isLaidOut()) {
+            incoming.postOnAnimation(this::reveal);
+            return;
+        }
+        if (!ValueAnimator.areAnimatorsEnabled() || !incoming.isAttachedToWindow()) { cancel(); return; }
         host.removeCallbacks(timeout);
-        var bounds = getBounds();
-        float dx = Math.max(Math.abs(origin.x - bounds.left), Math.abs(origin.x - bounds.right));
-        float dy = Math.max(Math.abs(origin.y - bounds.top), Math.abs(origin.y - bounds.bottom));
-        motion = ValueAnimator.ofFloat(0, (float) Math.hypot(dx, dy));
-        motion.setDuration(300);
-        motion.setInterpolator(new DecelerateInterpolator());
-        motion.addUpdateListener(frame -> {
-            radius = (float) frame.getAnimatedValue();
-            invalidateSelf();
-        });
+        int x = Math.round(origin.x), y = Math.round(origin.y);
+        int dx = Math.max(Math.abs(x), Math.abs(x - incoming.getWidth()));
+        int dy = Math.max(Math.abs(y), Math.abs(y - incoming.getHeight()));
+        motion = ViewAnimationUtils.createCircularReveal(incoming, x, y, 0, (float) Math.hypot(dx, dy));
+        motion.setDuration(250);
+        motion.setInterpolator(ReaderNavigation.EASE_OUT);
         motion.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) { cancel(); }
         });
+        incoming.setAlpha(1f);
         motion.start();
     }
 
@@ -92,26 +79,12 @@ final class ThemeTransition extends Drawable {
         if (!active) return;
         active = false;
         host.removeCallbacks(timeout);
-        if (motion != null) {
-            motion.removeAllListeners();
-            motion.cancel();
+        if (motion != null && motion.isRunning()) motion.cancel();
+        if (incoming != null) {
+            incoming.setAlpha(1f);
+            incoming.setClickable(false);
+            host.removeView(outgoing);
         }
-        host.getOverlay().remove(this);
         finished.run();
     }
-
-    @Override public void draw(Canvas canvas) {
-        int save = canvas.save();
-        if (radius > 0) {
-            circle.reset();
-            circle.addCircle(origin.x, origin.y, radius, Path.Direction.CW);
-            canvas.clipOutPath(circle);
-        }
-        canvas.drawBitmap(snapshot, null, getBounds(), paint);
-        canvas.restoreToCount(save);
-    }
-
-    @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
-    @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
-    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
 }

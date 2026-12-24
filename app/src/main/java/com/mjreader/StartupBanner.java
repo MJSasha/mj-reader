@@ -18,14 +18,13 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
-import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /** One light orbit, then a reveal over the drawn library. */
 final class StartupBanner extends LinearLayout {
     private static final int ENTRANCE_MS = 700;
-    private static final int REVEAL_MS = 400;
+    private static final int REVEAL_MS = 160;
     private static final int LAVENDER = 0xFFCDA5FF;
     private static final int PINK = 0xFFFF8BE0;
     private final Emblem emblem;
@@ -41,7 +40,6 @@ final class StartupBanner extends LinearLayout {
             new float[]{0f, .38f, .56f, 1f}, Shader.TileMode.CLAMP);
     private ValueAnimator entrance;
     private ValueAnimator reveal;
-    private Runnable libraryReady;
     private Runnable waitingForLibrary;
     private View systemSplash;
     private Runnable removeSystemSplash;
@@ -90,10 +88,7 @@ final class StartupBanner extends LinearLayout {
         entrance.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 entrance = null;
-                Runnable complete = libraryReady;
-                libraryReady = null;
-                if (complete != null) reveal(complete);
-                else if (waitingForLibrary != null) waitingForLibrary.run();
+                if (waitingForLibrary != null) waitingForLibrary.run();
             }
         });
     }
@@ -203,13 +198,17 @@ final class StartupBanner extends LinearLayout {
             complete.run();
             return;
         }
+        if (reveal != null) return;
+        removeCallbacks(startEntrance);
         if (entrance != null) {
-            libraryReady = complete;
-            return;
+            entrance.removeAllListeners();
+            entrance.cancel();
+            entrance = null;
         }
+        float wordmarkAlpha = title.getAlpha();
         reveal = ValueAnimator.ofFloat(0f, 1f);
         reveal.setDuration(REVEAL_MS);
-        reveal.setInterpolator(new PathInterpolator(.4f, 0f, .2f, 1f));
+        reveal.setInterpolator(ReaderNavigation.EASE_OUT);
         reveal.addUpdateListener(animation -> {
             float progress = (float) animation.getAnimatedValue();
             revealProgress = progress;
@@ -217,7 +216,9 @@ final class StartupBanner extends LinearLayout {
             emblem.setScaleX(scale);
             emblem.setScaleY(scale);
             // Clear the launch mark before revealing the library's separate masthead.
-            setIdentityAlpha(1f - ease(progress, .035f, .35f));
+            float identity = 1f - ease(progress, .035f, .35f);
+            emblem.setAlpha(identity);
+            title.setAlpha(wordmarkAlpha * identity);
             setAlpha(Math.min(1f, (1f - progress) / .65f));
             invalidate();
         });
@@ -251,16 +252,10 @@ final class StartupBanner extends LinearLayout {
         if (remove != null) remove.run();
     }
 
-    private void setIdentityAlpha(float alpha) {
-        emblem.setAlpha(alpha);
-        title.setAlpha(alpha);
-    }
-
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(startEntrance);
         if (systemSplash != null) systemSplash.animate().cancel();
         finishSystemHandoff();
-        libraryReady = null;
         waitingForLibrary = null;
         if (entrance != null) {
             entrance.removeAllListeners();

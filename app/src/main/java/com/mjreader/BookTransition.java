@@ -5,14 +5,11 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.view.View;
 import android.view.ViewTreeObserver;
-import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 
 /** Moves the reader as a single sheet over a stationary library. */
 final class BookTransition {
     private static final int PREPARE_MS = 300;
-    private static final PathInterpolator OPEN = new PathInterpolator(.2f, .8f, .25f, 1f);
-    private static final PathInterpolator CLOSE = new PathInterpolator(.4f, 0f, .8f, .35f);
 
     private final FrameLayout host;
     private final View outgoing, blocker;
@@ -70,7 +67,7 @@ final class BookTransition {
         sheet.setTranslationX(opening ? edge : 0f);
         sheet.setAlpha(1f);
         motion.setDuration(opening ? 220 : 180);
-        motion.setInterpolator(opening ? OPEN : CLOSE);
+        motion.setInterpolator(ReaderNavigation.EASE_OUT);
         motion.addUpdateListener(frame -> sheet.setTranslationX((float) frame.getAnimatedValue()));
         motion.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) { cancel(); }

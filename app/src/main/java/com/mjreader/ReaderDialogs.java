@@ -15,8 +15,6 @@ import java.util.function.BiConsumer;
 
 /** Branded dialogs built from native views with the same color tokens as the reader. */
 final class ReaderDialogs {
-    private static final android.view.animation.PathInterpolator EASE_OUT =
-            new android.view.animation.PathInterpolator(.23f, 1, .32f, 1);
     private final Context context;
     private final ReaderOptions theme;
     private String title, subtitle, message;
@@ -277,7 +275,7 @@ final class ReaderDialogs {
                     setContentView(overlay);
                     if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
                         page.setAlpha(0); page.setTranslationY(dp(8));
-                        page.animate().alpha(1).translationY(0).setDuration(160).setInterpolator(EASE_OUT).start();
+                        page.animate().alpha(1).translationY(0).setDuration(160).setInterpolator(ReaderNavigation.EASE_OUT).start();
                     }
                 }
                 Window window = getWindow();
@@ -328,7 +326,7 @@ final class ReaderDialogs {
         if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
         panel.setTranslationY(dp(32));
         panel.animate().translationY(0).setDuration(200)
-                .setInterpolator(EASE_OUT).start();
+                .setInterpolator(ReaderNavigation.EASE_OUT).start();
     }
     void configureSheet(Window window, View panel, int height, boolean edgeToEdge) {
         window.setLayout(context.getResources().getConfiguration().screenWidthDp >= 600 ? dp(560) : -1, height);

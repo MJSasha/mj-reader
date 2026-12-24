@@ -81,10 +81,6 @@ public class CatalogActivity extends ComponentActivity {
     private LinearLayout root, content;
     private CatalogScaffold scaffold;
     private ReaderNavigation.Motion openingMotion;
-    private float swipeStartX, swipeStartY;
-    private int releasedSwipeDirection;
-    private long swipeReleasedAt;
-    private boolean trackScaffoldTouch;
     private EditText input;
     private TextView loadingLabel, resultStatus, pagingLabel;
     private LinearLayout pagingFooter;
@@ -437,7 +433,7 @@ public class CatalogActivity extends ComponentActivity {
         ReaderNavigation.Tab selected = downloads ? ReaderNavigation.Tab.DOWNLOADS : ReaderNavigation.Tab.SEARCH;
         if (sharedDock) {
             if (scaffold == null) {
-                scaffold = new CatalogScaffold(this, theme, openingMotion, this::selectScaffoldTab);
+                scaffold = new CatalogScaffold(this, theme, selected, openingMotion, this::navigate);
                 setContentView(scaffold.getView());
             }
             scaffold.show(root, selected, !hasBackButton);
@@ -447,42 +443,6 @@ public class CatalogActivity extends ComponentActivity {
             ReaderNavigation.add(root, content, scrolling == null ? content : scrolling, theme,
                     selected, this::navigate);
         }
-    }
-    @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (scaffold == null) return super.dispatchTouchEvent(event);
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN -> {
-                trackScaffoldTouch = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER;
-                swipeStartX = event.getX();
-                swipeStartY = event.getY();
-                releasedSwipeDirection = 0;
-            }
-            case MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> trackScaffoldTouch = false;
-            case MotionEvent.ACTION_UP -> {
-                float dx = event.getX() - swipeStartX;
-                float dy = event.getY() - swipeStartY;
-                if (trackScaffoldTouch && Math.abs(dx) >= ViewConfiguration.get(this).getScaledTouchSlop()
-                        && Math.abs(dx) > Math.abs(dy)) {
-                    releasedSwipeDirection = dx < 0 ? -1 : 1;
-                    swipeReleasedAt = event.getEventTime();
-                }
-                trackScaffoldTouch = false;
-            }
-        }
-        return super.dispatchTouchEvent(event);
-    }
-    private void selectScaffoldTab(ReaderNavigation.Tab tab) {
-        ReaderNavigation.Tab from = downloads ? ReaderNavigation.Tab.DOWNLOADS : ReaderNavigation.Tab.SEARCH;
-        long now = SystemClock.uptimeMillis();
-        int direction = releasedSwipeDirection;
-        releasedSwipeDirection = 0;
-        ReaderNavigation.Motion motion = null;
-        if ((tab == ReaderNavigation.Tab.HOME || tab == ReaderNavigation.Tab.SETTINGS)
-                && direction != 0 && now - swipeReleasedAt < 250 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            var candidate = new ReaderNavigation.Motion(from, true, now);
-            if (candidate.directionTo(tab, root.getLayoutDirection()) == direction) motion = candidate;
-        }
-        navigate(tab, motion);
     }
     private void navigate(ReaderNavigation.Tab tab, ReaderNavigation.Motion motion) {
         if (tab == ReaderNavigation.Tab.DOWNLOADS) { switchTab(true, motion); return; }

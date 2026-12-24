@@ -22,6 +22,7 @@ final class ReaderPages extends View {
     private final IntPredicate note;
     private final GestureDetector gestures;
     private final ArrayDeque<Integer> history = new ArrayDeque<>();
+    private final ArrayDeque<Integer> commands = new ArrayDeque<>();
     private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private List<Page> pages = List.of();
     private int anchor, end, pendingTurn;
@@ -93,9 +94,15 @@ final class ReaderPages extends View {
         finishTurn();
         pendingTurn = queued;
         history.clear();
-        render(anchor, false, 0);
+        render(anchor, false, 0, false);
     }
-    @Override protected void onDetachedFromWindow() { panelFrame = null; generation++; finishTurn(); super.onDetachedFromWindow(); }
+    @Override protected void onDetachedFromWindow() {
+        panelFrame = null;
+        commands.clear();
+        generation++;
+        finishTurn();
+        super.onDetachedFromWindow();
+    }
     @Override public boolean performClick() { super.performClick(); return true; }
     @android.annotation.SuppressLint("ClickableViewAccessibility") // GestureDetector routes center taps to performClick.
     @Override public boolean onTouchEvent(MotionEvent event) {
@@ -125,17 +132,27 @@ final class ReaderPages extends View {
             pendingTurn = direction;
             return;
         }
+        move(direction, true);
+    }
+    // Key presses and repeated button clicks are discrete commands. Each needs the
+    // previous layout's exact boundary, even if several arrive within one frame.
+    void command(int direction) {
+        commands.addLast(direction);
+        if (pageTurn != null) pageTurn.animator.end();
+        else turnPending();
+    }
+    private void move(int direction, boolean animate) {
         if (direction > 0 && end < book.text().length()) {
             history.addLast(anchor);
             if (history.size() > 100) history.removeFirst();
-            render(end, false, 1);
+            render(end, false, 1, animate);
         } else if (direction < 0 && anchor > 0) {
-            if (!history.isEmpty()) render(history.removeLast(), false, -1);
-            else render(anchor, true, -1);
+            if (!history.isEmpty()) render(history.removeLast(), false, -1, animate);
+            else render(anchor, true, -1, animate);
         }
     }
-    private void render(int requested, boolean backwards, int direction) {
-        render(requested, backwards, direction, new TextPaint(paint), false);
+    private void render(int requested, boolean backwards, int direction, boolean animate) {
+        render(requested, backwards, direction, new TextPaint(paint), false, animate);
     }
     void previewTextSize(int size) {
         float pixels = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, getResources().getDisplayMetrics());
@@ -144,16 +161,16 @@ final class ReaderPages extends View {
         finishTurn();
         TextPaint previewPaint = new TextPaint(paint);
         previewPaint.setTextSize(pixels);
-        render(anchor, false, 0, previewPaint, true);
+        render(anchor, false, 0, previewPaint, true, false);
     }
     void applyTextSize(int size) {
         previewSize = -1;
         paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, getResources().getDisplayMetrics()));
         finishTurn();
         history.clear();
-        render(anchor, false, 0);
+        render(anchor, false, 0, false);
     }
-    private void render(int requested, boolean backwards, int direction, TextPaint textPaint, boolean preview) {
+    private void render(int requested, boolean backwards, int direction, TextPaint textPaint, boolean preview, boolean animate) {
         if (getWidth() == 0 || getHeight() == 0) return;
         int version = ++generation, width = pageWidth(), height = pageHeight(), count = columns();
         loading = true;
@@ -203,7 +220,7 @@ final class ReaderPages extends View {
                     invalidate();
                     return;
                 }
-                if (direction != 0 && !previous.isEmpty() && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                if (animate && commands.isEmpty() && !previous.isEmpty() && android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     pageTurn = new PageTurn(previous, direction);
                     pageTurn.animator.start();
                 }
@@ -334,6 +351,8 @@ final class ReaderPages extends View {
         invalidate();
     }
     private void turnPending() {
+        while (ready() && !commands.isEmpty()) move(commands.removeFirst(), false);
+        if (!ready()) return;
         int direction = pendingTurn;
         pendingTurn = 0;
         if (direction != 0) turn(direction);
@@ -347,7 +366,7 @@ final class ReaderPages extends View {
         PageTurn(List<Page> previous, int direction) {
             this.previous = previous; this.direction = direction;
             animator.setDuration(180);
-            animator.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            animator.setInterpolator(ReaderNavigation.EASE_OUT);
             animator.addUpdateListener(value -> { progress = (float) value.getAnimatedValue(); invalidate(); });
             animator.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator animation) {
@@ -408,8 +427,8 @@ final class ReaderPages extends View {
     @Override public boolean performAccessibilityAction(int action, Bundle arguments) {
         int index = action - ReaderText.NOTE_ACTION;
         if (index >= 0 && index < book.notes().size()) return note.test(book.notes().get(index).start());
-        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) { turn(1); return true; }
-        if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) { turn(-1); return true; }
+        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) { command(1); return true; }
+        if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) { command(-1); return true; }
         return super.performAccessibilityAction(action, arguments);
     }
 }

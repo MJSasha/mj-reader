@@ -1,9 +1,9 @@
 # Architecture
 
 The library, reader and settings use Android Views. On compact windows, the catalog's
-root destinations use the MJ Base Compose scaffold around native search and download
-views. The catalog Activity owns the selected destination, query, scroll and Back.
-Wide and nested catalog routes use native navigation. Updates uses the same Compose
+root destinations use a Material 3 Compose scaffold with MJ Base gestures around native
+search and download views. The catalog Activity owns the selected destination, query, scroll and Back.
+Wide and nested catalog routes use native navigation. Updates uses the MJ Base
 scaffold with navigation hidden, and the first OPDS results load embeds a Compose
 skeleton. Application code lives in the `:app` Gradle module.
 
@@ -86,11 +86,15 @@ estimate without tokenizing the book on the UI thread.
 rebuilds and Activity recreation. Undo and Restore clear that flag. Only the separate
 permanent deletion confirmation invokes `Books.deletePermanently`.
 On a cold launcher start with motion enabled, the system splash hands off to the matching graphite
-backdrop. `StartupBanner` runs one 700 ms orbit in which two light arcs and particles frame the
-assembling pages. The ready library draws underneath. A 400 ms light sweep and slight emblem
-approach fade the banner, with the central mark clearing before the library's masthead appears.
-If the library still needs time after the orbit, the existing loading indicator takes over. Warm launches, Activity restoration, external opens and reduced motion
-skip the custom banner.
+backdrop. `StartupBanner` runs the orbit for up to 700 ms. As soon as the library is ready,
+a 160 ms reveal starts from the current frame. The loading indicator takes over if loading
+outlasts the orbit. Warm launches, restoration, external opens and reduced motion skip the banner.
+`ThemeTransition` keeps the old root beneath the incoming one during a hardware circular reveal.
+It removes the old hierarchy on completion, interruption or timeout. Software rendering and
+reduced motion apply the palette directly.
+The compact catalog hosts the same `ReaderNavigation.Dock` as the library in an AndroidView.
+Horizontal swipes use the MJ Base gesture in the catalog and projected travel in the library.
+The indicator carries both edges of its current position between activities.
 The navigation dock and text reader footer use the larger of the system bottom inset and 8 dp.
 At 600 dp width and 320 dp height, the top-level shell places a rail beside the masthead
 and content. Library and OPDS column counts use the space available beside the rail.
@@ -103,7 +107,7 @@ active discovery or OPDS session. On short, wide windows, RSVP places the word a
 Columns depend on window width and font scale. Paged reading uses one page on phones
 and two pages from 640 dp of available reader width (more for large system fonts).
 Each page lays out at most 18k characters, and only visible illustrations decode pixels.
-Continuous scrolling is the default and keeps a 700 dp maximum measure. The reading-mode selector enables pages. Scroll has no footer arrows. In Pages, a horizontal swipe turns on release regardless of speed. Swiping left advances and swiping right goes back. Arrows and taps in the outer 25% on either side also turn pages. Center taps fade the header and footer over 200 ms. In Scroll, the panels also move toward the edges, gradually freeing vertical space while keeping the scroll offset within the viewport’s scroll range. In Pages, the same animator translates both panels and the visible lines over 200 ms with an ease-out curve (0.23, 1, 0.32, 1). Canvas clipping reveals the extra lines from the existing bounded layout for one or two columns. Only the final viewport size requires pagination on the worker, with the same full-text anchor. RSVP keeps its viewport fixed. A single animator reverses from the current opacity and position, and route rebuilds cancel it. Stable system-bar insets prevent additional immersive-mode relayout. Turns slide bounded layouts over 180 ms with a stationary spread divider and retain the latest input until the current turn completes. System reduced motion makes turns and control changes immediate. Catalog uses two columns from 720 dp unless large fonts require a list.
+Continuous scrolling is the default and keeps a 700 dp maximum measure. The reading-mode selector enables pages. Scroll has no footer arrows. In Pages, a horizontal swipe turns on release regardless of speed. Swiping left advances and swiping right goes back. Arrows and taps in the outer 25% on either side also turn pages. Center taps fade the header and footer over 200 ms. In Scroll, translations and a clip rectangle reveal extra lines without measuring the viewport every frame. The final layout clamps the offset to the new range. In Pages, the same animator translates both panels and the visible lines over 200 ms with an ease-out curve (0.23, 1, 0.32, 1). Canvas clipping reveals the extra lines from the existing bounded layout for one or two columns. Only the final viewport size requires pagination on the worker, with the same full-text anchor. RSVP keeps its viewport fixed. A single animator reverses from the current opacity and position, and route rebuilds cancel it. Stable system-bar insets prevent additional immersive-mode relayout. Touch turns slide bounded layouts over 180 ms with a stationary spread divider and retain the latest gesture. Page keys, volume keys, accessibility actions and repeated arrow clicks queue discrete commands that use each completed layout’s boundaries without waiting for a slide. System reduced motion makes turns and control changes immediate. Catalog uses two columns from 720 dp unless large fonts require a list.
 
 The rotation lock in Theme & screen uses the active shared or per-book settings. The reader asks Android to hold the current orientation while the book is open and restores the default orientation policy when leaving the book.
 

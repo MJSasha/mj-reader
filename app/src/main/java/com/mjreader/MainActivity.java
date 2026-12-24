@@ -433,7 +433,7 @@ public class MainActivity extends Activity {
     private void shell(boolean movingBook) {
         closeReadingSelection();
         rebaseReadingPace(false);
-        stopThemeTransition();
+        if (themeTransition != null && !themeTransition.preparing()) stopThemeTransition();
         if (!movingBook) stopBookTransition();
         if (notePopup != null) notePopup.dismiss();
         if (libraryNotice != null) {
@@ -483,6 +483,7 @@ public class MainActivity extends Activity {
         });
         if (startup == null) {
             if (movingBook && bookTransition != null) bookTransition.attach(root);
+            else if (themeTransition != null) themeTransition.attach(root);
             else setContentView(root);
             applySystemBarAppearance();
         } else {
@@ -1957,7 +1958,7 @@ public class MainActivity extends Activity {
                 rebaseReadingPace(!restoring && controlsAnimation == null);
             if (fullscreen && controlsAnimation == null && !restoring) loadVisiblePictures();
         });
-        body.setOnClickListener(v -> { if (version == renderVersion) setFullscreen(!fullscreen); });
+        body.setOnClickListener(v -> { if (version == renderVersion) setFullscreen(!fullscreen, v.isInTouchMode()); });
         body.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
@@ -2036,7 +2037,7 @@ public class MainActivity extends Activity {
         previousPageButton = nextPageButton = null;
         if (pages) {
             Button previous = ReaderNavigation.readingItem(this, options, getString(R.string.previous_page),
-                    "back", () -> turnPage(-1));
+                    "back", () -> turnPage(-1, true));
             previousPageButton = previous;
             navigation.addView(previous, new LinearLayout.LayoutParams(dp(48), compact ? dp(48) : -2));
         }
@@ -2048,7 +2049,7 @@ public class MainActivity extends Activity {
         navigation.addView(counter, new LinearLayout.LayoutParams(0, -2, 1));
         if (pages) {
             Button next = ReaderNavigation.readingItem(this, options, getString(R.string.next_page),
-                    "forward", () -> turnPage(1));
+                    "forward", () -> turnPage(1, true));
             nextPageButton = next;
             navigation.addView(next, new LinearLayout.LayoutParams(dp(48), compact ? dp(48) : -2));
         }
@@ -2135,18 +2136,15 @@ public class MainActivity extends Activity {
         stopThemeTransition();
         View focused = root.findFocus();
         Object focusTag = focused == null ? null : focused.getTag();
-        ThemeTransition transition = ThemeTransition.capture(getWindow().getDecorView(), root, origin,
-                () -> themeTransition = null);
+        stopBookTransition();
+        themeTransition = ThemeTransition.start(root, origin, () -> themeTransition = null);
         options.put("theme", value);
         changedOptions();
         if ("theme-control".equals(focusTag) || "reader-menu".equals(focusTag)) {
             View control = root.findViewWithTag(focusTag);
             if (control != null) control.requestFocus();
         }
-        if (transition == null) return;
-        themeTransition = transition;
-        transition.attach();
-        if (settingsOpen || focus) root.postOnAnimation(transition::reveal);
+        if (themeTransition != null && (settingsOpen || focus)) root.postOnAnimation(themeTransition::reveal);
     }
     private void stopThemeTransition() {
         if (themeTransition != null) themeTransition.cancel();
@@ -2450,13 +2448,14 @@ public class MainActivity extends Activity {
 
         private void showControls(boolean visible) {
             boolean animate = android.animation.ValueAnimator.areAnimatorsEnabled();
+            int duration = visible ? 100 : 160;
             for (var entry : controls.entrySet()) {
                 View control = entry.getKey();
                 control.setImportantForAccessibility(visible ? entry.getValue() : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 control.animate().cancel();
                 if (visible) control.setVisibility(View.VISIBLE);
                 if (animate) {
-                    control.animate().alpha(visible ? 1f : 0f).setDuration(160)
+                    control.animate().alpha(visible ? 1f : 0f).setDuration(duration).setInterpolator(ReaderNavigation.EASE_OUT)
                             .withEndAction(visible ? null : () -> control.setVisibility(View.INVISIBLE)).start();
                 } else {
                     control.setAlpha(visible ? 1f : 0f);
@@ -2467,7 +2466,8 @@ public class MainActivity extends Activity {
             int target = visible ? 255 : 0;
             if (animate) {
                 surfaceAnimation = android.animation.ValueAnimator.ofInt(surface.getAlpha(), target);
-                surfaceAnimation.setDuration(160);
+                surfaceAnimation.setDuration(duration);
+                surfaceAnimation.setInterpolator(ReaderNavigation.EASE_OUT);
                 surfaceAnimation.addUpdateListener(frame -> surface.setAlpha((int) frame.getAnimatedValue()));
                 surfaceAnimation.start();
             } else surface.setAlpha(target);
@@ -2488,14 +2488,14 @@ public class MainActivity extends Activity {
                 && event.hasNoModifiers() && (event.getKeyCode() == KeyEvent.KEYCODE_PAGE_DOWN || event.getKeyCode() == KeyEvent.KEYCODE_PAGE_UP)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 int direction = event.getKeyCode() == KeyEvent.KEYCODE_PAGE_DOWN ? 1 : -1;
-                if (focus) seekSentence(direction); else if (textScroll != null || pageReader != null) turnPage(direction);
+                if (focus) seekSentence(direction); else if (textScroll != null || pageReader != null) turnPage(direction, false);
             }
             return true;
         }
         if (current != null && !focus && !settingsOpen && (textScroll != null || pageReader != null) && options.flag("volumePages", false)
                 && (event.getKeyCode() == android.view.KeyEvent.KEYCODE_VOLUME_DOWN || event.getKeyCode() == android.view.KeyEvent.KEYCODE_VOLUME_UP)) {
             if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
-                turnPage(event.getKeyCode() == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ? 1 : -1);
+                turnPage(event.getKeyCode() == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ? 1 : -1, false);
             return true;
         }
         return super.dispatchKeyEvent(event);
@@ -2534,8 +2534,12 @@ public class MainActivity extends Activity {
         int line = body.getLayout().getLineForOffset(Math.max(0, Math.min(anchor - textStart, body.length())));
         textScroll.scrollTo(0, anchor == 0 ? 0 : body.getLayout().getLineTop(line) + body.getPaddingTop());
     }
-    private void turnPage(int direction) {
-        if (pageReader != null) { pageReader.turn(direction); return; }
+    private void turnPage(int direction, boolean button) {
+        if (pageReader != null) {
+            if (button && pageReader.isInTouchMode() && pageReader.ready()) pageReader.turn(direction);
+            else pageReader.command(direction);
+            return;
+        }
         if (body == null || body.getLayout() == null) return;
         int height = Math.max(dp(48), textScroll.getHeight() - dp(24));
         int y = Math.max(0, textScroll.getScrollY() + direction * height - body.getPaddingTop());
@@ -2628,22 +2632,32 @@ public class MainActivity extends Activity {
         header.setAlpha(alpha);
         if (footer != null) footer.setAlpha(alpha);
     }
-    private void animatePagePanels(float alpha) {
+    private final Rect scrollClip = new Rect();
+    private void animateReadingPanels(float alpha) {
         int top = header.getMeasuredHeight();
         int bottom = footer.getMeasuredHeight() + ((LinearLayout.LayoutParams) footer.getLayoutParams()).topMargin;
         header.setTranslationY(-top * (1f - alpha));
         footer.setTranslationY(bottom * (1f - alpha));
-        pageReader.panelProgress(alpha, top, bottom);
+        if (pageReader != null) {
+            pageReader.panelProgress(alpha, top, bottom);
+        } else {
+            // The bounded TextView already contains the extra lines. Reveal them without
+            // changing the ScrollView's measured size until the panels settle.
+            int full = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom();
+            scrollClip.set(0, 0, textScroll.getWidth(), Math.max(0, full - Math.round((top + bottom) * alpha)));
+            textScroll.setTranslationY(header.getTranslationY());
+            textScroll.setClipBounds(scrollClip);
+        }
     }
-    private void animateScrollViewport(float alpha) {
-        LinearLayout.LayoutParams top = (LinearLayout.LayoutParams) header.getLayoutParams();
-        LinearLayout.LayoutParams bottom = (LinearLayout.LayoutParams) footer.getLayoutParams();
-        int topMargin = -Math.round((1f - alpha) * header.getMeasuredHeight());
-        int bottomMargin = -Math.round((1f - alpha) * (footer.getMeasuredHeight() + bottom.topMargin));
-        if (top.topMargin == topMargin && bottom.bottomMargin == bottomMargin) return;
-        top.topMargin = topMargin;
-        bottom.bottomMargin = bottomMargin;
-        root.requestLayout();
+    private void finishReadingPanels(boolean hidden) {
+        if (pageReader != null) pageReader.finishPanels(hidden);
+        if (textScroll != null) {
+            textScroll.setTranslationY(0);
+            textScroll.setClipBounds(null);
+            textScroll.setClipChildren(true);
+            textScroll.setClipToPadding(true);
+            root.setClipChildren(true);
+        }
     }
     private void setFullscreen(boolean enabled) { setFullscreen(enabled, true); }
     private void setFullscreen(boolean enabled, boolean motion) {
@@ -2666,21 +2680,23 @@ public class MainActivity extends Activity {
                     header.measure(width, height);
                     footer.measure(width, height);
                 }
-                if (pageReader != null) animatePagePanels(from);
-                else animateScrollViewport(from);
+                if (textScroll != null) {
+                    root.setClipChildren(false);
+                    textScroll.setClipChildren(false);
+                    textScroll.setClipToPadding(false);
+                }
+                animateReadingPanels(from);
             }
             header.setVisibility(View.VISIBLE);
             if (footer != null) footer.setVisibility(View.VISIBLE);
             android.animation.ValueAnimator animation = android.animation.ValueAnimator.ofFloat(from, to);
             controlsAnimation = animation;
             animation.setDuration(Math.max(1, Math.round(200 * Math.abs(to - from))));
-            animation.setInterpolator(pageReader != null ? new android.view.animation.PathInterpolator(.23f, 1f, .32f, 1f)
-                    : new android.view.animation.AccelerateDecelerateInterpolator());
+            animation.setInterpolator(ReaderNavigation.EASE_OUT);
             animation.addUpdateListener(frame -> {
                 float alpha = (float) frame.getAnimatedValue();
                 setControlsAlpha(alpha);
-                if (pageReader != null) animatePagePanels(alpha);
-                else if (textScroll != null) animateScrollViewport(alpha);
+                if (pageReader != null || textScroll != null) animateReadingPanels(alpha);
             });
             animation.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator animator) {
@@ -2688,17 +2704,15 @@ public class MainActivity extends Activity {
                     controlsAnimation = null;
                     header.setVisibility(enabled ? hidden : View.VISIBLE);
                     if (footer != null) footer.setVisibility(enabled ? hidden : View.VISIBLE);
-                    if (pageReader != null) pageReader.finishPanels(enabled);
+                    finishReadingPanels(enabled);
                 }
             });
             animation.start();
         } else {
             setControlsAlpha(to);
-            if (textScroll != null) animateScrollViewport(1f);
-            if (pageReader != null) {
-                header.setTranslationY(0); footer.setTranslationY(0);
-                pageReader.finishPanels(enabled);
-            }
+            header.setTranslationY(0);
+            if (footer != null) footer.setTranslationY(0);
+            finishReadingPanels(enabled);
             header.setVisibility(enabled ? hidden : View.VISIBLE);
             if (footer != null) footer.setVisibility(enabled ? hidden : View.VISIBLE);
         }
@@ -3009,7 +3023,7 @@ public class MainActivity extends Activity {
         wordPanel.addView(focusChapter, matchWrap());
         focusView = new FocusView();
         wordPanel.addView(focusView, new LinearLayout.LayoutParams(-1, dp(tall ? 138 : 118)));
-        focusView.setOnClickListener(v -> setFullscreen(!fullscreen));
+        focusView.setOnClickListener(v -> setFullscreen(!fullscreen, v.isInTouchMode()));
         focusView.setOnLongClickListener(v -> {
             pause();
             paragraphActions(reading.offsets.get(position));

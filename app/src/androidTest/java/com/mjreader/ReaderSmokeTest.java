@@ -897,6 +897,8 @@ public class ReaderSmokeTest extends Instrumentation {
         var prefs = context.getSharedPreferences("reader", 0);
         String saved = prefs.getString("options", "{}");
         Books.Book book = new Books(context).list().stream().filter(b -> b.id().equals("demo-en")).findFirst().orElseThrow();
+        String override = prefs.getString("options.demo-en", null);
+        prefs.edit().remove("options.demo-en").commit();
         try {
             for (int theme : new int[]{0, 2}) {
                 prefs.edit().putString("options", "{\"theme\":" + theme + ",\"pages\":false}").commit();
@@ -911,10 +913,10 @@ public class ReaderSmokeTest extends Instrumentation {
                     waitForIdleSync();
                 }
             }
+            textSizePreviewCheck();
         } finally {
-            prefs.edit().putString("options", saved).commit();
+            prefs.edit().putString("options", saved).putString("options.demo-en", override).commit();
         }
-        textSizePreviewCheck();
     }
     private void passageTranslationCheck(MainActivity screen, int originalAnchor) throws Exception {
         runOnMainSync(() -> invoke(screen, "jump", new Class[]{int.class}, 0));
@@ -2081,6 +2083,18 @@ public class ReaderSmokeTest extends Instrumentation {
             });
         }
         super.callActivityOnCreate(activity, state);
+        // A fast swipe may finish before waitForMonitorWithTimeout returns.
+        var arrival = catalogArrival;
+        if (arrival != null && activity instanceof CatalogActivity) {
+            View decor = activity.getWindow().getDecorView();
+            decor.getViewTreeObserver().addOnDrawListener(new ViewTreeObserver.OnDrawListener() {
+                @Override public void onDraw() {
+                    if (arrival.getCount() == 0 || !hasSwipeArrival(activity, 1)) return;
+                    arrival.countDown();
+                    decor.post(() -> decor.getViewTreeObserver().removeOnDrawListener(this));
+                }
+            });
+        }
         if (!watchStartup || !(activity instanceof MainActivity)) return;
         View decor = activity.getWindow().getDecorView();
         decor.getViewTreeObserver().addOnDrawListener(new ViewTreeObserver.OnDrawListener() {
@@ -2106,12 +2120,11 @@ public class ReaderSmokeTest extends Instrumentation {
                 throw new AssertionError("Splash must show the MJ Reader wordmark without a loading caption");
             entrance.start();
             early.reveal(() -> complete[0] = true);
-            if (field(early, "reveal") != null || !entrance.isRunning())
-                throw new AssertionError("A ready library must let the entrance finish");
-            entrance.end();
-            if (!(field(early, "reveal") instanceof android.animation.ValueAnimator reveal))
-                throw new AssertionError("Finished entrance must reveal a ready library");
-            if (reveal.getDuration() != 400) throw new AssertionError("The library light reveal must take 400 ms");
+            if (entrance.isRunning() || field(early, "entrance") != null)
+                throw new AssertionError("A ready library must interrupt the orbit");
+            if (!(field(early, "reveal") instanceof android.animation.ValueAnimator reveal)
+                    || reveal.getDuration() != 160)
+                throw new AssertionError("A ready library needs only the short reveal");
             reveal.end();
             if (!complete[0]) throw new AssertionError("Startup never completed");
             for (int theme = 0; theme < 4; theme++) {
@@ -2339,6 +2352,7 @@ public class ReaderSmokeTest extends Instrumentation {
         throw new AssertionError("Book transition outlived navigation");
     }
     private void navigationMotionCheck(Context context) throws Exception {
+        setInTouchMode(true);
         MainActivity activity = startStableMain(context);
         try {
             runOnMainSync(() -> {
@@ -2362,6 +2376,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     root.findViewWithTag(ReaderNavigation.Tab.SETTINGS).performClick();
                 });
                 waitForIdleSync();
+                checkInterruptedSettingsEntrance(activity);
                 sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
                 waitForIdleSync();
                 Object[] sectionTag = {null};
@@ -2370,6 +2385,9 @@ public class ReaderSmokeTest extends Instrumentation {
                     View link = (View) section.getParent().getParent();
                     sectionTag[0] = link.getTag();
                     if (!link.requestFocus() || !link.performClick()) throw new AssertionError("Could not open a settings section with focus");
+                    View page = (View) field(activity, "settingsScroll");
+                    if (page.getTranslationY() != 0 || page.getAlpha() != 1)
+                        throw new AssertionError("A keyboard destination must appear immediately");
                 });
                 waitForIdleSync();
                 runOnMainSync(activity::onBackPressed);
@@ -2406,19 +2424,52 @@ public class ReaderSmokeTest extends Instrumentation {
             } finally { runOnMainSync(picker[0]::dismiss); }
         } finally { runOnMainSync(activity::finish); }
     }
+    private void checkInterruptedSettingsEntrance(MainActivity activity) throws Exception {
+        View content = (View) field(activity, "settingsScroll");
+        runOnMainSync(() -> {
+            ViewGroup stage = (ViewGroup) content.getParent();
+            ReaderNavigation.enter(content);
+            long time = android.os.SystemClock.uptimeMillis();
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL}) {
+                float x = stage.getWidth() * .45f + (action == MotionEvent.ACTION_DOWN ? 0 : stage.getWidth() * .1f);
+                MotionEvent event = MotionEvent.obtain(time, time + action * 10L, action, x, stage.getHeight() * .5f, 0);
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                if (action == MotionEvent.ACTION_DOWN) stage.onInterceptTouchEvent(event);
+                else stage.onTouchEvent(event);
+                event.recycle();
+                if (action == MotionEvent.ACTION_MOVE && content.getTranslationX() <= 0)
+                    throw new AssertionError("The settings drag must take over horizontal motion");
+            }
+        });
+        for (int i = 0; i < 50; i++) {
+            boolean[] settled = {false};
+            runOnMainSync(() -> settled[0] = content.getTranslationX() == 0 && content.getTranslationY() == 0
+                    && content.getAlpha() == 1 && content.isAttachedToWindow());
+            if (settled[0]) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Cancelling a swipe froze the settings entrance");
+    }
+    private volatile java.util.concurrent.CountDownLatch catalogArrival;
     private void swipeNavigationCheck(MainActivity library) throws Exception {
         clickTab(library, ReaderNavigation.Tab.HOME);
         swipeDestination(library, 0, .33f);
         awaitDestination(library, ReaderNavigation.Tab.HOME);
         ActivityMonitor monitor = addMonitor(CatalogActivity.class.getName(), null, false);
         CatalogActivity catalog;
+        var opened = new java.util.concurrent.CountDownLatch(1);
+        catalogArrival = opened;
         try {
             swipeDestination(library, -.50f, 0);
             catalog = (CatalogActivity) waitForMonitorWithTimeout(monitor, 5000);
-        } finally { removeMonitor(monitor); }
+        } finally {
+            catalogArrival = null;
+            removeMonitor(monitor);
+        }
         if (catalog == null) throw new AssertionError("A left swipe did not open Search from Home");
         try {
-            awaitSwipeArrival(catalog, 1);
+            if (!opened.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                throw new AssertionError("No directional arrival was drawn in the catalog");
             awaitDestination(catalog, ReaderNavigation.Tab.SEARCH);
             interactiveCatalogSwipeCheck(catalog);
             runOnMainSync(() -> ((EditText) field(catalog, "input")).setText("A draft from Search"));
@@ -2447,14 +2498,6 @@ public class ReaderSmokeTest extends Instrumentation {
                 awaitDestination(library, ReaderNavigation.Tab.HOME);
             } finally { runOnMainSync(() -> { if (!restored.isFinishing()) restored.finish(); }); }
         } finally { runOnMainSync(() -> { if (!catalog.isFinishing()) catalog.finish(); }); }
-    }
-    private void awaitSwipeArrival(Activity activity, int direction) throws InterruptedException {
-        boolean[] arrived = {false};
-        for (int attempt = 0; attempt < 250 && !arrived[0]; attempt++) {
-            runOnMainSync(() -> arrived[0] = hasSwipeArrival(activity, direction));
-            if (!arrived[0]) Thread.sleep(12);
-        }
-        if (!arrived[0]) throw new AssertionError("Missing directional swipe arrival in " + activity.getClass().getSimpleName());
     }
     private boolean hasSwipeArrival(Activity activity, int direction) {
         View root = (View) field(activity, "root");
@@ -2675,6 +2718,7 @@ public class ReaderSmokeTest extends Instrumentation {
             checkRotationLock(opened, fixture, prefs);
             pages = awaitPages(screen);
             checkReadingGestures(opened);
+            checkPageCommands(opened);
             int original = pages.start();
             ReaderPages rapid = pages;
             runOnMainSync(() -> rapid.turn(1));
@@ -2837,6 +2881,27 @@ public class ReaderSmokeTest extends Instrumentation {
         }
     }
 
+    private void checkPageCommands(MainActivity activity) throws Exception {
+        ReaderPages pages = awaitPages(activity);
+        int start = pages.start();
+        int[] anchors = new int[3];
+        for (int i = 0; i < anchors.length; i++) {
+            int next = pages.end();
+            runOnMainSync(() -> activity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PAGE_DOWN)));
+            anchors[i] = awaitPages(activity).start();
+            if (anchors[i] != next) throw new AssertionError("Keyboard page seam changed");
+        }
+        for (int key : new int[]{KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_VOLUME_UP}) {
+            runOnMainSync(() -> {
+                for (int i = 0; i < anchors.length; i++) {
+                    activity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
+                    activity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+                }
+            });
+            int expected = key == KeyEvent.KEYCODE_PAGE_DOWN ? anchors[2] : start;
+            if (awaitPages(activity).start() != expected) throw new AssertionError("A burst of three keys lost a page turn");
+        }
+    }
     private void checkThemeTransition(MainActivity activity, int anchor) throws Exception {
         View decor = activity.getWindow().getDecorView();
         ThemeTransition[] wipe = {null};
@@ -3090,6 +3155,12 @@ public class ReaderSmokeTest extends Instrumentation {
             int[] intermediate = readingViewport(activity);
             if (intermediate[1] >= viewport[1] || intermediate[3] <= viewport[3] || intermediate[4] != viewport[4])
                 throw new AssertionError("Scroll viewport must expand during the fade without shifting the scroll offset");
+            runOnMainSync(() -> {
+                ScrollView scroll = (ScrollView) field(activity, "textScroll");
+                if (scroll.getHeight() != viewport[3] || scroll.getClipBounds() == null)
+                    throw new AssertionError("Scroll motion must reveal lines without resizing the layout every frame");
+            });
+            capture("scroll-intermediate");
         } else if (!java.util.Arrays.equals(viewport, readingViewport(activity)))
             throw new AssertionError("Page viewport moved during the control fade");
         if (!scrolling) {
@@ -3150,6 +3221,7 @@ public class ReaderSmokeTest extends Instrumentation {
             View view = pages != null ? pages : scroll;
             view.getLocationOnScreen(bounds);
             bounds[2] = view.getWidth(); bounds[3] = view.getHeight();
+            if (scroll != null && scroll.getClipBounds() != null) bounds[3] = scroll.getClipBounds().height();
             bounds[4] = pages != null ? pages.end() : scroll.getScrollY();
         });
         return bounds;

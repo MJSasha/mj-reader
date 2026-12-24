@@ -15,7 +15,7 @@ compiles app/test APKs and runs Android lint. Lint errors fail the build. The cu
 baseline has warnings (localization formatting, tool versions and storage APIs);
 they are not represented as a clean zero-warning result.
 
-Default CI runs four required suites across two independent hosted emulators:
+Default CI runs five required suites across two independent hosted emulators:
 `smoke,catalog,search` and `motion,updates`. They boot alongside the build and download
 the same app and test APKs from the current CI run when ready. Artifacts are
 `android-reports-reading-catalog` and `android-reports-reader-motion-updates`.
@@ -49,7 +49,7 @@ you want to keep. There is no implicit device selection.
 
 | Suite | Coverage | External requirements |
 | --- | --- | --- |
-| `motion` | One-pass cold startup orbit, emblem approach and reveal over the ready, stationary library, warm startup skip, slow loading feedback, legacy accent indices, overlay removal and restored accessibility. Book entrance and exit over the stationary library, reduced motion, the RSVP footer icon and the standard return arrow. Focused generated-EPUB reader regression: bounded illustrations, phone/spread reflow, panel translation and opacity, intermediate phone and spread frames, fullscreen page expansion with stable anchor, page seams, rotation lock persistence, smooth scroll viewport expansion with stable offset, continuous reversals, scroll/page anchors, page slides, swipes, edge taps and their off setting, light/dark, large fonts, short windows and reduced motion | None |
+| `motion` | Interruptible cold startup orbit, emblem approach and reveal over the ready, stationary library, warm startup skip, slow loading feedback, legacy accent indices, overlay removal and restored accessibility. Book entrance and exit over the stationary library, reduced motion, the RSVP footer icon and the standard return arrow. Focused generated-EPUB reader regression: bounded illustrations, phone/spread reflow, panel translation and opacity, intermediate phone and spread frames, fullscreen page expansion with stable anchor, page seams, rotation lock persistence, smooth scroll viewport expansion with stable offset, continuous reversals, scroll/page anchors, page slides, swipes, edge taps and their off setting, light/dark, large fonts, short windows and reduced motion | None |
 | `updates` | Release/prerelease ordering, manifest validation and HTTPS redirect allowlist, invalid URL/hash/size/draft rejection, APK identity/signature/version guards, daily checks, light/dark update UI, persisted DownloadManager completion/cancellation | Local fixtures only |
 | `smoke` | External VIEW/SEND open/duplicate handling, 10 sp pages and off-marker note taps, nearest-note hit targets, EPUB/FB2 footnotes, standalone/nested/named/XML anchors, adjacent-note boundaries, paragraph preservation and repair, Batch/invalid imports, targeted reimport menu/cancel/wrong-file rejection, TXT/FB2 encodings, FB2.ZIP/embedded assets/chapter offsets/repair/invalid XML, EPUB cover/navigation, duplicates/repair, metadata, content-sized and scrollable Shelves, collections, non-modal Undo, retained query, Trash restore, safe Cancel/Close/Back and confirmed permanent deletion, search, bookmark feedback, RU/EN RSVP playback, pace steps, chapter seek and settings return, persistence, tab navigation with catalog draft/results retention, recommendation swipes on the heading and covers, Open Library metadata fixtures, scoped settings, Roboto selection and one Updates entry | None |
 | `search` | Debounce, Enter, late and partial responses, stale metadata refresh and retry, mirror change, author/title/ISBN, Russian localization beyond the first edition, repeated pages, ambiguous names, 102 files, language filters, recreation, exact EPUB and zipped FB2 imports, double tap, retry of a broken EPUB without fallback, an older automatic job, Trash restoration, invalid/oversized files | Local HTTPS OPDS, generated books and controlled metadata |
@@ -89,7 +89,9 @@ Run `--suites sheets` for the focused reader sheet checks. They cover translatio
 retry and attribution in light and dark themes, and the undimmed text-size sheet during live preview.
 Translation uses a local fixture and also runs in smoke. Live size preview also runs in visual.
 
-The `motion` suite checks the theme wipe from the reader footer, reader menu and Theme & screen
+The `motion` suite interrupts the Settings entrance with a cancelled gesture, checks keyboard
+navigation and compares bursts of page and volume keys with individual turns and verifies
+that intermediate frames keep the Scroll viewport’s measured height. It checks the theme wipe from the reader footer, reader menu and Theme & screen
 choice, plus immediate theme changes with Android animations disabled and preservation of the page offset.
 
 ## Manual and optional checks
