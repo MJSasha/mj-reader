@@ -13,7 +13,7 @@ import android.view.*;
 import android.widget.*;
 import org.json.*;
 import dev.mjbase.foundation.MjDimensions;
-import dev.mjbase.foundation.MjSettingsDimensions;
+import com.mjreader.SettingsMenu.Section;
 import dev.mjbase.foundation.MjSettingsViews;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
         if ("release".equals(key) || "verified".equals(key) || "download".equals(key)) {
             queueUpdateOffer();
             if (!isDestroyed() && this.current == null && !this.settingsOpen && libraryUpdate != null) refreshLibraryUpdate();
+            if (!isDestroyed() && this.settingsMenu != null) this.settingsMenu.refresh(Section.UPDATES);
         }
     };
     private ReadingPace readingPace = new ReadingPace(0, 0);
@@ -106,8 +107,12 @@ public class MainActivity extends Activity {
     private SeekBar progress;
     private ProgressBar textProgress;
     private int renderVersion, textStart, textEnd;
-    private enum SettingsSection { TEXT, LAYOUT, PAGING, DISPLAY, RSVP, LIBRARY }
-    private SettingsSection settingsSection = SettingsSection.TEXT;
+    private static final int UPDATE_SETTINGS_REQUEST = 9;
+    private SettingsMenu settingsMenu;
+    private ScrollView settingsIndex;
+    private int rsvpScrollY;
+    private Runnable stopSettingsTrial;
+    private Section settingsSection = Section.TEXT;
     private boolean settingsOpen, restoreSettings;
     private boolean settingsOverview, settingsFromOverview;
     private ScrollView settingsScroll;
@@ -172,10 +177,11 @@ public class MainActivity extends Activity {
             libraryOffset = state.getInt("libraryOffset");
             fullscreen = state.getBoolean("fullscreen");
             restoreSettings = state.getBoolean("settingsOpen");
-            settingsSection = SettingsSection.valueOf(state.getString("settingsSection", SettingsSection.TEXT.name()));
+            settingsSection = Section.valueOf(state.getString("settingsSection", Section.TEXT.name()));
             settingsOverview = state.getBoolean("settingsOverview");
             settingsFromOverview = state.getBoolean("settingsFromOverview");
             settingsY = state.getInt("settingsY");
+            rsvpScrollY = state.getInt("rsvpScrollY");
             settingsOverviewY = state.getInt("settingsOverviewY");
             pendingDownloadBook = state.getString("downloadBook");
         }
@@ -334,11 +340,14 @@ public class MainActivity extends Activity {
         state.putString("settingsSection", settingsSection.name());
         state.putBoolean("settingsOverview", settingsOverview);
         state.putBoolean("settingsFromOverview", settingsFromOverview);
-        state.putInt("settingsY", settingsScroll == null ? 0 : settingsScroll.getScrollY());
+        if (settingsOpen) rememberSettingsScroll();
+        state.putInt("rsvpScrollY", rsvpScrollY);
+        state.putInt("settingsY", settingsY);
         state.putInt("settingsOverviewY", settingsOverviewY);
         super.onSaveInstanceState(state);
     }
     @Override protected void onPause() {
+        if (stopSettingsTrial != null) stopSettingsTrial.run();
         handler.removeCallbacks(dailyUpdateOffer);
         rebaseReadingPace(false);
         stopBookTransition();
@@ -373,20 +382,22 @@ public class MainActivity extends Activity {
     private void back() {
         if (readingSelection != null) { closeReadingSelection(); return; }
         if (settingsOpen) {
-            settingsOpen = false;
-            settingsY = 0;
-            if (settingsFromOverview) {
-                SettingsSection from = settingsSection;
+            if (!settingsOverview && settingsSection == Section.PAUSES) {
+                rememberSettingsScroll();
+                showSection(Section.RSVP, rsvpScrollY);
+            } else if (settingsFromOverview && settingsIndex == null) {
+                Section from = settingsSection;
                 boolean keyboard = !settingsScroll.isInTouchMode();
-                settingsY = settingsOverviewY;
-                settingsOverview();
-                View link = settingsScroll.findViewWithTag(from);
+                settingsOverview = true;
+                settingsFromOverview = false;
+                settingsY = 0;
+                restoreSettingsPage();
+                View link = settingsIndex.findViewWithTag(from);
                 if (link != null && keyboard) link.post(() -> {
                     if (link.isAttachedToWindow() && !link.isInTouchMode()) link.requestFocus();
                 });
-                ReaderNavigation.enter(settingsScroll);
-            }
-            else if (current != null) reader(); else library();
+                ReaderNavigation.enter(settingsIndex);
+            } else closeSettings();
             return;
         }
         if (current != null && reading != null && focus) { returnToText(); return; }
@@ -431,6 +442,14 @@ public class MainActivity extends Activity {
     }
     private void shell() { shell(false); }
     private void shell(boolean movingBook) {
+        if (stopSettingsTrial != null) {
+            stopSettingsTrial.run();
+            stopSettingsTrial = null;
+        }
+        if (!settingsOpen) {
+            settingsIndex = settingsScroll = null;
+            settingsMenu = null;
+        }
         closeReadingSelection();
         rebaseReadingPace(false);
         if (themeTransition != null && !themeTransition.preparing()) stopThemeTransition();
@@ -456,7 +475,7 @@ public class MainActivity extends Activity {
         ReaderOptions.observeWindow(root, () -> {
             if (isDestroyed() || root != observed) return;
             if (settingsOpen) {
-                settingsY = settingsScroll == null ? 0 : settingsScroll.getScrollY();
+                rememberSettingsScroll();
                 restoreSettingsPage();
             } else if (current != null && reading != null) reader();
             else if (current == null && shelfViewport() != null && shelfViewport().isAttachedToWindow()) library();
@@ -467,7 +486,7 @@ public class MainActivity extends Activity {
             if (view != root) return insets;
             int width = getResources().getConfiguration().screenWidthDp;
             boolean navigationDock = view.findViewWithTag(ReaderNavigation.TAG) != null;
-            int limit = navigationDock ? ReaderNavigation.MAX_WIDTH
+            int limit = navigationDock || settingsOpen && (SettingsMenu.split(this) || getResources().getConfiguration().screenHeightDp < 500) ? ReaderNavigation.MAX_WIDTH
                     : settingsOpen || (current != null && (focus || !options.flag("pages", false))) ? 700 : 1200;
             int gutter = navigationDock ? ReaderNavigation.shellGutter(this)
                     : Math.max(width >= 600 ? 24 : focus && !settingsOpen ? 20 : 16, (width - limit) / 2);
@@ -1270,11 +1289,6 @@ public class MainActivity extends Activity {
                 library();
         });
     }
-    private void librarySettings(LinearLayout page) {
-        LinearLayout content = settingsCard(page);
-        gridToggle(content);
-        choose(content, "sort", tr("Сортировка", "Sort order"), sortLabels(), sort, this::setSort);
-    }
     private class BookAdapter extends BaseAdapter {
         final List<Books.Book> visible = new ArrayList<>();
         final int columnCount = gridEnabled() && !filter.equals("trash") ? Math.max(1, Math.min(6, (libraryWidth() + 12) /
@@ -1689,6 +1703,14 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == UPDATE_SETTINGS_REQUEST) {
+            if (settingsOpen && result == RESULT_OK && data != null && data.hasExtra("section")) {
+                openSettingsSection(Section.valueOf(data.getStringExtra("section")));
+            } else if (settingsOpen && result == RESULT_OK && data != null && data.hasExtra("tab")) {
+                navigate(ReaderNavigation.Tab.valueOf(data.getStringExtra("tab")), null);
+            } else if (settingsMenu != null) settingsMenu.refresh(Section.UPDATES);
+            return;
+        }
         if (request == CATALOG_REQUEST) {
             if (result == RESULT_OK && data != null && data.getBooleanExtra(CatalogActivity.EXTRA_DISCOVERY, false)) {
                 showCatalog(false, ReaderNavigation.Motion.take(data));
@@ -2148,7 +2170,7 @@ public class MainActivity extends Activity {
         themeTransition = ThemeTransition.start(root, origin, () -> themeTransition = null);
         options.put("theme", value);
         changedOptions();
-        if ("theme-control".equals(focusTag) || "reader-menu".equals(focusTag)) {
+        if (focusTag != null && (settingsOpen || "theme-control".equals(focusTag) || "reader-menu".equals(focusTag))) {
             View control = root.findViewWithTag(focusTag);
             if (control != null) control.requestFocus();
         }
@@ -2308,8 +2330,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT < 33) readerFeedback(tr("Текст скопирован", "Text copied"));
     }
     private SeekBar textSizeControl(LinearLayout parent, QuickTextDrag drag) {
-        boolean quick = drag != null;
-        boolean wordSize = quick && focus;
+        boolean wordSize = focus;
         boolean shortWindow = getResources().getConfiguration().screenHeightDp < 500;
         boolean sideBySide = shortWindow && getResources().getConfiguration().screenWidthDp >= 600;
         LinearLayout panel = sideBySide ? row() : column();
@@ -2328,38 +2349,32 @@ public class MainActivity extends Activity {
         preview.setTag("text-size-preview");
         preview.setTypeface(options.typeface(this));
         preview.setLineSpacing(0, options.number("line", 150) / 100f);
-        boolean oneLine = quick || shortWindow || getResources().getConfiguration().fontScale >= 1.6f;
-        preview.setMaxLines(oneLine || size > 28 ? 1 : 2);
+        preview.setMaxLines(1);
         preview.setEllipsize(TextUtils.TruncateAt.END); preview.setGravity(Gravity.CENTER_VERTICAL);
         preview.setPadding(dp(12), dp(8), dp(12), dp(8));
         preview.setBackground(shape(options.background(), 14));
-        int previewHeight = dp(quick && !shortWindow && getResources().getConfiguration().fontScale < 1.6f ? 64 : 96);
+        int previewHeight = dp(!shortWindow && getResources().getConfiguration().fontScale < 1.6f ? 64 : 96);
         panel.addView(preview, sideBySide ? new LinearLayout.LayoutParams(0, previewHeight, 1) : new LinearLayout.LayoutParams(-1, previewHeight));
         if (sideBySide) space(panel); else gap(panel, 12);
         LinearLayout controls = column();
-        String sliderLabel = wordSize ? tr("Размер слова", "Word size") : tr("Размер текста", "Text size");
-        String scope = quick ? prefs.contains("options." + current.id())
-                ? tr("Только эта книга", "This book only") : tr("Все книги", "All books")
-                : sliderLabel;
+        String sliderLabel = quickSizeLabel();
+        String scope = shortWindow ? scopeLabel() : sliderLabel + " · " + scopeLabel();
         SeekBar slider = range(controls, sliderLabel,
                 wordSize ? 24 : 10, wordSize ? 64 : 36, size, value -> {
-            if (quick && drag.cancelled) return;
+            if (drag.cancelled) return;
             options.put(setting, value);
             persistOptions();
-            if (quick) {
-                if (pageReader != null) pageReader.applyTextSize(value);
-                else if (body != null) {
-                    body.setTextSize(value);
-                    restoreAfterLayout();
-                } else if (focusView != null) {
-                    focusView.previewSize = -1;
-                    focusView.invalidate();
-                }
+            if (pageReader != null) pageReader.applyTextSize(value);
+            else if (body != null) {
+                body.setTextSize(value);
+                restoreAfterLayout();
+            } else if (focusView != null) {
+                focusView.previewSize = -1;
+                focusView.invalidate();
             }
         }, value -> {
             preview.setTextSize(value);
-            preview.setMaxLines(oneLine || value > 28 ? 1 : 2);
-            if (quick && drag.active) drag.preview(value);
+            if (drag.active) drag.preview(value);
         }, scope);
         panel.addView(controls, sideBySide ? weight() : matchWrap());
         parent.addView(panel, matchWrap());
@@ -2372,21 +2387,23 @@ public class MainActivity extends Activity {
         LinearLayout content = column();
         QuickTextDrag drag = new QuickTextDrag();
         SeekBar slider = textSizeControl(content, drag);
-        ReaderDialogs sheet = dialogs().setTitle(quickSizeLabel())
+        ReaderDialogs sheet = dialogs().setTitle(tr("Оформление", "Appearance"))
                 .undimmedSheet().setView(content).setNegativeButton(tr("Готово", "Done"), null);
         AlertDialog panel = sheet.create();
-        if (getResources().getConfiguration().screenHeightDp >= 500) {
-            boolean wordMode = focus;
-            Button textSettings = button(wordMode ? tr("Настройки RSVP", "RSVP settings") : tr("Настройки текста", "Text settings"), false, () -> {
-                panel.dismiss();
-                settings(wordMode);
-            });
-            textSettings.setTag("quick-text-settings");
-            textSettings.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            textSettings.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, wordMode ? "settings" : "type", options.ink()),
-                    null, new ReaderIcon(this, "next", options.muted()), null);
-            content.addView(textSettings, matchWrap());
-        }
+        LinearLayout themes = roomFor(330) ? row() : column();
+        themes.setGravity(Gravity.CENTER);
+        TextView caption = label(SettingsMenu.themes(this)[options.themeIndex()], 16, options.ink());
+        themes.addView(caption, themes.getOrientation() == LinearLayout.HORIZONTAL ? weight() : matchWrap());
+        themes.addView(themeSwatches(panel));
+        content.addView(themes, matchWrap());
+        gap(content, 12);
+        Button all = button(tr("Все настройки чтения", "All reading settings"), true, () -> {
+            panel.dismiss();
+            settingsOverview();
+            ReaderNavigation.enter(settingsScroll);
+        });
+        all.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "settings", options.onAccent()), null, null, null);
+        content.addView(all, matchWrap());
         panel.show();
         drag.bind(panel, slider);
         return panel;
@@ -2972,7 +2989,9 @@ public class MainActivity extends Activity {
         }).show();
     }
     private long wordDelay() {
-        String word = reading.words.get(position);
+        return wordDelay(reading.words.get(position));
+    }
+    private long wordDelay(String word) {
         double base = 60000.0 / speed;
         double delay = base;
         if (options.flag("punctuation", true)) delay += (ReadingText.delay(word, speed) - base) * options.number("pauseStrength", 100) / 100.0;
@@ -3247,86 +3266,162 @@ public class MainActivity extends Activity {
     private void persistOptions() {
         String destination = current != null && prefs.contains("options." + current.id()) ? "options." + current.id() : "options";
         prefs.edit().putString(destination, options.values.toString()).apply();
+        if (settingsMenu != null) settingsMenu.refresh(settingsOverview ? Section.TEXT : settingsSection);
     }
     private void changedOptions() {
         persistOptions();
         if (settingsOpen) {
-            settingsY = settingsScroll.getScrollY();
+            rememberSettingsScroll();
             restoreSettingsPage();
         } else if (current != null && reading != null) reader(); else library();
     }
-    private void settingsHeader(String title) {
+    private void rememberSettingsScroll() {
+        if (settingsIndex != null) settingsOverviewY = settingsIndex.getScrollY();
+        if (settingsScroll != null && settingsScroll != settingsIndex) settingsY = settingsScroll.getScrollY();
+    }
+
+    private void restoreSettingsPage() {
+        if (current != null) pause();
+        else {
+            options = ReaderOptions.load(prefs, null);
+            speed = options.number("speed", prefs.getInt("speed", 300));
+        }
+        settingsOpen = true;
+        restoreSettings = fullscreen = false;
+        shell();
+        settingsMenu = new SettingsMenu(this, options, prefs, this::openSettingsSection);
+        boolean split = SettingsMenu.split(this);
+        boolean showIndex = settingsOverview || split;
+        boolean showDetail = !settingsOverview || split;
+        LinearLayout panes = split ? row() : root;
+        if (split) root.addView(panes, new LinearLayout.LayoutParams(-1, 0, 1));
+        settingsIndex = null;
+        if (showIndex) {
+            LinearLayout index = split ? column() : root;
+            if (split) panes.addView(index, new LinearLayout.LayoutParams(0, -1, .95f));
+            settingsHeader(index, current == null ? getString(R.string.settings) : tr("Настройки чтения", "Reading settings"),
+                    current != null ? this::closeSettings : null, false);
+            settingsIndex = settingsViewport();
+            index.addView(settingsIndex, new LinearLayout.LayoutParams(-1, 0, 1));
+            LinearLayout page = settingsPage(settingsIndex);
+            if (current != null) bookSettingsScope(page);
+            if (!split) quickSettings(page);
+            settingsMenu.populate(page, current == null, split ? settingsSection : null);
+            if (current != null && !split) {
+                gap(page, 16);
+                page.addView(button(tr("Вернуться к чтению", "Return to reading"), options.accent(),
+                        options.selection(), 16, this::closeSettings), matchWrap());
+            }
+            restoreScroll(settingsIndex, settingsOverviewY);
+            settingsScroll = settingsIndex;
+        }
+        if (showDetail) {
+            LinearLayout detail = split ? column() : root;
+            if (split) {
+                View divider = new View(this);
+                divider.setBackgroundColor(options.subtleOutline());
+                var params = new LinearLayout.LayoutParams(dp(1), -1);
+                params.setMargins(dp(16), dp(12), dp(16), dp(12));
+                panes.addView(divider, params);
+                panes.addView(detail, new LinearLayout.LayoutParams(0, -1, 1));
+            }
+            settingsHeader(detail, settingsMenu.title(settingsSection),
+                    !split || settingsSection == Section.PAUSES ? this::back : null, true);
+            settingsScroll = settingsViewport();
+            TextView sample = settingsSection == Section.LAYOUT || settingsSection == Section.TEXT
+                    ? label("", textSize(), options.ink()) : null;
+            if (sample == null) detail.addView(settingsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            else previewPane(detail, sample);
+            LinearLayout page = settingsPage(settingsScroll);
+            switch (settingsSection) {
+                case TEXT -> fontSettings(page, sample);
+                case LAYOUT -> paragraphSettings(page, sample);
+                case PAGING -> pagingSettings(page);
+                case DISPLAY -> displaySettings(page);
+                case RSVP -> rsvpSettings(page);
+                case PAUSES -> pauseSettings(page);
+                case LIBRARY -> librarySettings(page);
+                case UPDATES -> throw new IllegalStateException("Updates have a dedicated activity");
+            }
+            restoreScroll(settingsScroll, settingsY);
+        }
+        if (showIndex && current == null)
+            ReaderNavigation.add(root, split ? panes : settingsIndex, settingsIndex, options, ReaderNavigation.Tab.SETTINGS, this::navigate);
+    }
+
+    private void settingsOverview() {
+        if (!settingsOpen || settingsIndex == null) settingsOverviewY = 0;
+        settingsSection = Section.TEXT;
+        settingsY = 0;
+        settingsOverview = true;
+        settingsFromOverview = false;
+        restoreSettingsPage();
+    }
+
+    private void settings(boolean rsvp) {
+        settingsFromOverview = false;
+        settingsOverviewY = 0;
+        showSection(rsvp ? Section.RSVP : Section.TEXT, 0);
+    }
+
+    private void openSettingsSection(Section section) {
+        rememberSettingsScroll();
+        if (section == Section.UPDATES) {
+            startActivityForResult(new Intent(this, UpdateActivity.class), UPDATE_SETTINGS_REQUEST);
+            return;
+        }
+        if (section == Section.PAUSES) rsvpScrollY = settingsY;
+        else settingsFromOverview = true;
+        showSection(section, 0);
+    }
+
+    private void showSection(Section section, int scroll) {
+        settingsOverview = false;
+        settingsSection = section;
+        settingsY = scroll;
+        restoreSettingsPage();
+        ReaderNavigation.enter(settingsScroll);
+    }
+
+    private void closeSettings() {
+        settingsOpen = settingsOverview = settingsFromOverview = false;
+        settingsY = settingsOverviewY = 0;
+        if (current != null) reader(); else library();
+    }
+
+    private String scopeLabel() {
+        return current != null && prefs.contains(key(current, "options"))
+                ? tr("Только для этой книги", "This book only") : tr("Все книги", "All books");
+    }
+
+    private void settingsHeader(LinearLayout host, String title, Runnable backAction, boolean detail) {
         LinearLayout top = row();
-        top.setMinimumHeight(dp(48));
-        if (!settingsOverview || current != null) {
-            top.addView(readerAction("back", tr("Назад", "Back"), this::back), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        top.setMinimumHeight(dp(detail ? 64 : 56));
+        if (backAction != null) {
+            top.addView(readerAction("back", tr("Назад", "Back"), backAction), new LinearLayout.LayoutParams(dp(48), dp(48)));
             space(top);
         }
-        TextView heading = label(title, getResources().getConfiguration().screenHeightDp < 400 ? 22 : 28, options.ink());
+        boolean compact = getResources().getConfiguration().screenHeightDp < 500;
+        LinearLayout titles = column();
+        TextView heading = label(title, compact ? 21 : detail || backAction != null ? 25 : 30, options.ink());
         heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setMaxLines(compact ? 1 : 2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-        top.addView(heading, weight());
-        root.addView(top, matchWrap());
+        titles.addView(heading);
+        if (detail && !compact && settingsSection != Section.LIBRARY)
+            titles.addView(label(scopeLabel(), 14, options.muted()));
+        top.addView(titles, weight());
+        host.addView(top, matchWrap());
     }
-    private void restoreSettingsPage() {
-        if (settingsOverview) settingsOverview();
-        else settings(settingsSection);
+
+    private ScrollView settingsViewport() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        return scroll;
     }
-    private String settingsTitle(SettingsSection section) {
-        return switch (section) {
-            case TEXT -> tr("Шрифт и размер", "Font & size");
-            case LAYOUT -> tr("Поля и абзацы", "Margins & paragraphs");
-            case PAGING -> tr("Режим и управление", "Reading controls");
-            case DISPLAY -> tr("Тема и экран", "Theme & screen");
-            case RSVP -> getString(R.string.rsvp_action);
-            case LIBRARY -> getString(R.string.library);
-        };
-    }
-    private void settingsOverview() {
-        if (current != null) pause();
-        else options = ReaderOptions.load(prefs, null);
-        settingsOpen = settingsOverview = true;
-        settingsFromOverview = restoreSettings = fullscreen = false;
-        shell();
-        settingsHeader(current == null ? getString(R.string.settings) : tr("Настройки чтения", "Reading settings"));
-        LinearLayout page = settingsPage(null);
-        if (current != null) bookSettingsScope(page);
-        LinearLayout reading = settingsGroup(page, tr("Чтение", "Reading"), "book");
-        settingsLink(reading, SettingsSection.TEXT, "type",
-                tr("Шрифт, размер и межстрочный интервал", "Typeface, size and line spacing"));
-        settingsLink(reading, SettingsSection.LAYOUT, "page",
-                tr("Отступы и выравнивание", "Indentation and alignment"));
-        boolean pages = options.flag("pages", false);
-        settingsLink(reading, SettingsSection.PAGING, "book", pagingModes()[pages ? 1 : 0]
-                + (pages ? tr(" · Кнопки и касания", " · Keys and taps") : tr(" · Кнопки громкости", " · Volume keys")));
-        settingsLink(reading, SettingsSection.DISPLAY, "palette",
-                tr("Цвета и яркость", "Colors and brightness"));
-        settingsLink(settingsCard(page), SettingsSection.RSVP, "speed", tr("Скорость, паузы и вид слова", "Speed, pauses and word display"));
-        if (current == null) {
-            LinearLayout application = settingsGroup(page, tr("Приложение", "App"), "info");
-            settingsLink(application, SettingsSection.LIBRARY, "library",
-                    tr("Сетка обложек и сортировка", "Cover grid and sorting"));
-            settingsDivider(application);
-            application.addView(updateSettingsAction());
-            ReaderNavigation.add(root, settingsScroll, settingsScroll, options, ReaderNavigation.Tab.SETTINGS, this::navigate);
-        }
-        restoreSettingsScroll();
-    }
-    private void settingsLink(LinearLayout group, SettingsSection section, String icon, String detail) {
-        View link = settingsAction(icon, settingsTitle(section), detail, () -> openSettingsSection(section));
-        link.setTag(section);
-        addSettingRow(group, link);
-    }
-    private void openSettingsSection(SettingsSection section) {
-        settingsFromOverview = true;
-        settingsOverviewY = settingsScroll.getScrollY();
-        settingsY = 0;
-        settings(section);
-        ReaderNavigation.enter(section == SettingsSection.LAYOUT ? (View) settingsScroll.getParent() : settingsScroll);
-    }
-    private LinearLayout settingsPage(TextView sample) {
-        settingsScroll = new ScrollView(this);
-        settingsScroll.setVerticalScrollBarEnabled(false);
+
+    private LinearLayout settingsPage(ScrollView scroll) {
         LinearLayout page = new LinearLayout(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int width = Math.min(MeasureSpec.getSize(widthSpec), dp(MjDimensions.CONTENT_MAX_WIDTH_DP));
@@ -3334,211 +3429,317 @@ public class MainActivity extends Activity {
             }
         };
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(0, dp(16), 0, dp(24));
-        settingsScroll.addView(page, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        if (sample == null) {
-            root.addView(settingsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        } else {
-            // Reflow the example inside a stable viewport so a line wrap never moves the slider.
-            var config = getResources().getConfiguration();
-            boolean wide = config.screenWidthDp >= 600 && config.screenHeightDp < 500;
-            LinearLayout layout = wide ? row() : column();
-            ScrollView preview = new ScrollView(this);
-            preview.addView(sample, new FrameLayout.LayoutParams(-1, -2));
-            View rule = new View(this);
-            rule.setBackgroundColor(options.surfaceHigh());
-            if (wide) {
-                layout.addView(preview, new LinearLayout.LayoutParams(0, -1, 1));
-                layout.addView(rule, new LinearLayout.LayoutParams(dp(1), -1));
-                space(layout);
-                layout.addView(settingsScroll, new LinearLayout.LayoutParams(0, -1, 1));
-            } else {
-                layout.addView(preview, new LinearLayout.LayoutParams(-1, dp(Math.min(184, config.screenHeightDp / 4))));
-                layout.addView(rule, new LinearLayout.LayoutParams(-1, dp(1)));
-                layout.addView(settingsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
-            }
-            root.addView(layout, new LinearLayout.LayoutParams(-1, 0, 1));
-        }
+        page.setPadding(0, dp(8), 0, dp(12));
+        scroll.addView(page, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         return page;
     }
-    private void restoreSettingsScroll() {
-        int y = settingsY;
-        if (y > 0) settingsScroll.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+
+    private void previewPane(LinearLayout host, TextView sample) {
+        var config = getResources().getConfiguration();
+        boolean wide = config.screenWidthDp >= 600 && config.screenHeightDp < 500;
+        boolean large = config.fontScale >= 1.6f;
+        LinearLayout layout = wide ? row() : column();
+        ScrollView preview = settingsViewport();
+        preview.setBackground(shape(options.surface(), 20));
+        LinearLayout text = column();
+        int inset = large ? 4 : 14;
+        text.setPadding(dp(inset), dp(inset), dp(inset), dp(inset));
+        if (!large && config.screenHeightDp >= 350) {
+            TextView caption = label(tr("Станция «Тишина»", "The Quiet Orbit"), 14, options.accent());
+            caption.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new ReaderIcon(this, "bookmark", options.accent()), null);
+            text.addView(caption, matchWrap());
+        }
+        text.addView(sample, matchWrap());
+        preview.addView(text);
+        if (wide) {
+            layout.addView(preview, new LinearLayout.LayoutParams(0, -1, 1));
+            space(layout);
+            layout.addView(settingsScroll, new LinearLayout.LayoutParams(0, -1, 1));
+        } else {
+            int max = settingsSection == Section.LAYOUT ? 238 : 174;
+            int height = Math.min(max, config.screenHeightDp * (settingsSection == Section.LAYOUT ? 30 : 25) / 100);
+            layout.addView(preview, new LinearLayout.LayoutParams(-1, dp(height)));
+            layout.addView(settingsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+        host.addView(layout, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private void restoreScroll(ScrollView scroll, int y) {
+        if (y > 0) scroll.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 v.removeOnLayoutChangeListener(this);
                 v.scrollTo(0, y);
             }
         });
     }
-    private MjSettingsViews.Link settingsAction(String icon, String title, String value, Runnable click) {
-        return settingsAction(icon, title, value, "next", click);
+
+    private void bookSettingsScope(LinearLayout page) {
+        String scopeKey = key(current, "options");
+        boolean local = prefs.contains(scopeKey);
+        LinearLayout card = settingsCard(page);
+        TextView name = label(title(current), 19, options.ink());
+        name.setTypeface(Typeface.SERIF);
+        name.setCompoundDrawablesRelativeWithIntrinsicBounds(new ReaderIcon(this, "book", options.accent()), null, null, null);
+        name.setCompoundDrawablePadding(dp(10));
+        card.addView(name, matchWrap());
+        Button control = switchRow(card, tr("Только для этой книги", "This book only"), local);
+        control.setOnClickListener(view -> {
+            if (!local) {
+                prefs.edit().putString(scopeKey, options.values.toString()).apply();
+                rememberSettingsScroll();
+                restoreSettingsPage();
+            } else {
+                dialogs().setTitle(tr("Вернуть общие настройки?", "Restore shared settings?"))
+                        .setMessage(tr("Настройки для этой книги удалятся. Прогресс чтения, закладки и цитаты сохранятся.",
+                                "This book’s settings will be removed. Your progress, bookmarks and quotes will stay."))
+                        .withExplicitCancel().setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(tr("Вернуть общие настройки", "Restore shared settings"), (dialog, which) -> {
+                            if (!settingsOpen || current == null || !scopeKey.equals(key(current, "options"))) return;
+                            prefs.edit().remove(scopeKey).apply();
+                            options = ReaderOptions.load(prefs, null);
+                            speed = options.number("speed", prefs.getInt("speed", 300));
+                            rememberSettingsScroll();
+                            restoreSettingsPage();
+                        }).show();
+            }
+        });
+        card.addView(label(local ? tr("Изменения касаются только этой книги.", "Changes apply only to this book.")
+                : tr("Изменения действуют на все книги с общими настройками.", "Changes apply to all books using shared settings."),
+                14, options.muted()), matchWrap());
     }
-    private MjSettingsViews.Link settingsAction(String icon, String title, String value, String trailingIcon, Runnable click) {
-        return new MjSettingsViews.Link(this, title, value,
-                new ReaderIcon(this, icon, options.ink()), new ReaderIcon(this, trailingIcon, options.muted()),
-                options.ink(), options.muted(),
-                options.tonalFeedback(shape(Color.TRANSPARENT, MjSettingsDimensions.LINK_RADIUS_DP),
-                        getResources().getDisplayMetrics().density),
-                view -> click.run());
-    }
-    private void settingsIcon(LinearLayout row, String icon, int color) {
-        ImageView symbol = new ImageView(this);
-        symbol.setImageDrawable(new ReaderIcon(this, icon, color));
-        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams iconSpace = new LinearLayout.LayoutParams(dp(24), dp(24));
-        iconSpace.setMarginEnd(dp(12));
-        row.addView(symbol, iconSpace);
-    }
-    private void settingsDivider(LinearLayout group) {
-        MjSettingsViews.addDivider(group, options.outline());
-    }
-    private void addSettingRow(LinearLayout group, View row) {
-        int count = group.getChildCount();
-        if (count > 0 && group.getChildAt(count - 1).isClickable()) settingsDivider(group);
-        group.addView(row, matchWrap());
-    }
-    private View updateSettingsAction() {
-        AppUpdates.Release update = AppUpdates.available(this);
-        String version = update == null ? tr("Версия ", "Version ") + updateBuild(AppUpdates.version(this), AppUpdates.installedCode(this))
-                : updateBuild(update.version() + tr(" доступна", " available"), update.versionCode());
-        View row = settingsAction("update", tr("Обновления", "Updates"), version,
-                () -> startActivity(new Intent(this, UpdateActivity.class)));
-        row.setTag("updates-entry");
-        return row;
-    }
-    private LinearLayout settingsGroup(LinearLayout parent, String title, String icon) {
-        LinearLayout card = settingsCard(parent);
-        MjSettingsViews.addHeading(card, title, new ReaderIcon(this, icon, options.accent()), options.ink());
-        return card;
-    }
+    private int textSize() { return options.number("size", prefs.getInt("typeSize", 21)); }
+
     private LinearLayout settingsCard(LinearLayout parent) {
         return MjSettingsViews.addCard(parent, options.surface());
     }
-    private String bookSettingsStatus(boolean local) {
-        return local ? tr("Свои настройки для этой книги", "Custom settings for this book")
-                : tr("Общие настройки для всех книг", "Shared settings for all books");
+
+    private void settingsDivider(LinearLayout parent) {
+        MjSettingsViews.addDivider(parent, options.outline());
     }
-    private void bookSettingsScope(LinearLayout page) {
-        String scopeKey = key(current, "options");
-        String bookName = title(current);
-        boolean local = prefs.contains(scopeKey);
-        LinearLayout card = settingsGroup(page, bookName, "book");
-        card.addView(label(bookSettingsStatus(local), 14, options.muted()), matchWrap());
-        gap(card, 12);
-        String action = local ? tr("Вернуть общие настройки", "Restore shared settings")
-                : tr("Настроить для этой книги", "Customize for this book");
-        Button change = button(action, options.ink(), options.surfaceHigh(), 12, () -> {
-            if (local) {
-                dialogs().setTitle(tr("Вернуть общие настройки?", "Restore shared settings?"))
-                        .setMessage(bookName + "\n\n" + tr("Индивидуальные параметры этой книги будут сброшены.",
-                                "The custom settings for this book will be discarded."))
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(tr("Вернуть", "Restore"), (dialog, which) -> {
-                            prefs.edit().remove(scopeKey).apply();
-                            if (!settingsOpen || current == null || !scopeKey.equals(key(current, "options"))) return;
-                            options = ReaderOptions.load(prefs, null);
-                            speed = options.number("speed", prefs.getInt("speed", 300));
-                            settingsY = settingsScroll.getScrollY();
-                            restoreSettingsPage();
-                        }).show();
-                return;
+
+    private void addSettingRow(LinearLayout parent, View item) {
+        if (parent.getChildCount() > 0) settingsDivider(parent);
+        parent.addView(item, matchWrap());
+    }
+
+    private boolean roomFor(int width) {
+        var config = getResources().getConfiguration();
+        int available = config.screenWidthDp - 40;
+        if (SettingsMenu.split(this)) {
+            int rail = current == null ? ReaderNavigation.railWidth(this) : 0;
+            available = (Math.min(ReaderNavigation.MAX_WIDTH, available) - rail - 33) / 2;
+        } else if (config.screenHeightDp < 500 && config.screenWidthDp >= 600
+                && settingsOpen && !settingsOverview && (settingsSection == Section.LAYOUT || settingsSection == Section.TEXT)) {
+            available = (available - 16) / 2;
+        }
+        return available >= width * config.fontScale;
+    }
+
+    private void quickSettings(LinearLayout page) {
+        LinearLayout card = settingsCard(page);
+        card.setPadding(dp(8), card.getPaddingTop(), dp(8), card.getPaddingBottom());
+        TextView preview = label(tr("За окном станции медленно плыла ночная Земля.",
+                "The station turned slowly above the sleeping city."), textSize(), options.ink());
+        if (current == null) {
+            configureParagraphs(preview, preview.getText().toString());
+            preview.setPadding(dp(8), 0, dp(8), 0);
+            preview.setMaxLines(2);
+            preview.setEllipsize(TextUtils.TruncateAt.END);
+            preview.setTag("quick-example");
+            card.addView(preview, matchWrap());
+            gap(card, 10);
+        }
+        LinearLayout controls = roomFor(370) ? row() : column();
+        controls.setGravity(Gravity.CENTER);
+        card.addView(controls, matchWrap());
+        LinearLayout size = row();
+        TextView value = label(Integer.toString(textSize()), 18, options.ink());
+        value.setGravity(Gravity.CENTER);
+        value.setMinWidth(dp(32));
+        value.setContentDescription(quickSizeDescription());
+        for (int delta : new int[]{-1, 1}) {
+            Button step = button(delta < 0 ? "A−" : "A+", options.accent(), options.surfaceHigh(), 16, () -> {
+                int next = Math.max(10, Math.min(36, textSize() + delta));
+                options.put("size", next);
+                value.setText(String.format(Locale.getDefault(), "%d", next));
+                value.setContentDescription(quickSizeDescription());
+                preview.setTextSize(next);
+                persistOptions();
+            });
+            step.setContentDescription(tr(delta < 0 ? "Уменьшить размер текста" : "Увеличить размер текста",
+                    delta < 0 ? "Decrease text size" : "Increase text size"));
+            step.setTextSize(delta < 0 ? 17 : 20);
+            step.setPadding(dp(6), 0, dp(6), 0);
+            size.addView(step);
+            if (delta < 0) size.addView(value);
+        }
+        controls.addView(size);
+        if (controls.getOrientation() == LinearLayout.HORIZONTAL)
+            controls.addView(new View(this), weight());
+        else gap(controls, 8);
+        controls.addView(themeSwatches(null));
+    }
+
+    private String quickSizeDescription() {
+        return tr("Размер текста ", "Text size ") + textSize() + " sp";
+    }
+
+    private LinearLayout themeSwatches(AlertDialog sheet) {
+        LinearLayout strip = row();
+        String[] names = SettingsMenu.themes(this);
+        for (int i = 0; i < names.length; i++) {
+            int index = i;
+            ReaderOptions palette = new ReaderOptions("{}");
+            palette.put("theme", i);
+            boolean selected = i == options.themeIndex();
+            Button swatch = button("", false, () -> {});
+            swatch.setSelected(selected);
+            swatch.setContentDescription(names[i]);
+            swatch.setTooltipText(names[i]);
+            swatch.setTag("theme-swatch-" + i);
+            swatch.setPadding(0, 0, 0, 0);
+            GradientDrawable ring = shape(Color.TRANSPARENT, 20);
+            if (selected) ring.setStroke(dp(2), options.accent());
+            GradientDrawable dot = shape(palette.background(), 16);
+            dot.setStroke(dp(1), options.outline());
+            LayerDrawable layers = new LayerDrawable(new Drawable[]{feedback(ring), dot,
+                    selected ? new ReaderIcon(this, "check", palette.ink()) : new ColorDrawable(Color.TRANSPARENT)});
+            for (int j = 0; j < 3; j++) {
+                int inset = dp(j == 0 ? 4 : j == 1 ? 8 : 14);
+                layers.setLayerInset(j, inset, inset, inset, inset);
             }
-            prefs.edit().putString(scopeKey, options.values.toString()).apply();
-            settingsY = settingsScroll.getScrollY();
-            restoreSettingsPage();
+            swatch.setBackground(layers);
+            swatch.setOnClickListener(v -> {
+                if (options.themeIndex() == index) return;
+                PointF origin = ThemeTransition.centerOnScreen(v);
+                if (sheet != null) sheet.dismiss();
+                changeTheme(index, origin);
+                if (sheet != null) root.post(() -> {
+                    if (current != null && !settingsOpen && !isFinishing() && !isDestroyed()) quickAppearance();
+                });
+            });
+            if (i > 0) space(strip);
+            strip.addView(swatch, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
+        return strip;
+    }
+
+    private enum Choice { FONT, THEME, ACCENT, SEGMENT, PIVOT, SORT }
+
+    private void choices(LinearLayout parent, Choice kind, String[] names, int selected, IntConsumer change) {
+        boolean tiles = kind == Choice.FONT || kind == Choice.THEME;
+        boolean dots = kind == Choice.ACCENT || kind == Choice.PIVOT;
+        int columns = switch (kind) {
+            case THEME, FONT -> roomFor(310) ? 2 : 1;
+            case ACCENT -> roomFor(360) ? 4 : roomFor(200) ? 2 : 1;
+            case SORT -> 1;
+            default -> roomFor(names.length == 3 ? 344 : 270) ? names.length : 1;
+        };
+        LinearLayout[] cells = new LinearLayout[names.length];
+        ImageView[] marks = new ImageView[names.length];
+        int[] colors = new int[names.length];
+        IntConsumer select = value -> {
+            for (int i = 0; i < cells.length; i++) {
+                boolean active = value == i;
+                cells[i].setSelected(active);
+                marks[i].setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+                GradientDrawable bg = shape(active && !tiles ? options.selection() : colors[i], 16);
+                if (active || tiles) bg.setStroke(dp(active ? 2 : 1), active ? options.accent() : options.subtleOutline());
+                cells[i].setBackground(options.tonalFeedback(bg, getResources().getDisplayMetrics().density));
+            }
+        };
+        LinearLayout line = null;
+        for (int i = 0; i < names.length; i++) {
+            if (i % columns == 0) {
+                if (i > 0) gap(parent, 8);
+                line = row();
+                parent.addView(line, matchWrap());
+            } else space(line);
+            int index = i;
+            ReaderOptions palette = options;
+            if (kind == Choice.THEME || kind == Choice.FONT) {
+                palette = new ReaderOptions("{}");
+                palette.put(kind == Choice.THEME ? "theme" : "font", i);
+            }
+            colors[i] = kind == Choice.THEME ? palette.background() : options.surface();
+            int ink = kind == Choice.THEME ? palette.ink() : options.ink();
+            LinearLayout cell = cells[i] = row();
+            cell.setMinimumHeight(dp(tiles ? 82 : dots ? 84 : kind == Choice.SORT ? 60 : 52));
+            cell.setPadding(dp(tiles ? 14 : 6), dp(8), dp(tiles ? 12 : 6), dp(8));
+            cell.setFocusable(true);
+            cell.setContentDescription(names[i]);
+            cell.setTag("choice-" + kind + "-" + i);
+            cell.setOnClickListener(v -> {
+                if (v.isSelected()) return;
+                select.accept(index);
+                if (kind == Choice.THEME) changeTheme(index, ThemeTransition.centerOnScreen(v));
+                else change.accept(index);
+            });
+            LinearLayout words = column();
+            words.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            if (!tiles && kind != Choice.SORT) words.setGravity(Gravity.CENTER);
+            if (tiles) {
+                TextView example = label("Aa", 28, ink);
+                example.setTypeface(palette.typeface(this));
+                words.addView(example);
+            }
+            if (dots) {
+                int color = kind == Choice.ACCENT ? options.accent(i) : pivotColor(i);
+                View dot = new View(this);
+                dot.setBackground(shape(color, 16));
+                words.addView(dot, new LinearLayout.LayoutParams(dp(30), dp(30)));
+                gap(words, 6);
+            }
+            TextView caption = label(names[i], dots ? 13 : tiles ? 14 : 15, ink);
+            caption.setGravity(tiles || kind == Choice.SORT ? Gravity.START : Gravity.CENTER);
+            words.addView(caption, matchWrap());
+            cell.addView(words, weight());
+            ImageView mark = marks[i] = new ImageView(this);
+            mark.setImageDrawable(new ReaderIcon(this, "check", kind == Choice.THEME ? ink : options.accent()));
+            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            if (dots) {
+                var corner = new LinearLayout.LayoutParams(dp(16), dp(16));
+                corner.setMarginStart(-dp(16));
+                corner.gravity = Gravity.TOP;
+                cell.addView(mark, corner);
+            } else cell.addView(mark, new LinearLayout.LayoutParams(dp(20), dp(20)));
+            line.addView(cell, weight());
+        }
+        select.accept(Math.max(0, Math.min(names.length - 1, selected)));
+    }
+
+    private void fontSettings(LinearLayout page, TextView sample) {
+        String excerpt = tr("В четыре утра станция проходила над ночной стороной Земли.",
+                "At four in the morning the station passed over the night side of Earth.");
+        sample.setText(excerpt);
+        sample.setTag("text-size-preview");
+        sample.setPadding(0, dp(8), 0, 0);
+        configureParagraphs(sample, excerpt);
+        settingsMenu.heading(page, tr("Шрифт", "Typeface"));
+        choices(page, Choice.FONT, settingsMenu.fonts(), options.fontIndex(), value -> {
+            options.put("font", value);
+            sample.setTypeface(options.typeface(this));
+            persistOptions();
         });
-        change.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        card.addView(change, matchWrap());
+        LinearLayout sizes = settingsMenu.group(page, tr("Размер и интервалы", "Size & spacing"));
+        settingRange(sizes, tr("Размер текста", "Text size"), " sp", 10, 36, textSize(),
+                value -> saveNumber("size", value), value -> sample.setTextSize(value));
+        settingRange(sizes, tr("Межстрочный интервал", "Line height"), "%", 110, 200, options.number("line", 150),
+                value -> saveNumber("line", value), value -> sample.setLineSpacing(0, value / 100f));
+        toggle(sizes, tr("Переносы слов", "Word hyphenation"), options.flag("hyphenation", true), checked -> {
+            saveFlag("hyphenation", checked);
+            configureParagraphs(sample, excerpt);
+        });
     }
-    private String[] themeNames() { return new String[]{tr("Тёмная", "Dark"), tr("Сумерки", "Dusk"), tr("Светлая", "Light"), tr("Сепия", "Sepia")}; }
-    private String[] pagingModes() { return new String[]{tr("Прокрутка", "Scroll"), tr("Листание", "Pages")}; }
-    private void settings(boolean rsvp) {
-        settings(rsvp ? SettingsSection.RSVP : SettingsSection.TEXT);
-        ReaderNavigation.enter(settingsScroll);
+
+    private void saveNumber(String key, int value) {
+        options.put(key, value);
+        persistOptions();
     }
-    private void settings(SettingsSection section) {
-        pause();
-        if (!settingsOpen && !restoreSettings) settingsY = 0;
-        settingsOpen = true;
-        settingsOverview = restoreSettings = fullscreen = false;
-        settingsSection = section;
-        if (current == null) speed = options.number("speed", prefs.getInt("speed", 300));
-        shell();
-        settingsHeader(settingsTitle(section));
-        TextView sample = section == SettingsSection.LAYOUT ? label("", options.number("size", prefs.getInt("typeSize", 21)), options.ink()) : null;
-        LinearLayout page = settingsPage(sample);
-        if (current != null) {
-            if (settingsFromOverview) {
-                LinearLayout scope = row();
-                scope.setPadding(dp(12), dp(12), dp(12), dp(12));
-                scope.setBackground(shape(options.surfaceHigh(), 12));
-                settingsIcon(scope, "info", options.muted());
-                scope.addView(label(bookSettingsStatus(prefs.contains(key(current, "options"))), 13, options.muted()), weight());
-                page.addView(scope, matchWrap());
-            } else bookSettingsScope(page);
-        }
-        switch (section) {
-            case TEXT -> {
-                LinearLayout fonts = settingsCard(page);
-                choose(fonts, "type", tr("Шрифт", "Typeface"), new String[]{tr("С засечками", "Serif"), tr("Без засечек", "Sans serif"), tr("Моноширинный", "Monospace"), "Roboto"},
-                        options.fontIndex(), value -> {
-                            options.put("font", value); persistOptions();
-                            TextView preview = fonts.findViewWithTag("text-size-preview");
-                            preview.setTypeface(options.typeface(this));
-                        });
-                gap(fonts, 12);
-                textSizeControl(fonts, null);
-                TextView preview = fonts.findViewWithTag("text-size-preview");
-                LinearLayout content = settingsGroup(page, tr("Интервалы и переносы", "Spacing & hyphenation"), "type");
-                range(content, tr("Межстрочный интервал, %", "Line height, %"), 110, 200, options.number("line", 150),
-                        value -> { options.put("line", value); persistOptions(); },
-                        value -> preview.setLineSpacing(0, value / 100f));
-                toggle(content, tr("Переносы слов", "Word hyphenation"), options.flag("hyphenation", true),
-                        value -> { options.put("hyphenation", value); persistOptions(); });
-            }
-            case LAYOUT -> paragraphSettings(page, sample);
-            case PAGING -> {
-                LinearLayout content = settingsCard(page);
-                LinearLayout edgeControl = column();
-                Runnable updateEdge = () -> {
-                    edgeControl.removeAllViews();
-                    if (!options.flag("pages", false)) return;
-                    settingsDivider(edgeControl);
-                    toggle(edgeControl, tr("Листать касанием края", "Tap page edges to turn"), options.flag("edgeTurns", true),
-                            value -> { options.put("edgeTurns", value); persistOptions(); });
-                };
-                choose(content, "page", tr("Режим чтения", "Reading mode"), pagingModes(),
-                        options.flag("pages", false) ? 1 : 0,
-                        value -> { options.put("pages", value == 1); persistOptions(); updateEdge.run(); });
-                toggle(content, tr("Листать кнопками громкости", "Turn pages with volume keys"), options.flag("volumePages", false),
-                        value -> { options.put("volumePages", value); persistOptions(); });
-                content.addView(edgeControl, matchWrap());
-                updateEdge.run();
-            }
-            case DISPLAY -> {
-                LinearLayout content = settingsCard(page);
-                String[] themes = themeNames();
-                int theme = Math.max(0, Math.min(themes.length - 1, options.number("theme", 0)));
-                String caption = tr("Тема", "Theme");
-                View themeControl = settingsAction("palette", caption, themes[theme], "down", () -> {});
-                themeControl.setTag("theme-control");
-                themeControl.setOnClickListener(view -> dialogs().setTitle(caption)
-                        .setItemsWithOrigin(themes, theme, this::changeTheme).show());
-                addSettingRow(content, themeControl);
-                choose(content, "palette", tr("Акцент", "Accent"), new String[]{tr("Розовый", "Pink"), tr("Лёд", "Ice"), tr("Лаванда", "Lavender"), tr("Янтарь", "Amber")},
-                        options.number("accent", ReaderOptions.DEFAULT_ACCENT), value -> { options.put("accent", value); changedOptions(); });
-                content = settingsGroup(page, tr("Экран", "Display"), "sun");
-                range(content, tr("Яркость, 0 = системная", "Brightness, 0 = system"), 0, 100, options.number("brightness", 0),
-                        value -> { options.put("brightness", value); persistOptions(); applyWindow(); });
-                toggle(content, tr("Не выключать экран", "Keep screen awake"), options.flag("awake", false),
-                        value -> { options.put("awake", value); persistOptions(); applyWindow(); });
-                toggle(content, tr("Заблокировать поворот", "Lock screen rotation"), options.flag("lockRotation", false),
-                        value -> { options.put("lockRotation", value); persistOptions(); applyWindow(); });
-            }
-            case RSVP -> rsvpSettings(page);
-            case LIBRARY -> librarySettings(page);
-        }
-        restoreSettingsScroll();
+
+    private void saveFlag(String key, boolean enabled) {
+        options.put(key, enabled);
+        persistOptions();
     }
     @android.annotation.SuppressLint("NewApi") // LineBreaker constants are inlined on Android 8.
     private void configureParagraphs(TextView text, String excerpt) {
@@ -3560,8 +3761,8 @@ public class MainActivity extends Activity {
         // Keep the paragraph break in view even when the system enlarges the type.
         String excerpt = sample.getTextSize() > dp(26)
                 ? tr("Стемнело.\n\nВзошла луна.", "Night fell.\n\nThe moon rose.")
-                : tr("За окном станции медленно плыла ночная Земля.\n\nЛида следила за огоньком, пока он не скрылся из виду.",
-                        "The station turned slowly above the sleeping city.\n\nMaya followed one light until it slipped out of sight.");
+                : tr("За окном станции медленно плыла ночная Земля.\n\nЛида следила за одним из огней внизу.",
+                        "The station turned slowly above the sleeping city.\n\nMaya watched the lights below.");
         Books.Book example = new Books.Book("", "", "", excerpt);
         ReaderOptions draft = new ReaderOptions(options.values.toString());
         sample.setTag("paragraph-preview");
@@ -3572,63 +3773,298 @@ public class MainActivity extends Activity {
             sample.setText(ReaderText.style(this, example, draft, 0, excerpt.length()));
         };
         refresh.run();
-        LinearLayout content = settingsCard(page);
-        paragraphRange(content, tr("Поля", "Margins"), "margin", 40, 8, draft, refresh);
+        LinearLayout content = settingsMenu.group(page, tr("Отступы", "Spacing"));
+        paragraphRange(content, tr("Боковые поля", "Margins"), "margin", 40, 8, draft, refresh);
         paragraphRange(content, tr("Красная строка", "Paragraph indent"), "indent", 48, 20, draft, refresh);
-        paragraphRange(content, tr("Интервал между абзацами", "Paragraph spacing"), "paragraphGap", 32, 8, draft, refresh);
-        choose(content, "sort", tr("Выравнивание", "Alignment"), new String[]{tr("По левому краю", "Start"), tr("По ширине", "Justified"), tr("По центру", "Centered")},
-                options.number("alignment", 0), value -> {
-                    alignParagraphs(sample, value);
-                    options.put("alignment", value); persistOptions();
-                });
+        paragraphRange(content, tr("Между абзацами", "Paragraph spacing"), "paragraphGap", 32, 8, draft, refresh);
+        settingsMenu.heading(page, tr("Выравнивание", "Alignment"));
+        choices(page, Choice.SEGMENT, settingsMenu.alignment(), options.number("alignment", 0), value -> {
+            alignParagraphs(sample, value);
+            saveNumber("alignment", value);
+        });
     }
     private void paragraphRange(LinearLayout parent, String title, String key, int max, int defaultValue,
                                 ReaderOptions draft, Runnable refresh) {
-        range(parent, title, 0, max, options.number(key, defaultValue),
+        settingRange(parent, title, " dp", 0, max, options.number(key, defaultValue),
                 value -> { options.put(key, value); persistOptions(); },
                 value -> { draft.put(key, value); refresh.run(); });
     }
-    private void rsvpSettings(LinearLayout page) {
-        LinearLayout content = settingsCard(page);
-        range(content, getString(R.string.speed), 100, 900, speed,
-                value -> { speed = value; options.put("speed", value); persistOptions(); });
-        content = settingsGroup(page, tr("Паузы и запуск", "Pauses & startup"), "clock");
-        toggle(content, tr("Обратный отсчёт", "Start countdown"), options.flag("countdown", true),
-                value -> { options.put("countdown", value); persistOptions(); });
-        toggle(content, tr("Паузы на пунктуации", "Punctuation pauses"), options.flag("punctuation", true),
-                value -> { options.put("punctuation", value); persistOptions(); });
-        gap(content, 8);
-        range(content, tr("Сила пауз на пунктуации, %", "Punctuation pause strength, %"), 0, 200, options.number("pauseStrength", 100),
-                value -> { options.put("pauseStrength", value); persistOptions(); });
-        toggle(content, tr("Паузы на длинных словах", "Long-word pauses"), options.flag("longWords", true),
-                value -> { options.put("longWords", value); persistOptions(); });
-        gap(content, 8);
-        range(content, tr("Длительность длинных слов, %", "Long-word duration, %"), 100, 250, options.number("longPause", 135),
-                value -> { options.put("longPause", value); persistOptions(); });
-        content = settingsGroup(page, tr("Отображение слова", "Word display"), "type");
-        FocusView preview = reading != null && !reading.words.isEmpty() && getResources().getConfiguration().screenHeightDp >= 500
-                ? new FocusView() : null;
-        if (preview != null) {
-            preview.setContentDescription(tr("Предпросмотр: ", "Preview: ") + reading.words.get(position));
-            content.addView(preview, new LinearLayout.LayoutParams(-1, dp(110)));
-            gap(content, 8);
-        }
-        range(content, tr("Размер слова", "Word size"), 24, 64, options.number("rsvpSize", DEFAULT_WORD_SIZE),
-                value -> { options.put("rsvpSize", value); persistOptions(); },
-                value -> { if (preview != null) { preview.previewSize = value; preview.invalidate(); } });
-        choose(content, "palette", tr("Цвет опорной буквы", "Anchor letter color"), new String[]{tr("Акцент темы", "Theme accent"), tr("Коралловый", "Coral"), tr("Голубой", "Blue")},
-                options.number("pivotColor", 0), value -> { options.put("pivotColor", value); persistOptions(); if (preview != null) preview.invalidate(); });
-        toggle(content, tr("Направляющие", "Guides"), options.flag("guides", true),
-                value -> { options.put("guides", value); persistOptions(); if (preview != null) preview.invalidate(); });
+    private void displaySettings(LinearLayout page) {
+        settingsMenu.heading(page, tr("Тема страницы", "Page theme"));
+        choices(page, Choice.THEME, SettingsMenu.themes(this), options.themeIndex(), null);
+        settingsMenu.heading(page, tr("Цвет акцента", "Accent color"));
+        choices(page, Choice.ACCENT, settingsMenu.accents(), options.accentIndex(), value -> {
+            options.put("accent", value);
+            changedOptions();
+        });
+        LinearLayout screen = settingsMenu.group(page, tr("Экран", "Display"));
+        int brightness = options.number("brightness", 0);
+        int[] manual = {brightness == 0 ? options.number("lastBrightness", 55) : brightness};
+        LinearLayout controls = column();
+        toggle(screen, tr("Системная яркость", "System brightness"),
+                tr("Как на устройстве", "Use the device setting"), brightness == 0, checked -> {
+            controls.setVisibility(checked ? View.GONE : View.VISIBLE);
+            saveNumber("brightness", checked ? 0 : manual[0]);
+            applyWindow();
+        });
+        screen.addView(controls, matchWrap());
+        controls.setVisibility(brightness == 0 ? View.GONE : View.VISIBLE);
+        settingRange(controls, tr("Яркость", "Brightness"), "%", 1, 100, manual[0], value -> {
+            manual[0] = value;
+            options.put("lastBrightness", value);
+            saveNumber("brightness", value);
+            applyWindow();
+        }, value -> {});
+        toggle(screen, tr("Не выключать экран", "Keep screen awake"),
+                tr("Пока открыта книга", "While a book is open"), options.flag("awake", false),
+                value -> { saveFlag("awake", value); applyWindow(); });
+        toggle(screen, tr("Заблокировать поворот", "Lock screen rotation"), options.flag("lockRotation", false),
+                value -> { saveFlag("lockRotation", value); applyWindow(); });
     }
+
+    private void pagingSettings(LinearLayout page) {
+        settingsMenu.heading(page, tr("Как читать", "Reading mode"));
+        LinearLayout example = column();
+        LinearLayout controls = column();
+        Runnable refresh = () -> {
+            controls.removeAllViews();
+            toggle(controls, tr("Кнопки громкости", "Volume keys"),
+                    tr("Переход по тексту при чтении", "Move through the text while reading"), options.flag("volumePages", false),
+                    value -> saveFlag("volumePages", value));
+            if (options.flag("pages", false)) {
+                toggle(controls, tr("Листать касанием края", "Tap page edges to turn"), options.flag("edgeTurns", true),
+                        value -> { saveFlag("edgeTurns", value); showGestures(example); });
+            }
+            showGestures(example);
+        };
+        choices(page, Choice.SEGMENT, settingsMenu.modes(), options.flag("pages", false) ? 1 : 0,
+                value -> { saveFlag("pages", value == 1); refresh.run(); });
+        page.addView(example, matchWrap());
+        settingsMenu.group(page, tr("Управление", "Controls")).addView(controls, matchWrap());
+        refresh.run();
+    }
+
+    private void showGestures(LinearLayout example) {
+        example.removeAllViews();
+        gap(example, 16);
+        LinearLayout guide = settingsCard(example);
+        boolean pages = options.flag("pages", false);
+        boolean edges = pages && options.flag("edgeTurns", true);
+        LinearLayout diagram = row();
+        diagram.setBackground(shape(options.background(), 14));
+        diagram.setMinimumHeight(dp(174));
+        if (edges) {
+            String[] captions = {tr("Назад", "Back"), tr("Панели", "Panels"), tr("Вперёд", "Next")};
+            for (int i = 0; i < captions.length; i++) {
+                LinearLayout zone = column();
+                zone.setGravity(Gravity.CENTER);
+                int color = i == 1 ? options.ink() : options.accent();
+                if (i != 1) zone.setBackground(shape(options.selection(), 12));
+                ImageView icon = new ImageView(this);
+                icon.setImageDrawable(new ReaderIcon(this, i == 0 ? "back" : i == 1 ? "book" : "forward", color));
+                zone.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
+                if (roomFor(300)) {
+                    TextView caption = label(captions[i], 14, color);
+                    caption.setGravity(Gravity.CENTER);
+                    zone.addView(caption, matchWrap());
+                }
+                diagram.addView(zone, new LinearLayout.LayoutParams(0, -1, i == 1 ? 2 : 1));
+            }
+        } else {
+            FrameLayout viewport = new FrameLayout(this);
+            TextView text = label(tr("В четыре утра станция проходила над ночной стороной Земли. По стеклу плыли отражения приборов.",
+                    "At four in the morning the station passed over the night side of Earth. The instrument lights drifted across the window."),
+                    18, options.muted());
+            text.setTypeface(options.typeface(this));
+            text.setPadding(dp(18), dp(18), dp(18), dp(18));
+            text.setAlpha(.45f);
+            text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            viewport.addView(text);
+            ImageView gesture = new ImageView(this);
+            gesture.setImageDrawable(new ReaderIcon(this, "forward", options.accent()));
+            if (!pages) gesture.setRotation(-90);
+            gesture.setBackground(shape(options.selection(), 26));
+            gesture.setPadding(dp(10), dp(10), dp(10), dp(10));
+            viewport.addView(gesture, new FrameLayout.LayoutParams(dp(80), dp(52), Gravity.CENTER));
+            diagram.addView(viewport, new LinearLayout.LayoutParams(-1, dp(180)));
+        }
+        guide.addView(diagram, matchWrap());
+        gap(guide, 14);
+        TextView hint = label(pages ? tr("Листайте влево и вправо", "Swipe left or right")
+                : tr("Проведите вверх", "Swipe up"), 18, options.ink());
+        hint.setTypeface(Typeface.DEFAULT_BOLD);
+        guide.addView(hint);
+        gap(guide, 6);
+        guide.addView(label(edges ? tr("Левый край возвращает назад, правый листает вперёд. Касание в центре показывает или скрывает панели.",
+                "Tap the left edge to go back, the right edge to advance or the center to toggle the controls.")
+                : tr("Коснитесь страницы, чтобы показать или скрыть панели чтения.", "Tap the page to show or hide the reading controls."), 14, options.muted()));
+    }
+
+    private void rsvpSettings(LinearLayout page) {
+        LinearLayout example = settingsCard(page);
+        FocusView preview = new FocusView();
+        example.addView(preview, new LinearLayout.LayoutParams(-1, dp(126)));
+        String[] words = tr("Лида взяла ту, где была ночь.", "Maya chose the one where it was night.").split(" ");
+        LinearLayout actions = roomFor(334) ? row() : column();
+        String playLabel = tr("Проба темпа", "Try speed");
+        Button start = button(playLabel, true, () -> {});
+        Button next = button(tr("Другое слово", "Next word"), options.accent(), options.selection(), 16, () -> {});
+        class Trial implements Runnable {
+            int index;
+            boolean running;
+            void show(String word) {
+                preview.sampleWord = word;
+                preview.setContentDescription(tr("Пример: ", "Preview: ") + word);
+                preview.invalidate();
+            }
+            void stop() {
+                handler.removeCallbacks(this);
+                running = false;
+                start.setText(playLabel);
+                next.setEnabled(true);
+            }
+            @Override public void run() {
+                if (!preview.isAttachedToWindow() || index >= words.length) {
+                    stop();
+                    return;
+                }
+                String word = words[index++];
+                show(word);
+                handler.postDelayed(this, wordDelay(word));
+            }
+        }
+        Trial trial = new Trial();
+        trial.show(tr("станция", "station"));
+        stopSettingsTrial = trial::stop;
+        start.setOnClickListener(v -> {
+            if (trial.running) trial.stop();
+            else {
+                trial.index = 0;
+                trial.running = true;
+                start.setText(tr("Остановить", "Stop"));
+                next.setEnabled(false);
+                trial.run();
+            }
+        });
+        next.setOnClickListener(v -> trial.show(words[trial.index++ % words.length]));
+        boolean stack = actions.getOrientation() == LinearLayout.VERTICAL;
+        actions.addView(next, stack ? matchWrap() : weight());
+        if (stack) gap(actions, 8); else space(actions);
+        actions.addView(start, stack ? matchWrap() : weight());
+        example.addView(actions, matchWrap());
+        LinearLayout tempo = settingsMenu.group(page, tr("Темп чтения", "Reading pace"));
+        settingRange(tempo, tr("Скорость", "Speed"), tr(" слов/мин", " words/min"), 100, 900, speed,
+                value -> { speed = value; saveNumber("speed", value); }, value -> {});
+        addSettingRow(tempo, settingsMenu.link(Section.PAUSES, "clock", false));
+        LinearLayout word = settingsMenu.group(page, tr("Вид слова", "Word display"));
+        settingRange(word, tr("Размер слова", "Word size"), " sp", 24, 64, options.number("rsvpSize", DEFAULT_WORD_SIZE),
+                value -> saveNumber("rsvpSize", value), value -> { preview.previewSize = value; preview.invalidate(); });
+        settingsDivider(word);
+        gap(word, 12);
+        word.addView(label(tr("Цвет опорной буквы", "Anchor letter color"), 16, options.ink()));
+        gap(word, 8);
+        choices(word, Choice.PIVOT, new String[]{tr("Акцент", "Accent"), tr("Коралл", "Coral"), tr("Голубой", "Blue")},
+                options.number("pivotColor", 0), value -> { saveNumber("pivotColor", value); preview.invalidate(); });
+        gap(word, 8);
+        toggle(word, tr("Направляющие", "Guides"),
+                tr("Показывают точку фиксации взгляда", "Mark where to focus your eyes"), options.flag("guides", true),
+                value -> { saveFlag("guides", value); preview.invalidate(); });
+    }
+
+    private int pivotColor(int color) {
+        return color == 1 ? (options.light() ? 0xFFAC2B39 : 0xFFFF96A0)
+                : color == 2 ? (options.light() ? 0xFF07577A : 0xFF8BD9FF) : options.accent();
+    }
+
+    private void pauseSettings(LinearLayout page) {
+        LinearLayout startup = settingsMenu.group(page, tr("Перед чтением", "Before reading"));
+        toggle(startup, tr("Обратный отсчёт", "Start countdown"),
+                tr("Даёт время сосредоточиться", "Give yourself time to focus"), options.flag("countdown", true),
+                value -> saveFlag("countdown", value));
+        pauseControl(page, tr("Знаки препинания", "Punctuation"), tr("Паузы на знаках", "Punctuation pauses"),
+                tr("После запятых, точек и других знаков", "Pause after commas, periods and other punctuation"),
+                "punctuation", "pauseStrength", tr("Длительность пауз", "Pause length"), 0, 200, 100);
+        pauseControl(page, tr("Длинные слова", "Long words"), tr("Показывать дольше", "Show for longer"),
+                tr("Больше времени на слова длиннее 9 букв", "Give words over 9 letters more time"),
+                "longWords", "longPause", tr("Время на слово", "Word duration"), 100, 250, 135);
+        gap(page, 16);
+        page.addView(label(tr("100% — обычная длительность. При 150% пауза или показ слова длится в полтора раза дольше.",
+                "100% is the usual duration. At 150% the pause or word lasts one and a half times as long."), 14, options.muted()));
+    }
+
+    private void pauseControl(LinearLayout page, String title, String caption, String hint, String flag, String key,
+                              String name, int min, int max, int initial) {
+        LinearLayout card = settingsMenu.group(page, title);
+        LinearLayout controls = column();
+        toggle(card, caption, hint, options.flag(flag, true), enabled -> {
+            saveFlag(flag, enabled);
+            controls.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        });
+        controls.setVisibility(options.flag(flag, true) ? View.VISIBLE : View.GONE);
+        card.addView(controls, matchWrap());
+        settingRange(controls, name, "%", min, max, options.number(key, initial), value -> saveNumber(key, value), value -> {});
+    }
+
+    private void librarySettings(LinearLayout page) {
+        settingsMenu.heading(page, tr("Вид библиотеки", "Library layout"));
+        LinearLayout preview = column();
+        Runnable refresh = () -> {
+            preview.removeAllViews();
+            LinearLayout card = settingsCard(preview);
+            boolean tiles = gridEnabled();
+            LinearLayout examples = tiles ? row() : column();
+            for (int i = 0; i < 2; i++) {
+                int index = sort == 0 ? i : 1 - i;
+                if (i > 0) {
+                    if (tiles) space(examples); else gap(examples, 16);
+                }
+                LinearLayout item = tiles ? column() : row();
+                item.setGravity(tiles ? Gravity.CENTER_HORIZONTAL : Gravity.CENTER_VERTICAL);
+                String title = index == 0 ? "Станция «Тишина»" : "The Quiet Orbit";
+                ImageView cover = new ImageView(this);
+                cover.setImageDrawable(new CoverArt(title, index == 0 ? 1 : 0));
+                int width = tiles ? (roomFor(340) ? 136 : 88) : 72;
+                item.addView(cover, new LinearLayout.LayoutParams(dp(width), dp(width * 3 / 2)));
+                if (tiles) gap(item, 8); else space(item);
+                LinearLayout details = column();
+                TextView caption = label(title, tiles ? 15 : 17, options.ink());
+                caption.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                if (tiles) caption.setGravity(Gravity.CENTER);
+                details.addView(caption, matchWrap());
+                if (!tiles) {
+                    details.addView(label(getString(R.string.demo_author), 14, options.muted()));
+                    gap(details, 8);
+                    int percent = index == 0 ? 64 : 21;
+                    LinearLayout progress = row();
+                    progress.addView(libraryProgress(percent), new LinearLayout.LayoutParams(0, dp(4), 1));
+                    space(progress);
+                    progress.addView(label(percent + "%", 13, options.accent()));
+                    details.addView(progress);
+                }
+                item.addView(details, tiles ? matchWrap() : weight());
+                examples.addView(item, tiles ? weight() : matchWrap());
+            }
+            card.addView(examples, matchWrap());
+        };
+        choices(page, Choice.SEGMENT, new String[]{tr("Список", "List"), tr("Сетка", "Grid")}, gridEnabled() ? 1 : 0,
+                value -> { grid = value == 1; prefs.edit().putBoolean("grid", grid).apply(); refresh.run(); settingsMenu.refresh(Section.LIBRARY); });
+        gap(page, 16);
+        page.addView(preview, matchWrap());
+        refresh.run();
+        settingsMenu.heading(page, tr("Сортировка", "Sort order"));
+        choices(page, Choice.SORT, settingsMenu.sorts(), sort,
+                value -> { setSort(value); refresh.run(); settingsMenu.refresh(Section.LIBRARY); });
+    }
+
     private class FocusView extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        String sampleWord;
         int previewSize = -1;
         final Typeface typeface = options.fontIndex() == 3 ? options.typeface(MainActivity.this) : Typeface.SANS_SERIF;
         FocusView() { super(MainActivity.this); setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES); }
         @Override protected void onDraw(Canvas canvas) {
             float center = getWidth() / 2f, middleY = getHeight() / 2f;
-            String word = countdown > 0 ? String.valueOf(countdown) : reading.words.get(position);
+            String word = sampleWord != null ? sampleWord : countdown > 0 ? String.valueOf(countdown) : reading.words.get(position);
             int pivot = ReadingText.pivot(word), end = word.offsetByCodePoints(pivot, 1);
             String left = word.substring(0, pivot), middle = word.substring(pivot, end), right = word.substring(end);
             paint.setTypeface(typeface);
@@ -3661,8 +4097,7 @@ public class MainActivity extends Activity {
             canvas.drawText(left, leftEdge, baseline, paint);
             canvas.drawText(right, rightStart, baseline, paint);
             int color = options.number("pivotColor", 0);
-            paint.setColor(color == 1 ? (options.light() ? 0xFFAC2B39 : 0xFFFF96A0)
-                    : color == 2 ? (options.light() ? 0xFF07577A : 0xFF8BD9FF) : options.accent());
+            paint.setColor(pivotColor(color));
             canvas.drawText(middle, center - paint.measureText(middle) / 2, baseline, paint);
         }
     }
@@ -3879,6 +4314,63 @@ public class MainActivity extends Activity {
         bar.setThumb(thumb);
         bar.setThumbOffset(dp(10));
     }
+    private void settingRange(LinearLayout parent, String title, String unit, int min, int max, int value,
+                              IntConsumer change, IntConsumer preview) {
+        LinearLayout row = roomFor(280) ? row() : column();
+        row.setPadding(dp(4), dp(8), dp(4), dp(8));
+        boolean stack = row.getOrientation() == LinearLayout.VERTICAL;
+        LinearLayout labels = column();
+        TextView caption = label(title, 16, options.ink());
+        caption.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        labels.addView(caption);
+        TextView number = label(value + unit, 15, options.accent());
+        labels.addView(number);
+        SeekBar bar = new SeekBar(this);
+        tintSeekBar(bar);
+        bar.setBackground(feedback(shape(Color.TRANSPARENT, 8)));
+        bar.setPadding(dp(6), 0, dp(6), 0);
+        GradientDrawable thumb = shape(options.accent(), 6);
+        thumb.setSize(dp(12), dp(12));
+        bar.setThumb(thumb);
+        bar.setThumbOffset(dp(6));
+        bar.setContentDescription(title);
+        bar.setMax(max - min);
+        bar.setProgress(value - min);
+        LinearLayout keys = row();
+        for (int direction : new int[]{-1, 1}) {
+            Button b = button(direction < 0 ? "−" : "+", options.accent(), options.surfaceHigh(), 16, () -> {
+                int step = max == 900 ? 25 : max >= 100 ? 5 : 1;
+                bar.setProgress(bar.getProgress() + direction * step);
+                change.accept(min + bar.getProgress());
+            });
+            b.setContentDescription((direction < 0 ? tr("Уменьшить ", "Decrease ") : tr("Увеличить ", "Increase ")) + title);
+            if (direction > 0) space(keys);
+            keys.addView(b, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
+        if (stack) {
+            row.addView(labels, matchWrap());
+            var track = new LinearLayout.LayoutParams(0, dp(48), 1);
+            track.setMarginEnd(dp(8));
+            keys.addView(bar, 0, track);
+            row.addView(keys, matchWrap());
+        } else {
+            // Anchor the track below a wrapping label, with a full 48 dp drag target.
+            FrameLayout adjust = new FrameLayout(this);
+            labels.setPadding(0, 0, 0, dp(20));
+            adjust.addView(labels, new FrameLayout.LayoutParams(-1, -2));
+            bar.setPadding(dp(6), dp(28), dp(6), 0);
+            adjust.addView(bar, new FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM));
+            row.addView(adjust, weight());
+            space(row);
+            row.addView(keys);
+        }
+        observeRange(bar, min, change, n -> {
+            number.setText(String.format(Locale.getDefault(), "%d%s", n, unit));
+            preview.accept(n);
+        });
+        addSettingRow(parent, row);
+    }
+
     private void range(LinearLayout parent, String title, int min, int max, int value, IntConsumer change) {
         range(parent, title, min, max, value, change, number -> {});
     }
@@ -3918,35 +4410,48 @@ public class MainActivity extends Activity {
         });
         increase.setContentDescription(tr("Увеличить ", "Increase ") + title);
         controls.addView(increase, new LinearLayout.LayoutParams(dp(48), -2));
+        observeRange(bar, min, change, n -> {
+            amount.setText(String.valueOf(n));
+            preview.accept(n);
+        });
+        parent.addView(controls); gap(parent, 16);
+        return bar;
+    }
+    private void observeRange(SeekBar bar, int min, IntConsumer change, IntConsumer preview) {
         // Apply on release to keep dragging responsive while the reading text reflows.
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             private boolean tracking;
             public void onProgressChanged(SeekBar seek, int number, boolean user) {
-                amount.setText(String.valueOf(number + min));
                 preview.accept(number + min);
                 if (user && !tracking) change.accept(number + min);
             }
             public void onStartTrackingTouch(SeekBar seek) { tracking = true; }
             public void onStopTrackingTouch(SeekBar seek) { tracking = false; change.accept(seek.getProgress() + min); }
         });
-        parent.addView(controls); gap(parent, 16);
-        return bar;
-    }
-    private void choose(LinearLayout parent, String icon, String caption, String[] items, int selected, IntConsumer change) {
-        addSettingRow(parent, choiceSetting(icon, caption, items, selected, change));
-    }
-    private LinearLayout choiceSetting(String icon, String caption, String[] items, int selected, IntConsumer change) {
-        int[] current = {Math.max(0, Math.min(items.length - 1, selected))};
-        MjSettingsViews.Link action = settingsAction(icon, caption, items[current[0]], "down", () -> {});
-        action.setOnClickListener(v -> dialogs().setTitle(caption).setItems(items, current[0], (dialog, value) -> {
-            if (value == current[0]) return;
-            current[0] = value;
-            action.setValue(items[value]);
-            change.accept(value);
-        }).show());
-        return action;
     }
     private void toggle(LinearLayout parent, String title, boolean checked, java.util.function.Consumer<Boolean> change) {
+        toggle(parent, title, null, checked, change);
+    }
+
+    private void toggle(LinearLayout parent, String title, String hint, boolean checked, java.util.function.Consumer<Boolean> change) {
+        Button control = switchRow(parent, title, checked);
+        if (hint != null) {
+            SpannableString lines = new SpannableString(title + "\n" + hint);
+            lines.setSpan(new android.text.style.ForegroundColorSpan(options.muted()), title.length() + 1,
+                    lines.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            lines.setSpan(new android.text.style.RelativeSizeSpan(.875f), title.length() + 1,
+                    lines.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            control.setText(lines);
+        }
+        control.setOnClickListener(view -> {
+            boolean enabled = !control.isSelected();
+            control.setSelected(enabled);
+            control.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, options.toggleIcon(this, enabled), null);
+            change.accept(enabled);
+        });
+    }
+
+    private Button switchRow(LinearLayout parent, String title, boolean checked) {
         Button control = button(title, false, () -> {});
         control.setBackground(options.tonalFeedback(shape(Color.TRANSPARENT, 12), getResources().getDisplayMetrics().density));
         control.setPaddingRelative(dp(4), dp(10), dp(4), dp(10));
@@ -3959,17 +4464,14 @@ public class MainActivity extends Activity {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 info.setClassName("android.widget.Switch");
+                info.setContentDescription(control.getText());
                 info.setCheckable(true);
                 info.setChecked(host.isSelected());
             }
         });
-        control.setOnClickListener(view -> {
-            boolean enabled = !control.isSelected();
-            control.setSelected(enabled);
-            control.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, options.toggleIcon(this, enabled), null);
-            change.accept(enabled);
-        });
+        control.setMinHeight(dp(62));
         addSettingRow(parent, control);
+        return control;
     }
     private ReaderDialogs dialogs() {
         return new ReaderDialogs(this, options);

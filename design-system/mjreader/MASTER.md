@@ -126,20 +126,21 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 - The dock and reading footer use a solid surface. The selected destination uses a tonal fill. The reading progress action has a trailing chevron and retains its full accessible description in short windows.
 - Catalog results lead with the title, with the author and any supplied genre underneath. Show edition availability below the author. Keep weaker matches separate. The result tabs sit immediately below the field and Browse catalog is spaced separately.
 - The one-word mode uses its plain-language name and a tonal selection. The playback control carries the stronger accent.
-- Book settings show the active scope and offer a named action to customize the book or restore shared settings. Discarding individual settings requires confirmation.
+- Show the book title, the “This book only” switch and a sentence describing who receives changes. Keep the switch on until the reader confirms removal of the override.
 
 ## MJWatch component alignment
 
 - The Android MJWatch app defines the shared component proportions. MJReader uses its own existing semantic colors in every theme.
 - Use a 52 dp dock with 22 dp corners and an 8 dp horizontal inset. The active icon sits in a 60 × 32 dp tonal capsule. At 600 dp width and 320 dp height, use a leading rail with 48 dp actions, a faint divider and Settings near the bottom. Show the MJ mark from 480 dp high. Hide destination navigation while the keyboard is visible.
 - Use 20 dp shell gutters for content, 28 dp outlined search fields, 12 dp filter corners and 16 dp book and result cards. Library covers keep their 2:3 frame as the cell width changes. Give the current book its own section with title, author, saved percentage and progress.
-- Settings use titled surface groups with supporting values and dividers. Keep the close action visible in a long list and return keyboard focus to the section row on Back.
+- Group settings under Reading and App. Show each section's current values below its name. Keep the back action visible in a long list and restore keyboard focus to the section row on Back.
+- Put quick size and theme controls above the compact list. Show the selected section beside the list on wide screens. Use a check and an outline to distinguish the active font, color or reading mode. Keep the text example visible as the controls scroll.
 - Keep reading controls visually quiet with the shared icon treatment. The RSVP word sits on its own surface and the primary playback action uses the accent. Short, wide windows put word and controls side by side.
 
 ## TV poster cards and motion
 
 - Library grid tiles share an exact 2:3 frame and use full-bleed cover art. On the lower gradient, keep the title, author, reading status and progress. The book menu occupies a 48 dp target in the top corner.
-- Leave 8 dp between the step buttons and slider. In the quick appearance sheet, the full text settings action uses a tonal row with a leading type icon and trailing chevron.
+- Leave 8 dp between the step buttons and slider. Keep the book visible behind Appearance. Show the scope, theme swatches and an action that opens all reading settings.
 - On compact windows, continue the horizontal movement of a destination swipe without adding a vertical entrance. Retarget the dock indicator from its current position with 160 ms for the leading edge and 200 ms for the trailing edge. Continue that motion across the library and catalog. Keep system back edges, keyboard editing and reader page gestures available.
 - The laid-out reader slides in from the trailing edge over 220 ms and slides back to it over 180 ms when leaving. The library stays stationary. No cover zoom, text scaling, or screen fade. Reduced motion switches immediately, and slow loading falls back to the standard indicator.
 

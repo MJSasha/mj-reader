@@ -16,6 +16,8 @@ final class ReaderOptions {
     }
     int number(String key, int fallback) { return values.optInt(key, fallback); }
     boolean flag(String key, boolean fallback) { return values.optBoolean(key, fallback); }
+    int themeIndex() { return Math.max(0, Math.min(3, number("theme", 0))); }
+    int accentIndex() { return Math.max(0, Math.min(3, number("accent", DEFAULT_ACCENT))); }
     int fontIndex() {
         int font = number("font", 0);
         return font >= 0 && font <= 3 ? font : 0;
@@ -52,10 +54,11 @@ final class ReaderOptions {
     int muted() { return switch (number("theme", 0)) { case 1 -> 0xFFC3B8D2; case 2 -> 0xFF574C60; case 3 -> 0xFF4D584E; default -> 0xFFC7BCD9; }; }
     static int brand(boolean light) { return light ? 0xFF64348A : 0xFFCDA5FF; }
     int brand() { return brand(light()); }
-    int accent() {
+    int accent() { return accent(accentIndex()); }
+    int accent(int index) {
         int[] dark = {0xFFFFA4E2, 0xFF8BD9FF, brand(), 0xFFFFCF82};
         int[] light = {0xFF8B276B, 0xFF07577A, brand(), 0xFF785000};
-        return (light() ? light : dark)[Math.max(0, Math.min(3, number("accent", DEFAULT_ACCENT)))];
+        return (light() ? light : dark)[index];
     }
     int selection() {
         int surface = surface(), accent = accent();

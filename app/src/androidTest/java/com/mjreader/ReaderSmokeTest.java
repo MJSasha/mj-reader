@@ -22,13 +22,14 @@ public class ReaderSmokeTest extends Instrumentation {
     private volatile boolean watchStartup;
     private volatile java.util.concurrent.CountDownLatch holdLibrary;
     private android.animation.ValueAnimator startupReveal;
-    private boolean captureReaderPanel, sheetsOnly, navigationOnly;
+    private boolean captureReaderPanel, sheetsOnly, navigationOnly, settingsOnly;
     private boolean updatesOnly, visualOnly, sampleOnly, readerOnly, benchmarkOnly, catalogOnly, liveCatalog, adaptiveOnly, motionOnly, showcaseOnly;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         searchMode = arguments == null ? null : arguments.getString("search");
         showcaseOnly = arguments != null && arguments.getString("showcase", "false").equals("true");
         captureReaderPanel = arguments != null && arguments.getString("readerPanel", "false").equals("true");
+        settingsOnly = arguments != null && arguments.getString("settings", "false").equals("true");
         navigationOnly = arguments != null && arguments.getString("navigation", "false").equals("true");
         sheetsOnly = arguments != null && arguments.getString("sheets", "false").equals("true");
         motionOnly = arguments != null && arguments.getString("motion", "false").equals("true");
@@ -52,6 +53,12 @@ public class ReaderSmokeTest extends Instrumentation {
             if (searchMode != null) {
                 new CatalogCheck(this).run(false, searchMode);
                 result.putString("stream", "PASS: unified Russian search, grouping, partial results, exact file selection and inline import\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            if (settingsOnly) {
+                settingsCheck(context);
+                result.putString("stream", "PASS: quick appearance, live previews, manual brightness, pace trial, nested pauses, library and two-pane settings\n");
                 finish(Activity.RESULT_OK, result);
                 return;
             }
@@ -293,23 +300,21 @@ public class ReaderSmokeTest extends Instrumentation {
             if (new JSONArray(prefs.getString("bookmarks.demo-en", "[]")).length() == 0) throw new AssertionError("Bookmark not saved");
             runOnMainSync(() -> invoke(activity, "readerMenu"));
             clickSystem("Reading settings");
-            click(activity, "Customize for this book");
+            click(activity, "This book only");
             click(activity, "Font & size");
-            awaitText(activity, "Custom settings for this book");
-            runOnMainSync(() -> {
-                ReaderOptions options = (ReaderOptions) field(activity, "options");
-                options.put("size", 32); invoke(activity, "changedOptions");
-            });
+            awaitText(activity, "This book only");
+            click(activity, "Increase Text size");
+            click(activity, "Increase Text size");
             if (!prefs.contains("options.demo-en")) throw new AssertionError("Book settings absent");
             if (new JSONObject(prefs.getString("options", "{}")).optInt("size") == 32) throw new AssertionError("Book settings leaked globally");
             runOnMainSync(activity::onBackPressed);
-            click(activity, "Restore shared settings");
+            click(activity, "This book only");
             clickSystem(activity.getString(android.R.string.cancel));
             if (new JSONObject(prefs.getString("options.demo-en", "{}")).optInt("size") != 32)
                 throw new AssertionError("Cancelled reset discarded custom book settings");
-            click(activity, "Restore shared settings");
-            clickSystem("Restore");
-            awaitText(activity, "Shared settings for all books");
+            click(activity, "This book only");
+            clickSystem("Restore shared settings");
+            awaitText(activity, "Changes apply to all books using shared settings.");
             if (prefs.contains("options.demo-en") || ((ReaderOptions) field(activity, "options")).number("size", 0) != 30)
                 throw new AssertionError("Confirmed reset did not restore shared settings");
             runOnMainSync(activity::onBackPressed);
@@ -682,8 +687,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (find(textSettings, "Reading mode") != null || find(textSettings, "Theme") != null
                     || textSettings.findViewWithTag("updates-entry") != null)
                 throw new AssertionError("Text settings contain unrelated controls");
-            click(home, "Typeface");
-            clickSystem("Roboto");
+            click(home, "Roboto");
             boolean[] focused = {false};
             for (int attempt = 0; attempt < 100 && !focused[0]; attempt++) {
                 runOnMainSync(() -> focused[0] = home.hasWindowFocus());
@@ -694,9 +698,9 @@ public class ReaderSmokeTest extends Instrumentation {
                     || !((ReaderOptions) field(home, "options")).typeface(home).equals(home.getResources().getFont(R.font.roboto)))
                 throw new AssertionError("Roboto choice did not load the bundled font");
             runOnMainSync(home::onBackPressed);
-            awaitText(home, "One word at a time (RSVP)");
-            click(home, "One word at a time (RSVP)");
-            awaitText(home, "Speed, words/min");
+            awaitText(home, "One word at a time");
+            click(home, "One word at a time");
+            awaitText(home, "Speed");
             if (home.getWindow().getDecorView().findViewWithTag("updates-entry") != null)
                 throw new AssertionError("Updates duplicated in RSVP");
             runOnMainSync(home::onBackPressed);
@@ -1299,7 +1303,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     runOnMainSync(() -> {
                         assertReaderSheet(dialog[0]);
                         View decor = dialog[0].getWindow().getDecorView();
-                        if (find(decor, "All books") == null)
+                        if (find(decor, "All books") == null && find(decor, "Text size · All books") == null)
                             throw new AssertionError("Quick text size must show that the setting applies to all books");
                     });
                     long pressed = android.os.SystemClock.uptimeMillis();
@@ -1365,7 +1369,15 @@ public class ReaderSmokeTest extends Instrumentation {
                         if (dialog[0].getWindow().getAttributes().dimAmount != 0) throw new AssertionError("Book darkened behind size panel");
                     });
                     capture("type-preview-" + scenario);
-                    clickSystem(scenario == 0 ? "Text settings" : "Done");
+                    if (scenario == 0) {
+                        clickSystem("Sepia");
+                        awaitFocusedControl("theme-swatch-3");
+                        if (ReaderOptions.load(prefs, null).themeIndex() != 3)
+                            throw new AssertionError("Sheet theme did not persist");
+                        capture("type-preview-sepia");
+                    }
+                    clickSystem(scenario == 0 ? "All reading settings" : "Done");
+                    if (scenario == 0) click(screen, "Font & size");
                     if ((int) field(screen, "anchor") != anchor) throw new AssertionError("Size preview moved reading position");
                     if (scenario != 0) runOnMainSync(() -> invoke(screen, "settings", new Class[]{boolean.class}, false));
                     waitForIdleSync();
@@ -1373,7 +1385,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     runOnMainSync(() -> {
                         if (find(screen.getWindow().getDecorView(), "Font & size") == null) throw new AssertionError("Text settings heading missing");
                         preview[0] = screen.getWindow().getDecorView().findViewWithTag("text-size-preview");
-                        View panel = (View) preview[0].getParent();
+                        View panel = find(screen.getWindow().getDecorView(), "Decrease Text size");
                         panel.requestRectangleOnScreen(new android.graphics.Rect(0, 0, panel.getWidth(), panel.getHeight()), true);
                     }); waitForIdleSync();
                     clickSystem("Decrease Text size"); waitForIdleSync();
@@ -1612,14 +1624,11 @@ public class ReaderSmokeTest extends Instrumentation {
             waitForIdleSync(); Thread.sleep(250);
             capture("visual-settings-" + theme);
             String font = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru") ? "С засечками" : "Serif";
-            click(activity, font);
-            waitForIdleSync(); Thread.sleep(250);
-            capture("visual-selector-" + theme);
             boolean russian = context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru");
-            clickSystem(russian ? "Без засечек" : "Sans serif");
-            if (((ReaderOptions) field(activity, "options")).number("font", 0) != 1) throw new AssertionError("Selector did not apply");
             click(activity, russian ? "Без засечек" : "Sans serif");
-            clickSystem(font);
+            capture("visual-selector-" + theme);
+            if (((ReaderOptions) field(activity, "options")).number("font", 0) != 1) throw new AssertionError("Selector did not apply");
+            click(activity, font);
             runOnMainSync(activity::onBackPressed);
             final boolean[] accepted = {false};
             runOnMainSync(() -> new ReaderDialogs(activity, (ReaderOptions) field(activity, "options"))
@@ -1744,6 +1753,8 @@ public class ReaderSmokeTest extends Instrumentation {
             runOnMainSync(() -> { setField(screen, "books", demo); setField(screen, "sort", 2); invoke(screen, "library"); });
             if (screen.getResources().getConfiguration().screenWidthDp >= 740) {
                 waitForIdleSync(); capture("showcase-fold");
+                runOnMainSync(() -> invoke(screen, "settingsOverview"));
+                capture("showcase-settings-wide");
                 return;
             }
             waitForIdleSync(); capture("showcase-library-dark");
@@ -1779,6 +1790,15 @@ public class ReaderSmokeTest extends Instrumentation {
             waitForIdleSync(); capture("showcase-rsvp");
             runOnMainSync(() -> invoke(screen, "settingsOverview"));
             waitForIdleSync(); capture("showcase-settings");
+            runOnMainSync(() -> invoke(screen, "library"));
+            runOnMainSync(() -> invoke(screen, "settingsOverview"));
+            capture("showcase-settings-home");
+            for (SettingsMenu.Section section : new SettingsMenu.Section[]{SettingsMenu.Section.TEXT, SettingsMenu.Section.LAYOUT,
+                    SettingsMenu.Section.DISPLAY, SettingsMenu.Section.PAGING, SettingsMenu.Section.RSVP, SettingsMenu.Section.LIBRARY}) {
+                runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag(section).performClick());
+                capture("showcase-settings-" + section.name().toLowerCase(Locale.ROOT));
+                runOnMainSync(screen::onBackPressed);
+            }
         } finally {
             if (activity != null) { MainActivity end = activity; runOnMainSync(end::finish); }
             var editor = prefs.edit().putString("options", oldOptions).putBoolean("grid", oldGrid);
@@ -1870,7 +1890,7 @@ public class ReaderSmokeTest extends Instrumentation {
                     capture("narrow-scroll-" + scenario);
                     runOnMainSync(() -> invoke(screen, "settingsOverview")); waitForIdleSync();
                     assertTouchTargets(screen.getWindow().getDecorView());
-                    String textSection = scenario == 1 ? "Font & size" : "Шрифт и размер";
+                    String textSection = scenario == 1 ? "Font & size" : "Шрифт и интервалы";
                     click(screen, textSection);
                     View settings = screen.getWindow().getDecorView();
                     assertTouchTargets(settings);
@@ -2809,7 +2829,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if ((int) field(screen, "anchor") != saved) throw new AssertionError("Fullscreen lost page position");
             runOnMainSync(() -> invoke(normal, "settingsOverview"));
             click(normal, "Reading controls");
-            click(normal, "Pages"); clickSystem("Scroll");
+            click(normal, "Scroll");
             if (find(normal.getWindow().getDecorView(), "Tap page edges to turn") != null)
                 throw new AssertionError("Scroll settings show the Pages-only edge-tap control");
             runOnMainSync(normal::onBackPressed);
@@ -2830,7 +2850,7 @@ public class ReaderSmokeTest extends Instrumentation {
             if (scrolled <= saved) throw new AssertionError("Continuous scrolling no longer works");
             runOnMainSync(() -> invoke(normal, "settingsOverview"));
             click(normal, "Reading controls");
-            click(normal, "Scroll"); clickSystem("Pages");
+            click(normal, "Pages");
             runOnMainSync(normal::onBackPressed);
             runOnMainSync(normal::onBackPressed); pages = awaitPages(normal);
             if (pages.start() != scrolled) throw new AssertionError("Switch to pages lost position");
@@ -2966,8 +2986,7 @@ public class ReaderSmokeTest extends Instrumentation {
         });
         click(activity, "Increase Paragraph indent");
         click(activity, "Increase Paragraph spacing");
-        click(activity, "Alignment");
-        clickSystem("Centered");
+        click(activity, "Centered");
         waitForIdleSync();
         runOnMainSync(() -> {
             ReaderOptions actual = (ReaderOptions) field(activity, "options");
@@ -2980,8 +2999,7 @@ public class ReaderSmokeTest extends Instrumentation {
                 throw new AssertionError("Paragraph settings and preview disagree");
         });
         capture("paragraphs-centered");
-        click(activity, "Centered");
-        clickSystem("Start");
+        click(activity, "Start");
         runOnMainSync(activity::onBackPressed);
         waitForIdleSync();
     }
@@ -3006,19 +3024,14 @@ public class ReaderSmokeTest extends Instrumentation {
         waitForIdleSync();
         checkParagraphPreview(activity);
         click(activity, "Theme & screen");
-        runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
-        View light = awaitFocusedControl("dialog-item-2");
+        View light = decor.findViewWithTag("choice-THEME-2");
         runOnMainSync(() -> wipe[0] = assertThemeSource(activity, light, 2));
         awaitThemeWipe(activity, wipe[0]);
         shell("settings put global animator_duration_scale 0");
         try {
             awaitAnimatorState(false);
-            runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
-            View dark = awaitFocusedControl("dialog-item-0");
+            View dark = decor.findViewWithTag("choice-THEME-0");
             runOnMainSync(() -> {
-                View panel = dark.getRootView().findViewWithTag("dialog-panel");
-                if (panel.getTranslationY() != 0 || panel.getAlpha() != 1)
-                    throw new AssertionError("Reduced motion must show the entire sheet immediately");
                 dark.performClick();
                 if (field(activity, "themeTransition") != null
                         || ((ReaderOptions) field(activity, "options")).number("theme", -1) != 0)
@@ -3544,9 +3557,114 @@ public class ReaderSmokeTest extends Instrumentation {
         } finally { runOnMainSync(() -> activity.getWindow().getInsetsController().show(bars)); }
         waitForIdleSync();
     }
+    private void settingsCheck(Context context) throws Exception {
+        SharedPreferences prefs = context.getSharedPreferences("reader", 0);
+        String saved = prefs.getString("options", null);
+        int sort = prefs.getInt("sort", 0);
+        boolean hasGrid = prefs.contains("grid"), grid = prefs.getBoolean("grid", false);
+        try {
+            prefs.edit().putString("options", new JSONObject().put("size", 21).put("speed", 300).toString())
+                    .putBoolean("grid", false).putInt("sort", 0).commit();
+            shell("wm size 412x892");
+            MainActivity phone = startStableMain(context);
+            try {
+                runOnMainSync(() -> invoke(phone, "settingsOverview"));
+                capture("preferences-home");
+                View decor = phone.getWindow().getDecorView();
+                assertTouchTargets(decor);
+                TextView quick = decor.findViewWithTag("quick-example");
+                float initial = quick.getTextSize();
+                click(phone, "Increase text size");
+                if (quick.getTextSize() <= initial || ReaderOptions.load(prefs, null).number("size", 0) != 22)
+                    throw new AssertionError("Quick size must preview and persist");
+                click(phone, "Font & size");
+                click(phone, "Sans serif");
+                click(phone, "Increase Line height");
+                capture("preferences-font");
+                assertTouchTargets(decor);
+                TextView sample = decor.findViewWithTag("text-size-preview");
+                if (!sample.getTypeface().equals(android.graphics.Typeface.SANS_SERIF)
+                        || ReaderOptions.load(prefs, null).number("line", 0) != 155)
+                    throw new AssertionError("Live typography did not follow the controls");
+                runOnMainSync(phone::onBackPressed);
+                click(phone, "One word at a time");
+                capture("preferences-pace");
+                int position = (int) field(phone, "position");
+                click(phone, "Next word");
+                click(phone, "Try speed");
+                awaitText(phone, "Stop");
+                click(phone, "Pauses & startup");
+                click(phone, "Punctuation pauses");
+                capture("preferences-pauses");
+                runOnMainSync(phone::onBackPressed);
+                awaitText(phone, "Try speed");
+                if ((int) field(phone, "position") != position || ReaderOptions.load(prefs, null).flag("punctuation", true))
+                    throw new AssertionError("Trial moved reader position or failed to save pause preferences");
+                runOnMainSync(phone::onBackPressed);
+                click(phone, "Reading controls");
+                click(phone, "Pages");
+                capture("preferences-controls");
+                runOnMainSync(phone::onBackPressed);
+                click(phone, "Decrease text size");
+                awaitText(phone, "Sans serif · 21 sp · 155%");
+                runOnMainSync(() -> decor.findViewWithTag("theme-swatch-2").performClick());
+                Thread.sleep(500);
+                if (ReaderOptions.load(prefs, null).themeIndex() != 2) throw new AssertionError("Quick theme not saved");
+                click(phone, "Theme & screen");
+                click(phone, "System brightness");
+                click(phone, "Increase Brightness");
+                capture("preferences-display");
+                click(phone, "System brightness");
+                if (ReaderOptions.load(prefs, null).number("brightness", -1) != 0)
+                    throw new AssertionError("System brightness not restored");
+                click(phone, "System brightness");
+                if (ReaderOptions.load(prefs, null).number("brightness", -1) != 60)
+                    throw new AssertionError("Manual brightness lost");
+                runOnMainSync(phone::onBackPressed);
+                runOnMainSync(() -> decor.findViewWithTag(SettingsMenu.Section.LIBRARY).performClick());
+                click(phone, "Grid");
+                click(phone, "Title");
+                capture("preferences-library");
+                if (!prefs.getBoolean("grid", false) || prefs.getInt("sort", 0) != 1)
+                    throw new AssertionError("Library settings not persisted");
+            } finally { runOnMainSync(phone::finish); }
+            shell("wm size 880x764");
+            MainActivity wide = startStableMain(context);
+            try {
+                runOnMainSync(() -> invoke(wide, "settingsOverview"));
+                click(wide, "Margins & paragraphs");
+                click(wide, "Centered");
+                capture("preferences-wide");
+                View decor = wide.getWindow().getDecorView();
+                if (field(wide, "settingsIndex") == field(wide, "settingsScroll")
+                        || !decor.findViewWithTag(SettingsMenu.Section.LAYOUT).isSelected()
+                        || decor.findViewWithTag("paragraph-preview") == null)
+                    throw new AssertionError("Wide settings lost selection or preview");
+                assertTouchTargets(decor);
+                ActivityMonitor monitor = addMonitor(UpdateActivity.class.getName(), null, false);
+                try {
+                    runOnMainSync(() -> decor.findViewWithTag("updates-entry").performClick());
+                    UpdateActivity updates = (UpdateActivity) waitForMonitorWithTimeout(monitor, 5000);
+                    if (updates == null) throw new AssertionError("Updates did not open");
+                    awaitText(updates, "Font & size");
+                    capture("preferences-updates-wide");
+                    click(updates, "Theme & screen");
+                    awaitText(wide, "Page theme");
+                    if (!decor.findViewWithTag(SettingsMenu.Section.DISPLAY).isSelected())
+                        throw new AssertionError("Updates did not return to the selected section");
+                } finally { removeMonitor(monitor); }
+            } finally { runOnMainSync(wide::finish); }
+        } finally {
+            SharedPreferences.Editor editor = prefs.edit().putString("options", saved).putInt("sort", sort);
+            if (hasGrid) editor.putBoolean("grid", grid); else editor.remove("grid");
+            editor.commit();
+            shell("wm size 430x932");
+        }
+    }
     private void assertTouchTargets(View view) {
-        if (view instanceof Button && view.isShown() && (view.getWidth() + 1 < 48 * view.getResources().getDisplayMetrics().density
-                || view.getHeight() + 1 < 48 * view.getResources().getDisplayMetrics().density)) throw new AssertionError("Small touch target: " + ((Button) view).getText());
+        boolean choice = view.getTag() instanceof String tag && tag.startsWith("choice-");
+        if ((view instanceof Button || choice) && view.isShown() && (view.getWidth() + 1 < 48 * view.getResources().getDisplayMetrics().density
+                || view.getHeight() + 1 < 48 * view.getResources().getDisplayMetrics().density)) throw new AssertionError("Small touch target: " + view.getContentDescription());
         if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) {
             View child = group.getChildAt(i); assertTouchTargets(child);
             if (!(child instanceof Button) || !child.isShown()) continue;

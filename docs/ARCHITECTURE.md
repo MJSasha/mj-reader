@@ -22,6 +22,7 @@ skeleton. Application code lives in the `:app` Gradle module.
 | `ReaderPages` | One/two native page layouts, arrow/edge-tap controls and accessible page turns | Layout/image decoding on the worker; exact full-text page boundaries |
 | `ReadingSelection` / `ReaderTranslation` | In-reader range selection and Russian/English translation sheet | Full-text quote offsets; ML Kit translates on device after model download |
 | `ReaderOptions` | JSON settings, semantic colors, interaction states, resize observation | Shared by main reader and catalog |
+| `SettingsMenu` | Settings destinations, labels, summaries and the wide window breakpoint | MainActivity and the Updates page share the section list |
 | `ReaderNavigation` | Top-level destination dock and tablet rail, reader action styling | IME hides destination navigation; scroll clearance belongs to the dock |
 | `ReaderSpotlight` | Blurred viewport and sharp source sentence behind footnotes | In-memory snapshot capped at 4M pixels; API 31 blur, filtered fallback on older Android |
 | `ReaderDialogs` / `ReaderIcon` | Branded native menus and vector-drawn symbols | Scrolling actions, keyboard and accessibility |
@@ -123,10 +124,19 @@ Small size changes may not recreate the Activity. `ReaderOptions.observeWindow`
 rebuilds the relevant route from its retained state and ignores IME-only size changes.
 Do not derive adapter column counts dynamically while an existing ListView is measuring.
 
-The settings overview and individual sections retain their route and scroll position
-through resize and recreation. The overview opened from a book keeps that book active.
-The scope switch copies the current reader options to the book override or removes
-the override to restore shared values. Global settings provide the Updates entry.
+The overview and section keep independent scroll offsets across resize and recreation.
+At 760 × 500 dp and above, with at least 700 dp of width after accounting for font
+scale, the list stays beside the current section. Updates keeps its own activity
+and returns the chosen section or destination to MainActivity. On compact screens,
+Back returns from pause settings to the same place in the word mode settings.
+
+The overview opened from a book keeps that book active. Enabling the book switch
+copies the shared JSON into the book override. Disabling it removes the override
+only after confirmation. The library and updates links belong to global settings.
+Quick size and theme changes use the active scope. A brightness value of zero
+follows the system and `lastBrightness` remembers the previous manual setting.
+The pace trial uses an independent word index and the reader's delay calculation.
+It stops on pause or when the user leaves the section.
 The paragraph preview uses a short localized example and the same paragraph spans as
 the reader. Dragging updates a draft, and release saves to the active scope. The example
 and controls have separate scroll areas. Typography, layout, reading mode and RSVP
