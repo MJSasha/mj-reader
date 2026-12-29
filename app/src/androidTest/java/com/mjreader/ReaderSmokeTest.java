@@ -2403,14 +2403,23 @@ public class ReaderSmokeTest extends Instrumentation {
             for (int i = 0; i < chapters.length; i++) chapters[i] = "Chapter " + (i + 1);
             int currentChapter = 27;
             int[] choice = {-1};
-            runOnMainSync(() -> picker[0] = new ReaderDialogs(activity, (ReaderOptions) field(activity, "options"))
-                    .setTitle("Contents").setItems(chapters, currentChapter, (dialog, which) -> choice[0] = which)
-                    .setNegativeButton(android.R.string.cancel, null).show());
+            setInTouchMode(true);
+            runOnMainSync(() -> {
+                picker[0] = new ReaderDialogs(activity, (ReaderOptions) field(activity, "options"))
+                        .setTitle("Contents").setItems(chapters, currentChapter, (dialog, which) -> choice[0] = which)
+                        .setNegativeButton(android.R.string.cancel, null).show();
+                View panel = picker[0].getWindow().getDecorView().findViewWithTag("dialog-panel");
+                if (panel.getTranslationY() <= 0 || panel.getAlpha() >= 1)
+                    throw new AssertionError("A dimmed touch sheet must enter from below");
+            });
             try {
                 waitForIdleSync();
                 capture("contents-current-chapter");
                 runOnMainSync(() -> {
                     View decor = picker[0].getWindow().getDecorView();
+                    View panel = decor.findViewWithTag("dialog-panel");
+                    if (panel.getTranslationY() != 0 || panel.getAlpha() != 1)
+                        throw new AssertionError("The sheet did not settle");
                     Button current = decor.findViewWithTag("dialog-item-" + currentChapter);
                     var info = current.createAccessibilityNodeInfo();
                     var bounds = new android.graphics.Rect();
@@ -2884,6 +2893,26 @@ public class ReaderSmokeTest extends Instrumentation {
                     throw new AssertionError("A slow swipe must switch pages immediately in reduced motion at " + size
                             + ": expected " + nextPage + ", found " + pages.start()
                             + ", selection=" + (field(large, "readingSelection") != null));
+                runOnMainSync(() -> invoke(large, "settingsOverview"));
+                click(large, "Margins & paragraphs");
+                ScrollView controls = (ScrollView) field(large, "settingsScroll");
+                SeekBar slider = findSeekBar(controls);
+                runOnMainSync(() -> slider.requestRectangleOnScreen(new android.graphics.Rect(0, 0, slider.getWidth(), slider.getHeight()), true));
+                waitForIdleSync();
+                int offset = controls.getScrollY();
+                click(large, "Increase Margins");
+                runOnMainSync(() -> {
+                    TextView sample = large.getWindow().getDecorView().findViewWithTag("paragraph-preview");
+                    android.graphics.Rect visible = new android.graphics.Rect();
+                    int second = sample.getLayout().getLineForOffset(sample.getText().toString().indexOf("\n\n") + 2);
+                    if (!sample.getGlobalVisibleRect(visible)
+                            || sample.getPaddingTop() + sample.getLayout().getLineBottom(second) > visible.height()
+                            || !slider.getGlobalVisibleRect(visible)
+                            || visible.height() < slider.getHeight() || field(large, "settingsScroll") != controls
+                            || controls.getScrollY() != offset)
+                        throw new AssertionError("Slider and live sample must stay visible together at " + size);
+                });
+                capture("paragraphs-large-" + size);
                 runOnMainSync(large::finish); screen = null;
             }
         } finally {
@@ -2918,6 +2947,45 @@ public class ReaderSmokeTest extends Instrumentation {
         }
         setInTouchMode(true);
     }
+    private void checkParagraphPreview(MainActivity activity) throws Exception {
+        click(activity, "Margins & paragraphs");
+        ScrollView controls = (ScrollView) field(activity, "settingsScroll");
+        TextView sample = activity.getWindow().getDecorView().findViewWithTag("paragraph-preview");
+        if (sample == null || !sample.getText().toString().contains("\n\n")) throw new AssertionError("Missing paragraph sample");
+        capture("paragraphs-sepia");
+        int top = controls.getTop(), y = controls.getScrollY(), left = sample.getPaddingLeft();
+        SeekBar margins = findSeekBar(controls);
+        long time = android.os.SystemClock.uptimeMillis();
+        runOnMainSync(() -> {
+            float track = margins.getWidth() - margins.getPaddingLeft() - margins.getPaddingRight();
+            moveSizeSlider(margins, time, MotionEvent.ACTION_DOWN, margins.getPaddingLeft() + track * .2f);
+            moveSizeSlider(margins, time, MotionEvent.ACTION_MOVE, margins.getPaddingLeft() + track * .75f);
+            if (sample.getPaddingLeft() <= left || sample.getPaddingRight() != sample.getPaddingLeft())
+                throw new AssertionError("Margins must preview before release");
+            moveSizeSlider(margins, time, MotionEvent.ACTION_UP, margins.getPaddingLeft() + track * .75f);
+        });
+        click(activity, "Increase Paragraph indent");
+        click(activity, "Increase Paragraph spacing");
+        click(activity, "Alignment");
+        clickSystem("Centered");
+        waitForIdleSync();
+        runOnMainSync(() -> {
+            ReaderOptions actual = (ReaderOptions) field(activity, "options");
+            if (field(activity, "settingsScroll") != controls || controls.getTop() != top || controls.getScrollY() != y
+                    || !sample.isAttachedToWindow() || !sample.isShown())
+                throw new AssertionError("Paragraph controls jumped or were rebuilt");
+            if (actual.number("margin", -1) != margins.getProgress() || actual.number("indent", -1) != 21
+                    || actual.number("paragraphGap", -1) != 9 || actual.number("alignment", -1) != 2
+                    || (sample.getGravity() & Gravity.HORIZONTAL_GRAVITY_MASK) != Gravity.CENTER_HORIZONTAL)
+                throw new AssertionError("Paragraph settings and preview disagree");
+        });
+        capture("paragraphs-centered");
+        click(activity, "Centered");
+        clickSystem("Start");
+        runOnMainSync(activity::onBackPressed);
+        waitForIdleSync();
+    }
+
     private void checkThemeTransition(MainActivity activity, int anchor) throws Exception {
         View decor = activity.getWindow().getDecorView();
         ThemeTransition[] wipe = {null};
@@ -2928,7 +2996,15 @@ public class ReaderSmokeTest extends Instrumentation {
         awaitThemeWipe(activity, wipe[0]);
         capture("pages-illustration-sepia");
 
-        runOnMainSync(() -> invoke(activity, "settingsOverview"));
+        runOnMainSync(() -> decor.findViewWithTag("reader-menu").performClick());
+        View settings = awaitFocusedControl("dialog-item-3");
+        runOnMainSync(() -> {
+            settings.performClick();
+            if (((View) field(activity, "settingsScroll")).getTranslationY() <= 0)
+                throw new AssertionError("Opening settings from the book skipped the content entrance");
+        });
+        waitForIdleSync();
+        checkParagraphPreview(activity);
         click(activity, "Theme & screen");
         runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
         View light = awaitFocusedControl("dialog-item-2");
@@ -2940,6 +3016,9 @@ public class ReaderSmokeTest extends Instrumentation {
             runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
             View dark = awaitFocusedControl("dialog-item-0");
             runOnMainSync(() -> {
+                View panel = dark.getRootView().findViewWithTag("dialog-panel");
+                if (panel.getTranslationY() != 0 || panel.getAlpha() != 1)
+                    throw new AssertionError("Reduced motion must show the entire sheet immediately");
                 dark.performClick();
                 if (field(activity, "themeTransition") != null
                         || ((ReaderOptions) field(activity, "options")).number("theme", -1) != 0)

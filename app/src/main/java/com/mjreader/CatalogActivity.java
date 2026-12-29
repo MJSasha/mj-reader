@@ -341,7 +341,7 @@ public class CatalogActivity extends ComponentActivity {
     private void back() {
         if (downloads && !openedForDownloads) { switchTab(false); requestDiscovery(); return; }
         if (discovery && editions) {
-            rememberDiscoveryScroll(); editions = false; render(); requestDiscovery(); return;
+            rememberDiscoveryScroll(); editions = false; enterPage(); requestDiscovery(); return;
         }
         if (discovery && work != null) {
             rememberDiscoveryScroll(); cancelDiscovery(); work = null; workDetail = null;
@@ -349,15 +349,15 @@ public class CatalogActivity extends ComponentActivity {
                 fromBrowse = discovery = false;
                 if (entries.isEmpty() && !currentUrl.isEmpty()) { load(currentUrl, false); return; }
             }
-            render(); requestDiscovery(); return;
+            enterPage(); requestDiscovery(); return;
         }
         if (discovery && author != null) {
-            rememberDiscoveryScroll(); author = null; authorTab = true; render(); return;
+            rememberDiscoveryScroll(); author = null; authorTab = true; enterPage(); return;
         }
         if (!discovery && getIntent().getBooleanExtra(EXTRA_DISCOVERY, false) && history.isEmpty()) {
             ++generation; if (task != null) task.cancel(true);
             busy = loadingMore = false; pendingUrl = failedUrl = ""; discovery = true;
-            render(); requestDiscovery(); return;
+            enterPage(); requestDiscovery(); return;
         }
         if (busy) { cancel(); return; }
         if (loadingMore) { generation++; if (task != null) task.cancel(true); loadingMore = false; }
@@ -366,6 +366,11 @@ public class CatalogActivity extends ComponentActivity {
     }
     private void cancel() { generation++; if (task != null) task.cancel(true); loadingMore = false; busy = false; pendingUrl = ""; message = feedTitle; render(); }
     private String base() { String value = prefs.getString("catalog", "auto"); return value.equals("auto") ? Flibusta.mirrors(prefs).get(0) : value; }
+    // Explicit navigation only. Network responses, downloads and window changes stay still.
+    private void enterPage() {
+        render();
+        ReaderNavigation.enter(content);
+    }
     private void render() {
         resultColumns = usableWidth() >= 600 && getResources().getConfiguration().fontScale < 1.6f ? 2 : 1;
         discoveryScroll = null; recommendationScroll = null;
@@ -598,7 +603,7 @@ public class CatalogActivity extends ComponentActivity {
             search.select(hit);
         }
         work = search.selected.work; workDetail = null; detailY = 0;
-        render(); requestDiscovery();
+        enterPage(); requestDiscovery();
     }
     private void chooseTopic(OpenLibrary.Topic value) {
         cancelDiscovery();
@@ -619,13 +624,13 @@ public class CatalogActivity extends ComponentActivity {
     private void browse() {
         rememberQuery(); rememberDiscoveryScroll(); hideKeyboard(); cancelDiscovery();
         discovery = false; work = null; workDetail = null;
-        render();
+        enterPage();
     }
     private void chooseEdition() {
         rememberDiscoveryScroll();
         editions = true;
         recoverOnRefresh = true;
-        render();
+        enterPage();
         refreshJobs();
     }
     private void discoveryPage() {
@@ -1113,7 +1118,7 @@ public class CatalogActivity extends ComponentActivity {
         if (work != null) {
             cancelDiscovery(); work = null; workDetail = null; editions = false;
             if (fromBrowse) fromBrowse = discovery = false;
-            render(); requestDiscovery();
+            enterPage(); requestDiscovery();
         }
         if (input != null) input.post(this::focusSearch);
     }
@@ -1136,7 +1141,7 @@ public class CatalogActivity extends ComponentActivity {
         card.addView(control(tr("Показать книги", "Show books"), "", false, () -> {
             rememberDiscoveryScroll(); hideKeyboard();
             author = person; authorTab = false; positions.remove("author");
-            search.refine(person); render();
+            search.refine(person); enterPage();
         }), match());
         return card;
     }

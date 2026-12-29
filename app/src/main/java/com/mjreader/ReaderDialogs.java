@@ -273,7 +273,7 @@ final class ReaderDialogs {
                     overlay.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
                     overlay.addView(page, new FrameLayout.LayoutParams(-1, -2));
                     setContentView(overlay);
-                    if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    if (ReaderNavigation.touchMotion(page)) {
                         page.setAlpha(0); page.setTranslationY(dp(8));
                         page.animate().alpha(1).translationY(0).setDuration(160).setInterpolator(ReaderNavigation.EASE_OUT).start();
                     }
@@ -286,7 +286,7 @@ final class ReaderDialogs {
                     EditText input = firstInput(custom);
                     if (bottomSheet) {
                         configureSheet(window, page, -2, input == null);
-                        if (undimmed) animateSheet(page);
+                        animateSheet(page);
                     }
                     else if (backdrop != null) {
                         window.setLayout(-1, -1); window.setDimAmount(0); window.setWindowAnimations(0);
@@ -323,15 +323,17 @@ final class ReaderDialogs {
     }
     private int sheetOutline() { return (theme.outline() & 0x00ffffff) | 0x66000000; }
     void animateSheet(View panel) {
-        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        if (!ReaderNavigation.touchMotion(panel)) return;
+        panel.setAlpha(.82f);
         panel.setTranslationY(dp(32));
-        panel.animate().translationY(0).setDuration(200)
+        panel.animate().alpha(1).translationY(0).setDuration(200)
                 .setInterpolator(ReaderNavigation.EASE_OUT).start();
     }
     void configureSheet(Window window, View panel, int height, boolean edgeToEdge) {
         window.setLayout(context.getResources().getConfiguration().screenWidthDp >= 600 ? dp(560) : -1, height);
         window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        window.setWindowAnimations(0);
+        // The window can finish the exit without delaying dismissal or the chosen action.
+        window.setWindowAnimations(ReaderNavigation.touchMotion(panel) ? R.style.ReaderSheetMotion : 0);
         window.setNavigationBarColor(theme.surface());
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             if (edgeToEdge) {

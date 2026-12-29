@@ -218,9 +218,16 @@ final class ReaderNavigation {
         return shape;
     }
 
+    static boolean touchMotion(View content) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return false;
+        // Dialog panels and Compose-hosted pages can still be waiting for attachment.
+        if (!content.isAttachedToWindow() && content.getContext() instanceof android.app.Activity activity)
+            return activity.getWindow().getDecorView().isInTouchMode();
+        return content.isInTouchMode();
+    }
     /** Move only the incoming content. The heading, dock and window stay in place. */
     static void enter(View content) {
-        if (content == null || !content.isInTouchMode() || !ValueAnimator.areAnimatorsEnabled()) return;
+        if (content == null || !touchMotion(content)) return;
         content.animate().cancel();
         content.setTranslationY(dp(content.getContext(), 8));
         content.setAlpha(.82f);

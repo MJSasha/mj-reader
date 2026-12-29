@@ -127,6 +127,11 @@ The settings overview and individual sections retain their route and scroll posi
 through resize and recreation. The overview opened from a book keeps that book active.
 The scope switch copies the current reader options to the book override or removes
 the override to restore shared values. Global settings provide the Updates entry.
+The paragraph preview uses a short localized example and the same paragraph spans as
+the reader. Dragging updates a draft, and release saves to the active scope. The example
+and controls have separate scroll areas. Typography, layout, reading mode and RSVP
+changes update the affected views in place. A palette change rebuilds the themed views
+and restores scroll during layout, before drawing the first frame.
 
 ## Network and cancellation
 

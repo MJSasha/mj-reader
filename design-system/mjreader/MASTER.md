@@ -110,6 +110,8 @@ Compact chapter header; quick appearance behind the type icon. Footer has contex
 ## Navigation and page motion, 0.9.6
 
 - Follow MJWatch's short content entrance on explicit tab and settings-section changes, with an 8 dp offset and 220 ms settle in the library and settings. Keep the masthead, bottom dock and window stationary. Keyboard navigation, data refresh, resize and reduced motion skip the entrance.
+- Use the same content entrance for shelves, book settings, word mode and catalog detail pages. Bottom sheets rise 32 dp over 200 ms using the shared ease-out curve. Their window exit leaves action callbacks immediate.
+- Keep the two-paragraph preview above the controls, or beside them in short landscape windows. Preserve the slider position when the sample reflows or a number gains a digit. Text and control changes follow the user's input directly.
 - Top-level destinations share the same masthead minimum height and dock width. The dock hides while the keyboard is visible, and the scrolling viewport ends at the keyboard.
 - On two-page spreads, the central rule stays fixed as the text slides. When a slide is in progress, retain the latest page-turn request and apply it at the next page boundary. Keep visible reader panels outside the text viewport and keep header and progress height stable across page turns.
 

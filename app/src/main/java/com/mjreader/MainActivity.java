@@ -1165,12 +1165,14 @@ public class MainActivity extends Activity {
     }
     private void showShelf(String shelf) {
         if (libraryNotice != null) libraryNotice.dismiss();
+        boolean changed = !filter.equals(shelf) || shelf.equals("collection");
         homeSelected = shelf.equals("all");
         filter = shelf;
         libraryRow = 0;
         libraryBookIndex = -1;
         libraryOffset = 0;
         library();
+        if (changed) ReaderNavigation.enter(shelfViewport());
     }
     private TreeSet<String> collectionNames() {
         TreeSet<String> names = new TreeSet<>(prefs.getStringSet("collections", Collections.emptySet()));
@@ -1940,19 +1942,12 @@ public class MainActivity extends Activity {
         } else scrollScreen();
         readingFooter();
     }
-    @android.annotation.SuppressLint({"NewApi", "ClickableViewAccessibility"})
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     private void scrollScreen() {
         int version = renderVersion;
         textScroll = new ScrollView(this);
         body = label("", options.number("size", prefs.getInt("typeSize", 21)), options.ink());
-        body.setTypeface(options.typeface(this));
-        body.setLineSpacing(0, options.number("line", 150) / 100f);
-        body.setGravity(options.number("alignment", 0) == 2 ? Gravity.CENTER_HORIZONTAL : Gravity.START);
-        body.setJustificationMode(options.number("alignment", 0) == 1 ? android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD : android.graphics.text.LineBreaker.JUSTIFICATION_MODE_NONE);
-        body.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_HIGH_QUALITY);
-        body.setHyphenationFrequency(options.flag("hyphenation", true) ? android.text.Layout.HYPHENATION_FREQUENCY_FULL : android.text.Layout.HYPHENATION_FREQUENCY_NONE);
-        body.setTextLocales(new android.os.LocaleList(ReaderText.language(current.text())));
-        body.setIncludeFontPadding(false);
+        configureParagraphs(body, current.text());
         int margin = dp(options.number("margin", 8));
         body.setPadding(margin, dp(12), margin, dp(24));
         int[] window = ReaderText.window(current.text(), anchor);
@@ -2069,7 +2064,7 @@ public class MainActivity extends Activity {
             if (!reading.words.isEmpty()) {
                 space(navigation);
                 Button rsvp = ReaderNavigation.readingItem(this, options, getString(R.string.rsvp_action),
-                        "rsvp", () -> { focus = true; reader(); });
+                        "rsvp", this::startWordMode);
                 navigation.addView(rsvp, new LinearLayout.LayoutParams(dp(48), dp(48)));
             }
         }
@@ -2111,7 +2106,7 @@ public class MainActivity extends Activity {
         theme.setOnClickListener(view -> toggleReadingTheme(ThemeTransition.centerOnScreen(view)));
         actions.addView(theme, weight());
         if (!reading.words.isEmpty()) actions.addView(dockAction(tr("По слову", "One word"),
-                getString(R.string.rsvp_action), "rsvp", () -> { focus = true; reader(); }), weight());
+                getString(R.string.rsvp_action), "rsvp", this::startWordMode), weight());
         footer.addView(actions, matchWrap());
         LinearLayout.LayoutParams dock = new LinearLayout.LayoutParams(-1, -2);
         dock.topMargin = dp(8);
@@ -2750,8 +2745,9 @@ public class MainActivity extends Activity {
                 case 3 -> {
                     settingsY = 0;
                     settingsOverview();
+                    ReaderNavigation.enter(settingsScroll);
                 }
-                case 4 -> { focus = true; reader(); }
+                case 4 -> startWordMode();
             }
         }).show();
     }
@@ -2983,6 +2979,11 @@ public class MainActivity extends Activity {
         if (options.flag("longWords", true) && word.codePointCount(0, word.length()) > 9) delay *= options.number("longPause", 135) / 100.0;
         return (long) delay;
     }
+    private void startWordMode() {
+        focus = true;
+        reader();
+        ReaderNavigation.enter(root.findViewWithTag("word-mode-content"));
+    }
     private void focusScreen() {
         footer = null;
         var config = getResources().getConfiguration();
@@ -3009,6 +3010,7 @@ public class MainActivity extends Activity {
         root.addView(header, matchWrap());
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setTag("word-mode-content");
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout content = column();
         LinearLayout stage = sideBySide ? row() : content;
@@ -3287,7 +3289,7 @@ public class MainActivity extends Activity {
         settingsFromOverview = restoreSettings = fullscreen = false;
         shell();
         settingsHeader(current == null ? getString(R.string.settings) : tr("Настройки чтения", "Reading settings"));
-        LinearLayout page = settingsPage();
+        LinearLayout page = settingsPage(null);
         if (current != null) bookSettingsScope(page);
         LinearLayout reading = settingsGroup(page, tr("Чтение", "Reading"), "book");
         settingsLink(reading, SettingsSection.TEXT, "type",
@@ -3320,9 +3322,9 @@ public class MainActivity extends Activity {
         settingsOverviewY = settingsScroll.getScrollY();
         settingsY = 0;
         settings(section);
-        ReaderNavigation.enter(settingsScroll);
+        ReaderNavigation.enter(section == SettingsSection.LAYOUT ? (View) settingsScroll.getParent() : settingsScroll);
     }
-    private LinearLayout settingsPage() {
+    private LinearLayout settingsPage(TextView sample) {
         settingsScroll = new ScrollView(this);
         settingsScroll.setVerticalScrollBarEnabled(false);
         LinearLayout page = new LinearLayout(this) {
@@ -3334,13 +3336,39 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(0, dp(16), 0, dp(24));
         settingsScroll.addView(page, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        root.addView(settingsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (sample == null) {
+            root.addView(settingsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+            // Reflow the example inside a stable viewport so a line wrap never moves the slider.
+            var config = getResources().getConfiguration();
+            boolean wide = config.screenWidthDp >= 600 && config.screenHeightDp < 500;
+            LinearLayout layout = wide ? row() : column();
+            ScrollView preview = new ScrollView(this);
+            preview.addView(sample, new FrameLayout.LayoutParams(-1, -2));
+            View rule = new View(this);
+            rule.setBackgroundColor(options.surfaceHigh());
+            if (wide) {
+                layout.addView(preview, new LinearLayout.LayoutParams(0, -1, 1));
+                layout.addView(rule, new LinearLayout.LayoutParams(dp(1), -1));
+                space(layout);
+                layout.addView(settingsScroll, new LinearLayout.LayoutParams(0, -1, 1));
+            } else {
+                layout.addView(preview, new LinearLayout.LayoutParams(-1, dp(Math.min(184, config.screenHeightDp / 4))));
+                layout.addView(rule, new LinearLayout.LayoutParams(-1, dp(1)));
+                layout.addView(settingsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            }
+            root.addView(layout, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
         return page;
     }
     private void restoreSettingsScroll() {
         int y = settingsY;
-        ScrollView scroll = settingsScroll;
-        scroll.post(() -> scroll.scrollTo(0, y));
+        if (y > 0) settingsScroll.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                v.removeOnLayoutChangeListener(this);
+                v.scrollTo(0, y);
+            }
+        });
     }
     private MjSettingsViews.Link settingsAction(String icon, String title, String value, Runnable click) {
         return settingsAction(icon, title, value, "next", click);
@@ -3424,7 +3452,10 @@ public class MainActivity extends Activity {
     }
     private String[] themeNames() { return new String[]{tr("Тёмная", "Dark"), tr("Сумерки", "Dusk"), tr("Светлая", "Light"), tr("Сепия", "Sepia")}; }
     private String[] pagingModes() { return new String[]{tr("Прокрутка", "Scroll"), tr("Листание", "Pages")}; }
-    private void settings(boolean rsvp) { settings(rsvp ? SettingsSection.RSVP : SettingsSection.TEXT); }
+    private void settings(boolean rsvp) {
+        settings(rsvp ? SettingsSection.RSVP : SettingsSection.TEXT);
+        ReaderNavigation.enter(settingsScroll);
+    }
     private void settings(SettingsSection section) {
         pause();
         if (!settingsOpen && !restoreSettings) settingsY = 0;
@@ -3434,7 +3465,8 @@ public class MainActivity extends Activity {
         if (current == null) speed = options.number("speed", prefs.getInt("speed", 300));
         shell();
         settingsHeader(settingsTitle(section));
-        LinearLayout page = settingsPage();
+        TextView sample = section == SettingsSection.LAYOUT ? label("", options.number("size", prefs.getInt("typeSize", 21)), options.ink()) : null;
+        LinearLayout page = settingsPage(sample);
         if (current != null) {
             if (settingsFromOverview) {
                 LinearLayout scope = row();
@@ -3447,40 +3479,41 @@ public class MainActivity extends Activity {
         }
         switch (section) {
             case TEXT -> {
-                LinearLayout content = settingsCard(page);
-                choose(content, "type", tr("Шрифт", "Typeface"), new String[]{tr("С засечками", "Serif"), tr("Без засечек", "Sans serif"), tr("Моноширинный", "Monospace"), "Roboto"},
-                        options.fontIndex(), value -> { options.put("font", value); changedOptions(); });
-                gap(content, 12);
-                textSizeControl(content, null);
-                content = settingsGroup(page, tr("Интервалы и переносы", "Spacing & hyphenation"), "type");
+                LinearLayout fonts = settingsCard(page);
+                choose(fonts, "type", tr("Шрифт", "Typeface"), new String[]{tr("С засечками", "Serif"), tr("Без засечек", "Sans serif"), tr("Моноширинный", "Monospace"), "Roboto"},
+                        options.fontIndex(), value -> {
+                            options.put("font", value); persistOptions();
+                            TextView preview = fonts.findViewWithTag("text-size-preview");
+                            preview.setTypeface(options.typeface(this));
+                        });
+                gap(fonts, 12);
+                textSizeControl(fonts, null);
+                TextView preview = fonts.findViewWithTag("text-size-preview");
+                LinearLayout content = settingsGroup(page, tr("Интервалы и переносы", "Spacing & hyphenation"), "type");
                 range(content, tr("Межстрочный интервал, %", "Line height, %"), 110, 200, options.number("line", 150),
-                        value -> { options.put("line", value); changedOptions(); });
+                        value -> { options.put("line", value); persistOptions(); },
+                        value -> preview.setLineSpacing(0, value / 100f));
                 toggle(content, tr("Переносы слов", "Word hyphenation"), options.flag("hyphenation", true),
-                        value -> { options.put("hyphenation", value); changedOptions(); });
+                        value -> { options.put("hyphenation", value); persistOptions(); });
             }
-            case LAYOUT -> {
-                LinearLayout content = settingsCard(page);
-                range(content, tr("Поля", "Margins"), 0, 40, options.number("margin", 8),
-                        value -> { options.put("margin", value); changedOptions(); });
-                range(content, tr("Красная строка", "Paragraph indent"), 0, 48, options.number("indent", 20),
-                        value -> { options.put("indent", value); changedOptions(); });
-                range(content, tr("Интервал между абзацами", "Paragraph spacing"), 0, 32, options.number("paragraphGap", 8),
-                        value -> { options.put("paragraphGap", value); changedOptions(); });
-                choose(content, "sort", tr("Выравнивание", "Alignment"), new String[]{tr("По левому краю", "Start"), tr("По ширине", "Justified"), tr("По центру", "Centered")},
-                        options.number("alignment", 0), value -> { options.put("alignment", value); changedOptions(); });
-            }
+            case LAYOUT -> paragraphSettings(page, sample);
             case PAGING -> {
                 LinearLayout content = settingsCard(page);
-                boolean pages = options.flag("pages", false);
+                LinearLayout edgeControl = column();
+                Runnable updateEdge = () -> {
+                    edgeControl.removeAllViews();
+                    if (!options.flag("pages", false)) return;
+                    settingsDivider(edgeControl);
+                    toggle(edgeControl, tr("Листать касанием края", "Tap page edges to turn"), options.flag("edgeTurns", true),
+                            value -> { options.put("edgeTurns", value); persistOptions(); });
+                };
                 choose(content, "page", tr("Режим чтения", "Reading mode"), pagingModes(),
-                        pages ? 1 : 0,
-                        value -> { options.put("pages", value == 1); changedOptions(); });
+                        options.flag("pages", false) ? 1 : 0,
+                        value -> { options.put("pages", value == 1); persistOptions(); updateEdge.run(); });
                 toggle(content, tr("Листать кнопками громкости", "Turn pages with volume keys"), options.flag("volumePages", false),
                         value -> { options.put("volumePages", value); persistOptions(); });
-                if (pages) {
-                    toggle(content, tr("Листать касанием края", "Tap page edges to turn"), options.flag("edgeTurns", true),
-                            value -> { options.put("edgeTurns", value); persistOptions(); });
-                }
+                content.addView(edgeControl, matchWrap());
+                updateEdge.run();
             }
             case DISPLAY -> {
                 LinearLayout content = settingsCard(page);
@@ -3507,10 +3540,58 @@ public class MainActivity extends Activity {
         }
         restoreSettingsScroll();
     }
+    @android.annotation.SuppressLint("NewApi") // LineBreaker constants are inlined on Android 8.
+    private void configureParagraphs(TextView text, String excerpt) {
+        text.setTypeface(options.typeface(this));
+        text.setLineSpacing(0, options.number("line", 150) / 100f);
+        text.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_HIGH_QUALITY);
+        text.setHyphenationFrequency(options.flag("hyphenation", true) ? Layout.HYPHENATION_FREQUENCY_FULL : Layout.HYPHENATION_FREQUENCY_NONE);
+        text.setTextLocale(ReaderText.language(excerpt));
+        text.setIncludeFontPadding(false);
+        alignParagraphs(text, options.number("alignment", 0));
+    }
+    @android.annotation.SuppressLint("NewApi")
+    private void alignParagraphs(TextView text, int alignment) {
+        text.setGravity(alignment == 2 ? Gravity.CENTER_HORIZONTAL : Gravity.START);
+        text.setJustificationMode(alignment == 1 ? android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+                : android.graphics.text.LineBreaker.JUSTIFICATION_MODE_NONE);
+    }
+    private void paragraphSettings(LinearLayout page, TextView sample) {
+        // Keep the paragraph break in view even when the system enlarges the type.
+        String excerpt = sample.getTextSize() > dp(26)
+                ? tr("Стемнело.\n\nВзошла луна.", "Night fell.\n\nThe moon rose.")
+                : tr("За окном станции медленно плыла ночная Земля.\n\nЛида следила за огоньком, пока он не скрылся из виду.",
+                        "The station turned slowly above the sleeping city.\n\nMaya followed one light until it slipped out of sight.");
+        Books.Book example = new Books.Book("", "", "", excerpt);
+        ReaderOptions draft = new ReaderOptions(options.values.toString());
+        sample.setTag("paragraph-preview");
+        configureParagraphs(sample, excerpt);
+        Runnable refresh = () -> {
+            int margin = dp(draft.number("margin", 8));
+            sample.setPadding(margin, dp(12), margin, dp(12));
+            sample.setText(ReaderText.style(this, example, draft, 0, excerpt.length()));
+        };
+        refresh.run();
+        LinearLayout content = settingsCard(page);
+        paragraphRange(content, tr("Поля", "Margins"), "margin", 40, 8, draft, refresh);
+        paragraphRange(content, tr("Красная строка", "Paragraph indent"), "indent", 48, 20, draft, refresh);
+        paragraphRange(content, tr("Интервал между абзацами", "Paragraph spacing"), "paragraphGap", 32, 8, draft, refresh);
+        choose(content, "sort", tr("Выравнивание", "Alignment"), new String[]{tr("По левому краю", "Start"), tr("По ширине", "Justified"), tr("По центру", "Centered")},
+                options.number("alignment", 0), value -> {
+                    alignParagraphs(sample, value);
+                    options.put("alignment", value); persistOptions();
+                });
+    }
+    private void paragraphRange(LinearLayout parent, String title, String key, int max, int defaultValue,
+                                ReaderOptions draft, Runnable refresh) {
+        range(parent, title, 0, max, options.number(key, defaultValue),
+                value -> { options.put(key, value); persistOptions(); },
+                value -> { draft.put(key, value); refresh.run(); });
+    }
     private void rsvpSettings(LinearLayout page) {
         LinearLayout content = settingsCard(page);
         range(content, getString(R.string.speed), 100, 900, speed,
-                value -> { speed = value; options.put("speed", value); changedOptions(); });
+                value -> { speed = value; options.put("speed", value); persistOptions(); });
         content = settingsGroup(page, tr("Паузы и запуск", "Pauses & startup"), "clock");
         toggle(content, tr("Обратный отсчёт", "Start countdown"), options.flag("countdown", true),
                 value -> { options.put("countdown", value); persistOptions(); });
@@ -3525,18 +3606,20 @@ public class MainActivity extends Activity {
         range(content, tr("Длительность длинных слов, %", "Long-word duration, %"), 100, 250, options.number("longPause", 135),
                 value -> { options.put("longPause", value); persistOptions(); });
         content = settingsGroup(page, tr("Отображение слова", "Word display"), "type");
-        if (reading != null && !reading.words.isEmpty() && getResources().getConfiguration().screenHeightDp >= 500) {
-            FocusView preview = new FocusView();
+        FocusView preview = reading != null && !reading.words.isEmpty() && getResources().getConfiguration().screenHeightDp >= 500
+                ? new FocusView() : null;
+        if (preview != null) {
             preview.setContentDescription(tr("Предпросмотр: ", "Preview: ") + reading.words.get(position));
             content.addView(preview, new LinearLayout.LayoutParams(-1, dp(110)));
             gap(content, 8);
         }
         range(content, tr("Размер слова", "Word size"), 24, 64, options.number("rsvpSize", DEFAULT_WORD_SIZE),
-                value -> { options.put("rsvpSize", value); changedOptions(); });
+                value -> { options.put("rsvpSize", value); persistOptions(); },
+                value -> { if (preview != null) { preview.previewSize = value; preview.invalidate(); } });
         choose(content, "palette", tr("Цвет опорной буквы", "Anchor letter color"), new String[]{tr("Акцент темы", "Theme accent"), tr("Коралловый", "Coral"), tr("Голубой", "Blue")},
-                options.number("pivotColor", 0), value -> { options.put("pivotColor", value); changedOptions(); });
+                options.number("pivotColor", 0), value -> { options.put("pivotColor", value); persistOptions(); if (preview != null) preview.invalidate(); });
         toggle(content, tr("Направляющие", "Guides"), options.flag("guides", true),
-                value -> { options.put("guides", value); changedOptions(); });
+                value -> { options.put("guides", value); persistOptions(); if (preview != null) preview.invalidate(); });
     }
     private class FocusView extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -3811,6 +3894,8 @@ public class MainActivity extends Activity {
         TextView amount = label(String.valueOf(value), 14, options.accent());
         amount.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         amount.setPadding(dp(10), dp(6), dp(10), dp(6));
+        amount.setMinWidth(dp(20) + (int) Math.ceil(amount.getPaint().measureText(String.valueOf(max))));
+        amount.setGravity(Gravity.CENTER);
         amount.setBackground(shape(options.background(), 10));
         heading.addView(amount);
         parent.addView(heading);
@@ -3820,9 +3905,8 @@ public class MainActivity extends Activity {
         tintSeekBar(bar);
         bar.setMax(max - min); bar.setProgress(Math.max(0, Math.min(max - min, value - min)));
         bar.setContentDescription(title);
-        IntConsumer apply = number -> { amount.setText(String.valueOf(number)); change.accept(number); };
         Button decrease = button("−", false, () -> {
-            int next = Math.max(0, bar.getProgress() - 1); bar.setProgress(next); apply.accept(min + next);
+            int next = Math.max(0, bar.getProgress() - 1); bar.setProgress(next); change.accept(min + next);
         });
         decrease.setContentDescription(tr("Уменьшить ", "Decrease ") + title);
         controls.addView(decrease, new LinearLayout.LayoutParams(dp(48), -2));
@@ -3830,19 +3914,20 @@ public class MainActivity extends Activity {
         controls.addView(bar, new LinearLayout.LayoutParams(0, dp(48), 1));
         space(controls);
         Button increase = button("+", false, () -> {
-            int next = Math.min(bar.getMax(), bar.getProgress() + 1); bar.setProgress(next); apply.accept(min + next);
+            int next = Math.min(bar.getMax(), bar.getProgress() + 1); bar.setProgress(next); change.accept(min + next);
         });
         increase.setContentDescription(tr("Увеличить ", "Increase ") + title);
         controls.addView(increase, new LinearLayout.LayoutParams(dp(48), -2));
         // Apply on release to keep dragging responsive while the reading text reflows.
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean tracking;
             public void onProgressChanged(SeekBar seek, int number, boolean user) {
                 amount.setText(String.valueOf(number + min));
                 preview.accept(number + min);
-                if (user && !seek.isPressed()) apply.accept(number + min);
+                if (user && !tracking) change.accept(number + min);
             }
-            public void onStartTrackingTouch(SeekBar seek) {}
-            public void onStopTrackingTouch(SeekBar seek) { apply.accept(seek.getProgress() + min); }
+            public void onStartTrackingTouch(SeekBar seek) { tracking = true; }
+            public void onStopTrackingTouch(SeekBar seek) { tracking = false; change.accept(seek.getProgress() + min); }
         });
         parent.addView(controls); gap(parent, 16);
         return bar;

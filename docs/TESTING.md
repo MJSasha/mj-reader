@@ -110,6 +110,13 @@ Sepia from the menu and footer, back to Dark from the footer, and to Light in se
 `IllustrationCheck` checks the drawn pixels of monochrome strokes, anti-aliased edges,
 mixed-color diagrams, opaque images and light artwork across all four themes.
 
+In the motion suite, the reading menu opens Settings in Sepia. The paragraph example
+must react before the finger leaves the slider. Stepping the indent and spacing and
+choosing centered alignment must preserve the control view, its position and scroll.
+At font scale 2, the example and margin slider stay visible in portrait and short
+landscape. The suite also checks the entrance and settled state of an ordinary dimmed
+sheet and the immediate state with animations disabled.
+
 ## Manual and optional checks
 
 - Light and dark independently; also Dusk and Sepia when changing color tokens.
