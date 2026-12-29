@@ -239,7 +239,7 @@ final class ReaderPages extends View {
     @android.annotation.SuppressLint("NewApi") // LineBreaker constants are inlined; APIs exist on 26.
     private StaticLayout buildLayout(int from, int to, int width, int height, TextPaint textPaint) {
         SpannableString text = style.apply(from, to);
-        ReaderText.illustrate(book, text, from, width, height);
+        ReaderText.illustrate(book, text, from, width, Math.max(1, height - dp(8)), options.illustrationInk());
         return StaticLayout.Builder.obtain(text, 0, text.length(), new TextPaint(textPaint), width)
                 .setAlignment(options.number("alignment", 0) == 2 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL)
                 .setLineSpacing(0, options.number("line", 150) / 100f).setIncludePad(false)

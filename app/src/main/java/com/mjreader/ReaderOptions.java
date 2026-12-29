@@ -48,6 +48,7 @@ final class ReaderOptions {
         };
     }
     int ink() { return switch (number("theme", 0)) { case 1 -> 0xFFF3EEF7; case 2 -> 0xFF231E28; case 3 -> 0xFF20251F; default -> 0xFFF5F1F8; }; }
+    int illustrationInk() { return light() ? Color.TRANSPARENT : ink(); }
     int muted() { return switch (number("theme", 0)) { case 1 -> 0xFFC3B8D2; case 2 -> 0xFF574C60; case 3 -> 0xFF4D584E; default -> 0xFFC7BCD9; }; }
     static int brand(boolean light) { return light ? 0xFF64348A : 0xFFCDA5FF; }
     int brand() { return brand(light()); }

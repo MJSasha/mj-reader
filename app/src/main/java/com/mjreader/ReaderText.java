@@ -1,7 +1,7 @@
 package com.mjreader;
 
 import android.content.Context;
-import android.graphics.Typeface;
+import android.graphics.*;
 import android.text.*;
 import android.text.style.*;
 import java.util.*;
@@ -44,7 +44,16 @@ final class ReaderText {
         }
         // EPUB paragraphs commonly contain a blank line. Give it a deliberate gap rather than a full text line.
         int paragraphGap = Math.round(options.number("paragraphGap", 8) * density);
+        int pictureGap = Math.round(8 * density);
+        float lineSpacing = options.number("line", 150) / 100f;
         text.setSpan((LineHeightSpan) (value, start, end, spanstartv, v, fm) -> {
+            if (end < value.length() && end == start + 2 && value.charAt(start) == '\uFFFC'
+                    && value.charAt(start + 1) == '\n' && -fm.ascent > pictureGap) {
+                // Android multiplies the line height after this callback. Keep the image baseline
+                // and compensate only for the space below a standalone picture.
+                fm.descent = fm.ascent + Math.round((pictureGap - fm.ascent) / lineSpacing);
+                return;
+            }
             boolean blank = end > start;
             for (int i = start; i < end; i++) if (!Character.isWhitespace(value.charAt(i))) { blank = false; break; }
             if (blank) { fm.ascent = -paragraphGap; fm.top = -paragraphGap; fm.descent = 0; fm.bottom = 0; }
@@ -61,8 +70,8 @@ final class ReaderText {
     static int noteHit(Books.Book book, Layout layout, int source, int from, int to, float x, float y, float density) {
         if (layout == null) return -1;
         int best = -1; float distance = Float.MAX_VALUE;
-        android.graphics.Path path = new android.graphics.Path();
-        android.graphics.RectF bounds = new android.graphics.RectF();
+        Path path = new Path();
+        RectF bounds = new RectF();
         for (Books.Note note : book.notes()) {
             int start = Math.max(from, note.start()) - source, end = Math.min(to, note.end()) - source;
             if (start < 0 || end <= start || end > layout.getText().length()) continue;
@@ -91,13 +100,13 @@ final class ReaderText {
     }
 
     /** Sizing uses image headers only; pixels are decoded for visible pages on the worker. */
-    static void illustrate(Books.Book book, SpannableString text, int from, int width, int height) {
+    static void illustrate(Books.Book book, SpannableString text, int from, int width, int height, int nightInk) {
         Map<Integer, Books.Illustration> images = new HashMap<>();
         for (Books.Illustration image : book.illustrations())
             if (image.offset() >= from && image.offset() < from + text.length()) images.put(image.offset() - from, image);
         for (int i = 0; i < text.length(); i++) {
             if (text.charAt(i) != '\uFFFC') continue;
-            text.setSpan(new Picture(images.get(i), width, height), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            text.setSpan(new Picture(images.get(i), width, height, nightInk), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
     }
     static void loadPictures(Spanned text, int from, int to) {
@@ -110,40 +119,81 @@ final class ReaderText {
     static final class Picture extends ReplacementSpan {
         final Books.Illustration image;
         final int width, height;
-        volatile android.graphics.Bitmap bitmap;
-        private final android.graphics.Paint imagePaint = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
-        private final android.graphics.RectF destination = new android.graphics.RectF();
-        Picture(Books.Illustration image, int maxWidth, int maxHeight) {
+        volatile Bitmap bitmap;
+        private final int nightInk, sampleSize;
+        private final Paint imagePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final RectF destination = new RectF();
+        private Paint paper;
+        private boolean colorsChecked;
+        Picture(Books.Illustration image, int maxWidth, int maxHeight, int nightInk) {
             this.image = image;
-            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+            this.nightInk = nightInk;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
-            if (image != null) android.graphics.BitmapFactory.decodeByteArray(image.bytes(), 0, image.bytes().length, bounds);
+            if (image != null) BitmapFactory.decodeByteArray(image.bytes(), 0, image.bytes().length, bounds);
             float ratio = bounds.outWidth > 0 && bounds.outHeight > 0 ? Math.min(1f,
-                    Math.min(maxWidth / (float) bounds.outWidth, Math.max(1, maxHeight - 64) / (float) bounds.outHeight)) : 0;
-            width = Math.round(Math.max(0, bounds.outWidth) * ratio);
-            height = Math.round(Math.max(0, bounds.outHeight) * ratio);
+                    Math.min(maxWidth / (float) bounds.outWidth, maxHeight / (float) bounds.outHeight)) : 0;
+            width = ratio > 0 ? Math.max(1, Math.round(bounds.outWidth * ratio)) : 0;
+            height = ratio > 0 ? Math.max(1, Math.round(bounds.outHeight * ratio)) : 0;
+            int sample = 1;
+            while (bounds.outWidth / sample > Math.min(width * 2, 1536)
+                    || bounds.outHeight / sample > Math.min(height * 2, 1536)) sample *= 2;
+            sampleSize = sample;
         }
         void load() {
             if (bitmap != null || image == null || width == 0 || height == 0) return;
-            android.graphics.BitmapFactory.Options decode = new android.graphics.BitmapFactory.Options();
-            decode.inJustDecodeBounds = true;
+            BitmapFactory.Options decode = new BitmapFactory.Options();
+            decode.inSampleSize = sampleSize;
             byte[] bytes = image.bytes();
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decode);
-            decode.inSampleSize = 1;
-            while (decode.outWidth / decode.inSampleSize > Math.min(width * 2, 1536)
-                    || decode.outHeight / decode.inSampleSize > Math.min(height * 2, 1536)) decode.inSampleSize *= 2;
-            decode.inJustDecodeBounds = false;
-            bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decode);
+            Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decode);
+            if (decoded != null && !colorsChecked) {
+                if (nightInk != Color.TRANSPARENT && decoded.hasAlpha()) adaptToDarkPage(decoded);
+                colorsChecked = true;
+            }
+            bitmap = decoded;
         }
-        @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end, android.graphics.Paint.FontMetricsInt fm) {
+        // Inspect only a visible, sampled bitmap on the worker. An alpha channel alone does
+        // not imply transparency (many opaque PNGs have one). Keep the original pixels.
+        private void adaptToDarkPage(Bitmap decoded) {
+            int[] row = new int[decoded.getWidth()];
+            boolean transparent = false, dark = false, inkOnly = true;
+            for (int y = 0; y < decoded.getHeight(); y++) {
+                decoded.getPixels(row, 0, row.length, 0, y, row.length, 1);
+                for (int pixel : row) {
+                    int alpha = Color.alpha(pixel);
+                    if (alpha < 32) { transparent = true; continue; }
+                    int r = Color.red(pixel), g = Color.green(pixel), b = Color.blue(pixel);
+                    if (r * 3 + g * 6 + b < 1200) dark = true;
+                    int peak = Math.max(r, Math.max(g, b));
+                    if (peak > 96 || peak - Math.min(r, Math.min(g, b)) > 12) inkOnly = false;
+                }
+                if (transparent && dark && !inkOnly) break;
+            }
+            if (!transparent || !dark) return;
+            if (inkOnly) {
+                // Map black strokes to the reader's ink, preserving shading and edge alpha.
+                imagePaint.setColorFilter(new ColorMatrixColorFilter(new float[]{
+                        -1, 0, 0, 0, Color.red(nightInk),
+                        0, -1, 0, 0, Color.green(nightInk),
+                        0, 0, -1, 0, Color.blue(nightInk),
+                        0, 0, 0, 1, 0}));
+            } else {
+                // Keep colored artwork intact and give its dark details a light ground.
+                paper = new Paint();
+                paper.setColor(nightInk);
+                paper.setAlpha(210);
+            }
+        }
+        @Override public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
             if (fm != null && height > 0) { fm.ascent = -height; fm.top = -height; fm.descent = 0; fm.bottom = 0; }
             return width;
         }
-        @Override public void draw(android.graphics.Canvas canvas, CharSequence text, int start, int end,
-                                   float x, int top, int y, int bottom, android.graphics.Paint paint) {
-            android.graphics.Bitmap ready = bitmap;
+        @Override public void draw(Canvas canvas, CharSequence text, int start, int end,
+                                   float x, int top, int y, int bottom, Paint paint) {
+            Bitmap ready = bitmap;
             if (ready != null) {
                 destination.set(x, y - height, x + width, y);
+                if (paper != null) canvas.drawRect(destination, paper);
                 canvas.drawBitmap(ready, null, destination, imagePaint);
             }
         }

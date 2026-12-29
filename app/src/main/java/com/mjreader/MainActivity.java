@@ -1957,13 +1957,14 @@ public class MainActivity extends Activity {
         body.setPadding(margin, dp(12), margin, dp(24));
         int[] window = ReaderText.window(current.text(), anchor);
         textStart = window[0]; textEnd = window[1];
-        applyReadingText();
         textScroll.addView(body);
         root.addView(textScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         textScroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (version != renderVersion) return;
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)
                 rebaseReadingPace(!restoring && controlsAnimation == null);
+            // Fit the measured column, including the user's margins and the tablet width limit.
+            if (right - left != oldRight - oldLeft && right > left) applyReadingText();
             if (fullscreen && controlsAnimation == null && !restoring) loadVisiblePictures();
         });
         body.setOnClickListener(v -> { if (version == renderVersion) setFullscreen(!fullscreen, v.isInTouchMode()); });
@@ -2105,7 +2106,7 @@ public class MainActivity extends Activity {
         actions.setTag("reader-panel-actions");
         actions.addView(dockAction(tr("Главы", "Chapters"), tr("Оглавление", "Contents"), "list", this::contents), weight());
         actions.addView(dockAction(tr("Закладка", "Bookmark"), tr("Добавить закладку", "Add bookmark"), "bookmark", this::addBookmark), weight());
-        Button theme = dockAction(tr("Тема", "Theme"), tr("Тема чтения", "Reading theme"), "sun", () -> {});
+        Button theme = dockAction(tr("Тема", "Theme"), readingThemeAction(), "sun", () -> {});
         theme.setTag("theme-control");
         theme.setOnClickListener(view -> toggleReadingTheme(ThemeTransition.centerOnScreen(view)));
         actions.addView(theme, weight());
@@ -2138,7 +2139,11 @@ public class MainActivity extends Activity {
                 .setPositiveButton(tr("Перейти", "Go to"), (d, which) ->
                         jump((int) ((current.text().length() - 1L) * selected[0] / 100))).show();
     }
-    private void toggleReadingTheme(PointF origin) { changeTheme(options.light() ? 0 : 2, origin); }
+    private String readingThemeAction() {
+        return options.light() ? tr("Включить тёмную тему", "Switch to dark theme")
+                : tr("Включить сепию", "Switch to sepia");
+    }
+    private void toggleReadingTheme(PointF origin) { changeTheme(options.light() ? 0 : 3, origin); }
     private void changeTheme(int value, PointF origin) {
         if (options.number("theme", 0) == value) return;
         stopThemeTransition();
@@ -2177,10 +2182,11 @@ public class MainActivity extends Activity {
         Books.Book book = current;
         ReaderOptions appearance = options;
         SpannableString styled = styledText(book, appearance, from, to, bookmarkData());
-        int width = Math.max(dp(48), getResources().getDisplayMetrics().widthPixels - dp(64));
-        int height = Math.max(dp(48), getResources().getDisplayMetrics().heightPixels / 2);
+        int width = Math.max(1, textScroll.getWidth() - body.getPaddingLeft() - body.getPaddingRight());
+        int height = Math.max(1, textScroll.getHeight() - body.getPaddingTop() - body.getPaddingBottom());
+        int illustrationInk = appearance.illustrationInk();
         worker.execute(() -> {
-            ReaderText.illustrate(book, styled, from, width, height);
+            ReaderText.illustrate(book, styled, from, width, height, illustrationInk);
             runOnUiThread(() -> {
                 if (version != renderVersion || from != textStart || to != textEnd || body == null) return;
                 restoring = true;
@@ -2732,10 +2738,8 @@ public class MainActivity extends Activity {
     }
     private void readerMenu() {
         pause();
-        String theme = options.light() ? tr("Включить тёмную тему", "Switch to dark theme")
-                : tr("Включить светлую тему", "Switch to light theme");
         List<String> items = new ArrayList<>(List.of(tr("Поиск в книге", "Search book"), tr("Закладки и цитаты", "Bookmarks & quotes"),
-                theme, tr("Настройки чтения", "Reading settings")));
+                readingThemeAction(), tr("Настройки чтения", "Reading settings")));
         if (!focus && !reading.words.isEmpty() && getResources().getConfiguration().screenHeightDp < 400)
             items.add(getString(R.string.rsvp_action));
         dialogs().setTitle(tr("Чтение", "Reading")).setItemsWithOrigin(items.toArray(new String[0]), -1, (index, origin) -> {

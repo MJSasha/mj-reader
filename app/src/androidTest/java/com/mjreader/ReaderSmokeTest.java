@@ -2669,6 +2669,7 @@ public class ReaderSmokeTest extends Instrumentation {
         throw new AssertionError("Swipe did not settle on " + tab);
     }
     private void pagesCheck() throws Exception {
+        IllustrationCheck.run();
         Context context = getTargetContext();
         var prefs = context.getSharedPreferences("reader", 0);
         String oldOptions = prefs.getString("options", "{}");
@@ -2683,9 +2684,18 @@ public class ReaderSmokeTest extends Instrumentation {
                 entry(zip, "OPS/chapter.xhtml", "<html><body><h1><img src='art.png' alt='The observatory'/></h1><p>" +
                         "Maya opened the observatory. Stars filled the window. ".repeat(240) + "</p><p><img src='art.png' alt='The stars'/></p><p>The last page.</p></body></html>");
                 android.graphics.Bitmap art = android.graphics.Bitmap.createBitmap(600, 240, android.graphics.Bitmap.Config.ARGB_8888);
-                android.graphics.Canvas canvas = new android.graphics.Canvas(art); canvas.drawColor(0xff18334b);
-                android.graphics.Paint paint = new android.graphics.Paint(); paint.setColor(0xffcda5ff);
-                canvas.drawCircle(300, 120, 80, paint);
+                // Black ink on a transparent PNG, as in printed chapter ornaments.
+                android.graphics.Canvas canvas = new android.graphics.Canvas(art);
+                android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(5);
+                canvas.drawCircle(300, 120, 82, paint);
+                canvas.rotate(-18, 300, 120);
+                canvas.drawOval(122, 88, 478, 152, paint);
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                canvas.drawCircle(140, 134, 12, paint);
+                canvas.drawCircle(426, 59, 5, paint);
+                canvas.drawCircle(206, 22, 4, paint);
                 zip.putNextEntry(new ZipEntry("OPS/art.png")); art.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry(); art.recycle();
             }
             book = checkImport(store, "illustrated-orbit.epub", buffer.toByteArray(), "Maya opened");
@@ -2713,6 +2723,9 @@ public class ReaderSmokeTest extends Instrumentation {
             android.text.Spanned first = (android.text.Spanned) pages.visiblePages().get(0).layout().getText();
             ReaderText.Picture[] pictures = first.getSpans(0, pages.visiblePages().get(0).end(), ReaderText.Picture.class);
             if (pictures.length == 0 || pictures[0].bitmap == null) throw new AssertionError("Visible illustration not decoded");
+            int gap = pages.visiblePages().get(0).layout().getLineBottom(0) - pictures[0].height;
+            if (gap < 0 || gap > 10 * context.getResources().getDisplayMetrics().density)
+                throw new AssertionError("Image cropped or text spacing applied to the picture: " + gap);
             capture("pages-illustration-dark");
             if (motionOnly) checkThemeTransition(opened, pages.start());
             checkRotationLock(opened, fixture, prefs);
@@ -2910,15 +2923,16 @@ public class ReaderSmokeTest extends Instrumentation {
         ThemeTransition[] wipe = {null};
         runOnMainSync(() -> decor.findViewWithTag("reader-menu").performClick());
         View menuChoice = awaitFocusedControl("dialog-item-2");
-        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, menuChoice, 2));
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, menuChoice, 3));
         if (awaitPages(activity).start() != anchor) throw new AssertionError("Theme menu moved the page anchor");
         awaitThemeWipe(activity, wipe[0]);
+        capture("pages-illustration-sepia");
 
         runOnMainSync(() -> invoke(activity, "settingsOverview"));
         click(activity, "Theme & screen");
         runOnMainSync(() -> decor.findViewWithTag("theme-control").performClick());
-        View sepia = awaitFocusedControl("dialog-item-3");
-        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, sepia, 3));
+        View light = awaitFocusedControl("dialog-item-2");
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, light, 2));
         awaitThemeWipe(activity, wipe[0]);
         shell("settings put global animator_duration_scale 0");
         try {
@@ -2944,13 +2958,21 @@ public class ReaderSmokeTest extends Instrumentation {
             invoke(activity, "reader");
         });
         View footerTheme = awaitFocusedControl("theme-control");
-        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, footerTheme, 2));
+        if (!"Switch to sepia".contentEquals(footerTheme.getContentDescription()))
+            throw new AssertionError("Theme shortcut must announce sepia");
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, footerTheme, 3));
         awaitThemeWipe(activity, wipe[0]);
         if ((int) field(activity, "anchor") != anchor) throw new AssertionError("Theme button moved the scroll anchor");
+        View backToDark = awaitFocusedControl("theme-control");
+        if (!"Switch to dark theme".contentEquals(backToDark.getContentDescription()))
+            throw new AssertionError("Theme shortcut must announce dark");
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, backToDark, 0));
+        awaitThemeWipe(activity, wipe[0]);
+        if ((int) field(activity, "anchor") != anchor) throw new AssertionError("Restoring dark moved the scroll anchor");
+        capture("scroll-illustration-dark");
         runOnMainSync(() -> {
             ReaderOptions options = (ReaderOptions) field(activity, "options");
             options.put("pages", true);
-            options.put("theme", 0);
             invoke(activity, "changedOptions");
         });
         awaitPages(activity);

@@ -56,7 +56,7 @@ final class ReaderIcon extends Drawable {
             case "Типографика", "Typography", "Отображение слова", "Word display" -> "type";
             case "Страница", "Page layout" -> "page";
             case "Экран", "Включить тёмную тему", "Switch to dark theme",
-                    "Включить светлую тему", "Switch to light theme" -> "sun";
+                    "Включить сепию", "Switch to sepia" -> "sun";
             case "Темп и паузы", "Pace & pauses", "RSVP" -> "speed";
             case "Оглавление", "Contents" -> "list";
             case "Поиск в книге", "Search book" -> "search";

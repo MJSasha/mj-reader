@@ -104,6 +104,11 @@ sent through Android after entering touch mode. Intermediate frames must keep th
 viewport’s measured height. The suite also checks theme changes from the reader footer,
 reader menu and Theme & screen, including immediate changes with Android animations
 disabled and preservation of the page offset.
+The illustrated EPUB uses transparent black line art. Check its spacing in Pages and
+compare the dark Scroll and Pages captures with Sepia. The motion suite switches to
+Sepia from the menu and footer, back to Dark from the footer, and to Light in settings.
+`IllustrationCheck` checks the drawn pixels of monochrome strokes, anti-aliased edges,
+mixed-color diagrams, opaque images and light artwork across all four themes.
 
 ## Manual and optional checks
 
