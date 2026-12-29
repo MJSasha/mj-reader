@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
@@ -93,7 +94,7 @@ final class SettingsMenu {
         return switch (section) {
             case TEXT -> tr("Шрифт и интервалы", "Font & size");
             case LAYOUT -> tr("Поля и абзацы", "Margins & paragraphs");
-            case PAGING -> tr("Режим чтения", "Reading controls");
+            case PAGING -> tr("Режим чтения", "Reading mode");
             case DISPLAY -> tr("Тема и экран", "Theme & screen");
             case RSVP -> tr("По одному слову", "One word at a time");
             case PAUSES -> tr("Паузы и запуск", "Pauses & startup");
@@ -172,12 +173,19 @@ final class SettingsMenu {
     MjSettingsViews.Link link(Section section, String icon, boolean selected) {
         GradientDrawable normal = new GradientDrawable();
         normal.setCornerRadius(dp(MjSettingsDimensions.LINK_RADIUS_DP));
-        normal.setColor(selected ? options.selection() : Color.TRANSPARENT);
+        normal.setColor(selected ? options.settingsSelection() : Color.TRANSPARENT);
         var row = new MjSettingsViews.Link(context, title(section), summary(section),
-                new ReaderIcon(context, icon, options.accent()), new ReaderIcon(context, "next", options.muted()),
+                new ReaderIcon(context, icon, options.accent()),
+                new InsetDrawable(new ReaderIcon(context, "next", options.muted()), dp(2)),
                 selected ? options.accent() : options.ink(), options.muted(),
                 options.tonalFeedback(normal, context.getResources().getDisplayMetrics().density),
                 v -> open.accept(section));
+        if (section != Section.PAUSES) {
+            // Keep the 24 dp leading icon and 20 dp chevron aligned across both panes.
+            row.setMinimumHeight(dp(62));
+            row.setPaddingRelative(dp(16), dp(8), dp(14), dp(8));
+            ((LinearLayout.LayoutParams) row.getChildAt(0).getLayoutParams()).setMarginEnd(dp(14));
+        }
         row.setTag(section == Section.UPDATES ? "updates-entry" : section);
         row.setSelected(selected);
         links.put(section, row);
@@ -188,20 +196,29 @@ final class SettingsMenu {
         if (group.getChildCount() > 0) {
             MjSettingsViews.addDivider(group, options.outline());
             View line = group.getChildAt(group.getChildCount() - 1);
-            ((LinearLayout.LayoutParams) line.getLayoutParams()).setMarginStart(dp(40));
+            var divider = (LinearLayout.LayoutParams) line.getLayoutParams();
+            divider.setMarginStart(dp(54));
+            divider.setMarginEnd(dp(16));
         }
         group.addView(link(section, icon, selected == section), new LinearLayout.LayoutParams(-1, -2));
     }
 
+    private LinearLayout menuGroup(LinearLayout page, String title) {
+        LinearLayout card = group(page, title);
+        card.setPadding(0, 0, 0, 0);
+        ((GradientDrawable) card.getBackground()).setCornerRadius(dp(MjSettingsDimensions.LINK_RADIUS_DP));
+        return card;
+    }
+
     void populate(LinearLayout page, boolean app, Section selected) {
-        LinearLayout reading = group(page, tr("Чтение", "Reading"));
+        LinearLayout reading = menuGroup(page, tr("Чтение", "Reading"));
         add(reading, Section.TEXT, "type", selected);
         add(reading, Section.LAYOUT, "page", selected);
         add(reading, Section.DISPLAY, "palette", selected);
         add(reading, Section.PAGING, "book", selected);
         add(reading, Section.RSVP, "speed", selected == Section.PAUSES ? Section.RSVP : selected);
         if (app) {
-            LinearLayout application = group(page, tr("Приложение", "App"));
+            LinearLayout application = menuGroup(page, tr("Приложение", "App"));
             add(application, Section.LIBRARY, "library", selected);
             add(application, Section.UPDATES, "update", selected);
         }

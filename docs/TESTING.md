@@ -49,7 +49,7 @@ you want to keep. There is no implicit device selection.
 
 | Suite | Coverage | External requirements |
 | --- | --- | --- |
-| `settings` | Quick size and theme, live typography, touch target dimensions, manual brightness, word preview and nested pauses, library layout and sort, wide section selection and navigation from Updates | Emulator resize permission |
+| `settings` | Quick size and theme, live typography, touch target dimensions, manual brightness, scroll cue, sample pages with edge taps on and off, horizontal swipes, large text and short windows, word preview and nested pauses, library layout and sort, wide section selection and navigation from Updates | Emulator resize permission |
 | `motion` | Interruptible cold startup orbit, emblem approach and reveal over the ready, stationary library, warm startup skip, slow loading feedback, legacy accent indices, overlay removal and restored accessibility. Book entrance and exit over the stationary library, reduced motion, the RSVP footer icon and the standard return arrow. Focused generated-EPUB reader regression: bounded illustrations, phone/spread reflow, panel translation and opacity, intermediate phone and spread frames, fullscreen page expansion with stable anchor, page seams, rotation lock persistence, smooth scroll viewport expansion with stable offset, continuous reversals, scroll/page anchors, page slides, swipes, edge taps and their off setting, light/dark, large fonts, short windows and reduced motion | None |
 | `updates` | Release/prerelease ordering, manifest validation and HTTPS redirect allowlist, invalid URL/hash/size/draft rejection, APK identity/signature/version guards, daily checks, light/dark update UI, persisted DownloadManager completion/cancellation | Local fixtures only |
 | `smoke` | External VIEW/SEND open/duplicate handling, 10 sp pages and off-marker note taps, nearest-note hit targets, EPUB/FB2 footnotes, standalone/nested/named/XML anchors, adjacent-note boundaries, paragraph preservation and repair, Batch/invalid imports, targeted reimport menu/cancel/wrong-file rejection, TXT/FB2 encodings, FB2.ZIP/embedded assets/chapter offsets/repair/invalid XML, EPUB cover/navigation, duplicates/repair, metadata, content-sized and scrollable Shelves, collections, non-modal Undo, retained query, Trash restore, safe Cancel/Close/Back and confirmed permanent deletion, search, bookmark feedback, RU/EN RSVP playback, pace steps, chapter seek and settings return, persistence, tab navigation with catalog draft/results retention, recommendation swipes on the heading and covers, Open Library metadata fixtures, scoped settings, Roboto selection and one Updates entry | None |
@@ -153,7 +153,7 @@ adb -s emulator-5554 exec-out run-as com.mjreader cat files/qa-showcase-library-
 The other phone screenshots include `library-light`, `reading` (Sepia), `reading-dark`,
 `rsvp`, [book settings](images/settings.png), [app settings](images/settings-home.png)
 and the individual sections (`settings-text`, `settings-layout`, `settings-display`,
-`settings-paging`, `settings-rsvp`, `settings-library`). Use 800×900 for `fold` and
+[page controls](images/settings-paging.png), [after a page turn](images/settings-page-turn.png), `settings-rsvp`, `settings-library`). Use 800×900 for `fold` and
 880×764 for [two-pane settings](images/settings-wide.png). Set the size with
 `adb -s emulator-5554 shell wm size 880x764` before the same showcase run and
 restore the emulator size afterwards.

@@ -111,7 +111,11 @@ final class ReaderIcon extends Drawable {
             case "globe" -> { canvas.drawCircle(12, 12, 9, paint); canvas.drawOval(8, 3, 16, 21, paint); line(canvas, 3, 12, 21, 12); }
             case "filter" -> { path(canvas, 3, 5, 21, 5, 14, 13, 14, 20, 10, 18, 10, 13, 3, 5); }
             case "sort" -> { line(canvas, 4, 6, 20, 6); line(canvas, 4, 12, 15, 12); line(canvas, 4, 18, 10, 18); }
-            case "book" -> { path(canvas, 12, 6, 9, 4, 3, 4, 3, 19, 9, 19, 12, 21, 15, 19, 21, 19, 21, 4, 15, 4, 12, 6, 12, 21); }
+            case "book" -> {
+                path(canvas, 12, 6, 9, 4, 3, 4, 3, 19, 9, 19, 12, 21);
+                path(canvas, 12, 6, 15, 4, 21, 4, 21, 19, 15, 19, 12, 21);
+                line(canvas, 12, 6, 12, 21);
+            }
             case "clock" -> { canvas.drawCircle(12, 12, 9, paint); path(canvas, 12, 6, 12, 12, 16, 14); }
             case "check" -> path(canvas, 4, 12, 9, 17, 20, 6);
             case "star" -> path(canvas, 12, 3, 15, 9, 22, 10, 17, 15, 18, 22, 12, 18, 6, 22, 7, 15, 2, 10, 9, 9, 12, 3);

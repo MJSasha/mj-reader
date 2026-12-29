@@ -67,6 +67,7 @@ final class ReaderOptions {
                 (7 * Color.green(surface) + Color.green(accent)) / 8,
                 (7 * Color.blue(surface) + Color.blue(accent)) / 8);
     }
+    int settingsSelection() { return vividSelection() ? 0xFF38294A : selection(); }
     int onSelection() { return light() ? ink() : accent(); }
     int error() { return light() ? 0xFFA32323 : 0xFFFFB4AB; }
     int subtleOutline() { return iconTint(surface(), outline(), 90); }
@@ -133,9 +134,9 @@ final class ReaderOptions {
             @Override public int getIntrinsicHeight() { return Math.round(28 * density); }
             @Override public void draw(android.graphics.Canvas canvas) {
                 android.graphics.Rect b = getBounds();
-                paint.setColor(checked ? accent() : muted());
+                paint.setColor(checked ? accent() : light() ? muted() : 0xFF40374C);
                 canvas.drawRoundRect(new android.graphics.RectF(b), 14 * density, 14 * density, paint);
-                paint.setColor(checked ? onAccent() : background());
+                paint.setColor(checked ? onAccent() : light() ? background() : ink());
                 canvas.drawCircle(checked ? b.right - 14 * density : b.left + 14 * density, b.centerY(), 10 * density, paint);
             }
             @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }

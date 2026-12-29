@@ -110,8 +110,9 @@ final class ReaderNavigation {
         Dock dock = new Dock(context, scrolling, theme, selected);
         Stage stage = new Stage(context, body, dock, selected, navigate);
         var contentParams = new FrameLayout.LayoutParams(-1, -1);
-        contentParams.setMarginStart(dp(context, CONTENT_INSET));
-        contentParams.setMarginEnd(dp(context, CONTENT_INSET));
+        int inset = dp(context, selected == Tab.SETTINGS ? 8 : CONTENT_INSET);
+        contentParams.setMarginStart(inset);
+        contentParams.setMarginEnd(inset);
         stage.addView(body, contentParams);
         parent.addView(stage, index, bodyParams);
         dock.setTag(TAG);

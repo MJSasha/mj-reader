@@ -58,7 +58,7 @@ public class ReaderSmokeTest extends Instrumentation {
             }
             if (settingsOnly) {
                 settingsCheck(context);
-                result.putString("stream", "PASS: quick appearance, live previews, manual brightness, pace trial, nested pauses, library and two-pane settings\n");
+                result.putString("stream", "PASS: quick appearance, swipe cue, page preview taps and swipes, live previews, manual brightness, pace trial, nested pauses, library and two-pane settings\n");
                 finish(Activity.RESULT_OK, result);
                 return;
             }
@@ -1796,7 +1796,17 @@ public class ReaderSmokeTest extends Instrumentation {
             for (SettingsMenu.Section section : new SettingsMenu.Section[]{SettingsMenu.Section.TEXT, SettingsMenu.Section.LAYOUT,
                     SettingsMenu.Section.DISPLAY, SettingsMenu.Section.PAGING, SettingsMenu.Section.RSVP, SettingsMenu.Section.LIBRARY}) {
                 runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag(section).performClick());
+                if (section == SettingsMenu.Section.PAGING)
+                    runOnMainSync(() -> screen.getWindow().getDecorView().findViewWithTag("choice-SEGMENT-1").performClick());
                 capture("showcase-settings-" + section.name().toLowerCase(Locale.ROOT));
+                if (section == SettingsMenu.Section.PAGING) {
+                    previewGesture(screen, .9f, .9f);
+                    TextView excerpt = screen.getWindow().getDecorView().findViewWithTag("reading-mode-sample");
+                    View sample = screen.getWindow().getDecorView().findViewWithTag("reading-mode-preview");
+                    if (!excerpt.isShown() || !sample.getContentDescription().toString().contains("2 / 3"))
+                        throw new AssertionError("Showcase did not turn a sample page");
+                    capture("showcase-settings-page-turn");
+                }
                 runOnMainSync(screen::onBackPressed);
             }
         } finally {
@@ -2828,7 +2838,9 @@ public class ReaderSmokeTest extends Instrumentation {
             runOnMainSync(() -> { invoke(normal, "setFullscreen", new Class[]{boolean.class}, false); }); awaitPages(screen);
             if ((int) field(screen, "anchor") != saved) throw new AssertionError("Fullscreen lost page position");
             runOnMainSync(() -> invoke(normal, "settingsOverview"));
-            click(normal, "Reading controls");
+            click(normal, "Reading mode");
+            previewGesture(normal, .9f, .9f);
+            if ((int) field(normal, "anchor") != saved) throw new AssertionError("Preview moved the book");
             click(normal, "Scroll");
             if (find(normal.getWindow().getDecorView(), "Tap page edges to turn") != null)
                 throw new AssertionError("Scroll settings show the Pages-only edge-tap control");
@@ -2849,13 +2861,13 @@ public class ReaderSmokeTest extends Instrumentation {
             int scrolled = (int) field(normal, "anchor");
             if (scrolled <= saved) throw new AssertionError("Continuous scrolling no longer works");
             runOnMainSync(() -> invoke(normal, "settingsOverview"));
-            click(normal, "Reading controls");
+            click(normal, "Reading mode");
             click(normal, "Pages");
             runOnMainSync(normal::onBackPressed);
             runOnMainSync(normal::onBackPressed); pages = awaitPages(normal);
             if (pages.start() != scrolled) throw new AssertionError("Switch to pages lost position");
             runOnMainSync(() -> invoke(normal, "settingsOverview"));
-            click(normal, "Reading controls");
+            click(normal, "Reading mode");
             click(normal, "Tap page edges to turn");
             runOnMainSync(normal::onBackPressed);
             runOnMainSync(normal::onBackPressed);
@@ -3557,6 +3569,15 @@ public class ReaderSmokeTest extends Instrumentation {
         } finally { runOnMainSync(() -> activity.getWindow().getInsetsController().show(bars)); }
         waitForIdleSync();
     }
+    private void previewGesture(MainActivity screen, float from, float to) {
+        View preview = screen.getWindow().getDecorView().findViewWithTag("reading-mode-preview");
+        int[] point = new int[2];
+        runOnMainSync(() -> preview.getLocationOnScreen(point));
+        float y = point[1] + preview.getHeight() / 2f;
+        touchRange(new float[]{point[0] + preview.getWidth() * from, y},
+                new float[]{point[0] + preview.getWidth() * to, y}, 120, 6);
+    }
+
     private void settingsCheck(Context context) throws Exception {
         SharedPreferences prefs = context.getSharedPreferences("reader", 0);
         String saved = prefs.getString("options", null);
@@ -3601,9 +3622,35 @@ public class ReaderSmokeTest extends Instrumentation {
                 if ((int) field(phone, "position") != position || ReaderOptions.load(prefs, null).flag("punctuation", true))
                     throw new AssertionError("Trial moved reader position or failed to save pause preferences");
                 runOnMainSync(phone::onBackPressed);
-                click(phone, "Reading controls");
+                click(phone, "Reading mode");
+                capture("preferences-scroll");
+                View cue = decor.findViewWithTag("swipe-up-cue");
+                float density = decor.getResources().getDisplayMetrics().density;
+                if (cue == null || cue.getWidth() != Math.round(52 * density) || cue.getHeight() != Math.round(122 * density)
+                        || !decor.findViewWithTag("choice-SEGMENT-0").isSelected())
+                    throw new AssertionError("Scroll preview lost its swipe cue");
                 click(phone, "Pages");
                 capture("preferences-controls");
+                TextView excerpt = decor.findViewWithTag("reading-mode-sample");
+                String first = excerpt.getText().toString();
+                previewGesture(phone, .9f, .9f);
+                capture("preferences-page-turn");
+                if (!excerpt.isShown() || first.contentEquals(excerpt.getText()))
+                    throw new AssertionError("Right edge did not advance the sample");
+                previewGesture(phone, .1f, .1f);
+                if (!first.contentEquals(excerpt.getText())) throw new AssertionError("Left edge did not return");
+                previewGesture(phone, .5f, .5f);
+                if (excerpt.isShown()) throw new AssertionError("Center did not restore the diagram");
+                click(phone, "Tap page edges to turn");
+                previewGesture(phone, .9f, .9f);
+                if (!excerpt.isShown() || !first.contentEquals(excerpt.getText()))
+                    throw new AssertionError("Disabled edge changed the example");
+                previewGesture(phone, .8f, .2f);
+                if (first.contentEquals(excerpt.getText())) throw new AssertionError("Swipe did not advance");
+                previewGesture(phone, .2f, .8f);
+                if (!first.contentEquals(excerpt.getText()) || (int) field(phone, "position") != position)
+                    throw new AssertionError("Swipe back lost sample or book position");
+                click(phone, "Tap page edges to turn");
                 runOnMainSync(phone::onBackPressed);
                 click(phone, "Decrease text size");
                 awaitText(phone, "Sans serif · 21 sp · 155%");
@@ -3641,6 +3688,11 @@ public class ReaderSmokeTest extends Instrumentation {
                         || decor.findViewWithTag("paragraph-preview") == null)
                     throw new AssertionError("Wide settings lost selection or preview");
                 assertTouchTargets(decor);
+                click(wide, "Reading mode");
+                capture("preferences-mode-wide");
+                if (!decor.findViewWithTag(SettingsMenu.Section.PAGING).isSelected()
+                        || !decor.findViewWithTag("choice-SEGMENT-1").isSelected())
+                    throw new AssertionError("Wide settings lost reading mode");
                 ActivityMonitor monitor = addMonitor(UpdateActivity.class.getName(), null, false);
                 try {
                     runOnMainSync(() -> decor.findViewWithTag("updates-entry").performClick());
@@ -3654,7 +3706,19 @@ public class ReaderSmokeTest extends Instrumentation {
                         throw new AssertionError("Updates did not return to the selected section");
                 } finally { removeMonitor(monitor); }
             } finally { runOnMainSync(wide::finish); }
+            for (boolean large : new boolean[]{false, true}) {
+                shell("wm size " + (large ? "360x800" : "892x364"));
+                shell("settings put system font_scale " + (large ? "2.0" : "1.0"));
+                MainActivity mode = startStableMain(context);
+                try {
+                    runOnMainSync(() -> invoke(mode, "settingsOverview"));
+                    click(mode, "Reading mode");
+                    capture(large ? "preferences-mode-large" : "preferences-mode-short");
+                    assertTouchTargets(mode.getWindow().getDecorView());
+                } finally { runOnMainSync(mode::finish); }
+            }
         } finally {
+            shell("settings put system font_scale 1.0");
             SharedPreferences.Editor editor = prefs.edit().putString("options", saved).putInt("sort", sort);
             if (hasGrid) editor.putBoolean("grid", grid); else editor.remove("grid");
             editor.commit();
