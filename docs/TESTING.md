@@ -106,8 +106,8 @@ viewport’s measured height. The suite also checks theme changes from the reade
 reader menu and Theme & screen, including immediate changes with Android animations
 disabled and preservation of the page offset.
 The illustrated EPUB uses transparent black line art. Check its spacing in Pages and
-compare the dark Scroll and Pages captures with Sepia. The motion suite switches to
-Sepia from the menu and footer, back to Dark from the footer, and to Light in settings.
+compare the Dusk (Scroll) and Dark (Pages) captures with Sepia. The motion suite switches to
+Sepia from the menu and footer, to Dusk from the footer, and to Light and Dark in settings.
 `IllustrationCheck` checks the drawn pixels of monochrome strokes, anti-aliased edges,
 mixed-color diagrams, opaque images and light artwork across all four themes.
 

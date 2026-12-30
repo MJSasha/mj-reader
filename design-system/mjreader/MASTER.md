@@ -6,7 +6,7 @@ Use Android Views with branded control drawing and dialogs, preserving native ac
 
 - Launcher icons follow the shared [MJ family rules](../mj-family/ICONS.md): graphite background, a gradient open book and a small MJ mark; adaptive masks and monochrome theming are supplied by Android.
 - Semantic colors live in ReaderOptions. Dark, Dusk, paper and sepia have independent contrast-safe text and accent pairs.
-- The reading shortcut in the footer and menu switches Dark or Dusk to Sepia, and Light or Sepia to Dark. All four themes remain available in Theme & screen.
+- The reading shortcut in the footer and menu switches Dark or Dusk to Sepia, and Light or Sepia to Dusk. All four themes remain available in Theme & screen.
 - Fit illustrations to the text column and preserve their aspect ratio. Keep a compact 8 dp gap below a standalone picture independent of text line spacing. In Dark and Dusk, use theme ink for dark monochrome marks on transparency and a soft light backing for transparent color drawings with dark details. Keep opaque images unchanged.
 - Menu actions, settings sections and playback controls share 24-unit outline icons from ReaderIcon. Icons inherit semantic foreground colors; adjacent text supplies the accessible name.
 - Android controls have a minimum 48 dp target. Adjacent buttons have 8 dp spacing. Icon-only controls use native vector drawing and accessible descriptions.

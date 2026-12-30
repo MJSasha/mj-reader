@@ -2157,10 +2157,10 @@ public class MainActivity extends Activity {
                         jump((int) ((current.text().length() - 1L) * selected[0] / 100))).show();
     }
     private String readingThemeAction() {
-        return options.light() ? tr("Включить тёмную тему", "Switch to dark theme")
+        return options.light() ? tr("Включить тему «Сумерки»", "Switch to Dusk")
                 : tr("Включить сепию", "Switch to sepia");
     }
-    private void toggleReadingTheme(PointF origin) { changeTheme(options.light() ? 0 : 3, origin); }
+    private void toggleReadingTheme(PointF origin) { changeTheme(options.light() ? 1 : 3, origin); }
     private void changeTheme(int value, PointF origin) {
         if (options.number("theme", 0) == value) return;
         stopThemeTransition();

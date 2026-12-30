@@ -3067,13 +3067,13 @@ public class ReaderSmokeTest extends Instrumentation {
         runOnMainSync(() -> wipe[0] = assertThemeSource(activity, footerTheme, 3));
         awaitThemeWipe(activity, wipe[0]);
         if ((int) field(activity, "anchor") != anchor) throw new AssertionError("Theme button moved the scroll anchor");
-        View backToDark = awaitFocusedControl("theme-control");
-        if (!"Switch to dark theme".contentEquals(backToDark.getContentDescription()))
-            throw new AssertionError("Theme shortcut must announce dark");
-        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, backToDark, 0));
+        View toDusk = awaitFocusedControl("theme-control");
+        if (!"Switch to Dusk".contentEquals(toDusk.getContentDescription()))
+            throw new AssertionError("Theme shortcut must announce Dusk");
+        runOnMainSync(() -> wipe[0] = assertThemeSource(activity, toDusk, 1));
         awaitThemeWipe(activity, wipe[0]);
-        if ((int) field(activity, "anchor") != anchor) throw new AssertionError("Restoring dark moved the scroll anchor");
-        capture("scroll-illustration-dark");
+        if ((int) field(activity, "anchor") != anchor) throw new AssertionError("Switching to Dusk moved the scroll anchor");
+        capture("scroll-illustration-dusk");
         runOnMainSync(() -> {
             ReaderOptions options = (ReaderOptions) field(activity, "options");
             options.put("pages", true);
